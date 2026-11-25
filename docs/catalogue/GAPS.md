@@ -28,7 +28,7 @@ exists. It warns when a capability letter has drifted from the live descriptor.
 | `READ-ONLY-BUT-SOURCES-WRITE` | 29 | we only read it; a source or the format's own tool writes it |
 | `PARTIAL` | 58 | covered, but the reader handles only part of the format (see the table below) |
 | `OK` | 342 | covered with no known gap against what the sources list |
-| `OURS-ONLY` | 443 | in our registry, listed by none of the eight sources |
+| `OURS-ONLY` | 444 | in our registry, listed by none of the eight sources |
 
 ### Per source
 
