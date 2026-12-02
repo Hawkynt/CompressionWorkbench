@@ -12,6 +12,10 @@
     <EmbeddedResource Include="NowCompress/ReferenceVectors/*.now;NowCompress/ReferenceVectors/*.json;NowCompress/ReferenceVectors/*.txt">
       <LogicalName>NowCompressVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- btoa 4.0 output for known inputs; see Btoa/Vectors/README.md. -->
+    <EmbeddedResource Include="Btoa/Vectors/*.bin;Btoa/Vectors/*.btoa">
+      <LogicalName>BtoaVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- DIET 1.45f data files and their originals; see ExePackers/DietDataVectors/README.md. -->
     <EmbeddedResource Include="ExePackers/DietDataVectors/*.diet;ExePackers/DietDataVectors/*.bin">
       <LogicalName>DietDataVectors.%(Filename)%(Extension)</LogicalName>
@@ -172,6 +176,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="LiveMaker\ReferenceVectors\*.dat;LiveMaker\ReferenceVectors\*.txt">
       <LogicalName>LiveMakerVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="LiveMaker\ReferenceVectors\Split\*" Exclude="LiveMaker\ReferenceVectors\Split\.gitattributes">
+      <LogicalName>LiveMakerSplit.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <EmbeddedResource Include="Pcap\ReferenceVectors\*.pcap;Pcap\ReferenceVectors\*.pcapng;Pcap\ReferenceVectors\*.bin">
       <LogicalName>PcapVectors.%(Filename)%(Extension)</LogicalName>
