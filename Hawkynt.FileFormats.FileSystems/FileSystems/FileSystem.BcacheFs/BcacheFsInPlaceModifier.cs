@@ -582,13 +582,21 @@ internal static class BcacheFsInPlaceModifier {
     var result = new HashSet<Bpos>();
     foreach (var bucket in placed.GroupBy(x => x.At.Sector / BucketSectors)) {
       var run = bucket.OrderBy(x => x.At.Sector).ToArray();
-      var next = bucket.Key * BucketSectors;
-      var plain = !IsMetadataReservation(bucket.Key) && run.All(x => x.Key.Position.Inode == run[0].Key.Position.Inode);
-      foreach (var (key, at) in run) {
-        plain &= at.Sector == next && at.RegionOffset == 0 && at.RegionSectors == key.Size && !at.Compressed;
-        next = at.Sector + key.Size;
+      var start = bucket.Key * BucketSectors;
+      if (!IsMetadataReservation(bucket.Key)) {
+        // Split keys can still point into the same compressed region at the bucket's start.
+        if (run.All(x => x.At.Compressed && x.At.Sector == start
+            && x.At.RegionSectors == run[0].At.RegionSectors)) continue;
+
+        var next = start;
+        var contiguous = run.All(x => x.Key.Position.Inode == run[0].Key.Position.Inode);
+        foreach (var (key, at) in run) {
+          contiguous &= at.Sector == next && at.RegionOffset == 0 && at.RegionSectors == key.Size && !at.Compressed;
+          next = at.Sector + key.Size;
+        }
+        if (contiguous) continue;
       }
-      if (!plain) result.UnionWith(run.Select(x => x.Key.Position));
+      result.UnionWith(run.Select(x => x.Key.Position));
     }
     return result;
   }
@@ -599,8 +607,10 @@ internal static class BcacheFsInPlaceModifier {
   /// copied into a fresh one with a new checksum over exactly its live data.
   /// </summary>
   /// <remarks>
-  /// Holes stay holes and inline data stays inline. A compressed or encrypted
-  /// extent is refused rather than rewritten: moving it would mean decoding it.
+  /// Holes stay holes and inline data stays inline. A compressed region (encrypted or
+  /// not) is copied as stored to a bucket of its own, every key sharing it repointed: its
+  /// checksum or MAC, nonce and compression do not depend on where it lies. A plain
+  /// encrypted extent is deciphered and enciphered again under a fresh key version.
   /// </remarks>
   internal static void Canonicalize(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
@@ -614,29 +624,47 @@ internal static class BcacheFsInPlaceModifier {
     foreach (var file in model.Files.Values)
       foreach (var key in file.FinalExtents)
         if (moving.Contains(key.Position) && BcacheFsAllocationBuilder.Footprint(key) is { } coded
-            && (coded.Compressed || (coded.Encrypted && model.Crypt == null)))
+            && coded.Encrypted && !coded.Compressed && model.Crypt == null)
           throw new NotSupportedException(
-            $"bcachefs: '{file.Path}' has a compressed extent, which an edit here does not move.");
+            $"bcachefs: '{file.Path}' has an encrypted extent and the volume was opened without its key.");
     foreach (var file in model.Files.Values)
       foreach (var key in file.FinalExtents)
         if (moving.Contains(key.Position) && BcacheFsAllocationBuilder.Footprint(key) is { } placed
-            && (key.Size > BucketSectors || key.Size > ExtentSectorLimit(placed.Encrypted, model.WideMacs)))
+            && (placed.Compressed ? placed.RegionSectors > BucketSectors
+                : key.Size > BucketSectors || key.Size > ExtentSectorLimit(placed.Encrypted, model.WideMacs)))
           throw new NotSupportedException(
-            $"bcachefs: '{file.Path}' has a {key.Size}-sector extent larger than one output extent or bucket; an edit here does not split it.");
+            $"bcachefs: '{file.Path}' has an extent larger than one output extent or bucket; an edit here does not split it.");
     if (moving.Count > FreeDataBuckets(model).Count)
       throw new IOException("bcachefs: not enough free buckets to bring the volume into the writer's layout.");
 
     var free = FreeDataBuckets(model);
     var buffer = new byte[BucketBytes];
+    // A compressed region (encrypted or not) moves as it is stored: its checksum or MAC and its
+    // nonce do not depend on where it lies. Keys sharing a region follow it to the same bucket.
+    var movedRegions = new Dictionary<long, long>();
 
     foreach (var file in model.Files.Values) {
       for (var i = 0; i < file.FinalExtents.Count; ++i) {
         var key = file.FinalExtents[i];
         if (!moving.Contains(key.Position)) continue;
         var at = BcacheFsAllocationBuilder.Footprint(key)!.Value;
-        if (at.Compressed)
-          throw new NotSupportedException(
-            $"bcachefs: '{file.Path}' has a compressed extent, which an edit here does not move.");
+        if (at.Compressed) {
+          if (!movedRegions.TryGetValue(at.Sector, out var regionBucket)) {
+            if (free.Count == 0)
+              throw new IOException("bcachefs: not enough free buckets to bring the volume into the writer's layout.");
+            regionBucket = free.Dequeue();
+            model.OccupiedBuckets.Add(regionBucket);
+            var regionBytes = at.RegionSectors * SectorSize;
+            image.Position = at.Sector * SectorSize;
+            image.ReadExactly(buffer, 0, regionBytes);
+            image.Position = regionBucket * (long)BucketBytes;
+            image.Write(buffer, 0, regionBytes);
+            movedRegions[at.Sector] = regionBucket;
+            AddFreedRange(model.FreedRanges, key);
+          }
+          file.FinalExtents[i] = Repoint(key, at.Sector, regionBucket * BucketSectors);
+          continue;
+        }
         if (free.Count == 0)
           throw new IOException("bcachefs: not enough free buckets to bring the volume into the writer's layout.");
 
@@ -669,6 +697,24 @@ internal static class BcacheFsInPlaceModifier {
     }
 
     Commit(image, model);
+  }
+
+  /// <summary>The extent key with its pointer at <paramref name="from"/> moved to <paramref name="to"/>; everything else as it was.</summary>
+  private static Key Repoint(Key key, long from, long to) {
+    if (!BcacheFsExtentCodec.TryParseEntries(key.Value, out var entries, out var error))
+      throw new InvalidDataException("bcachefs: " + error);
+    var value = (byte[])key.Value.Clone();
+    var at = 0;
+    foreach (var entry in entries) {
+      if (entry.KnownType == BcacheFsExtentEntryType.Pointer) {
+        var word = BinaryPrimitives.ReadUInt64LittleEndian(value.AsSpan(at));
+        if (PointerSector(word) == from)
+          BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(at),
+            ExtentPointer(to, (byte)((word >> 48) & 0xFF), (byte)((word >> 56) & 0xFF)));
+      }
+      at += entry.RawBytes.Length;
+    }
+    return key with { Value = value };
   }
 
   /// <summary>
