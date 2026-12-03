@@ -55,7 +55,7 @@ public sealed class BcacheFsBlockMover : IFilesystemBlockMover {
     var volume = BcacheFsVolume.Open(image);
     if (!volume.Valid) return;
 
-    this._nodeSectors = volume.BucketSectorCount;
+    this._nodeSectors = volume.NodeSectorCount;
     this._encrypted = volume.Crypt != null;
     foreach (var sector in volume.NodeSectors(BtreeExtents)) {
       var offset = sector * SectorSize;
@@ -321,6 +321,15 @@ public sealed class BcacheFsBlockMover : IFilesystemBlockMover {
         claimed.TryGetValue(bucket, out var already);
         claimed[bucket] = (uint)Math.Min(bucketSectors, already + sectors);
       }
+    }
+
+    // And what the indirect extents of the reflink tree occupy.
+    foreach (var (_, key) in this.ReadKeys(image, volume, BtreeReflink)) {
+      if (BcacheFsAllocationBuilder.IndirectAsExtent(key) is not { } extent
+          || BcacheFsAllocationBuilder.Footprint(extent) is not { } at) continue;
+      var bucket = at.Sector / bucketSectors;
+      claimed.TryGetValue(bucket, out var already);
+      claimed[bucket] = (uint)Math.Min(bucketSectors, already + at.DiskSectors);
     }
 
     // What the alloc tree says.

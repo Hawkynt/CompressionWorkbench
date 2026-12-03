@@ -34,6 +34,9 @@ internal sealed class BcacheFsVolume {
   internal long DeviceSectors { get; private set; }
   internal int BucketSectorCount { get; private set; } = BucketSectors;
 
+  /// <summary>Sectors per b-tree node (<c>btree_node_size</c>), at most a bucket.</summary>
+  internal int NodeSectorCount { get; private set; } = BucketSectors;
+
   /// <summary>Where each b-tree's root node sits, by tree id.</summary>
   internal Dictionary<int, long> Roots { get; } = [];
 
@@ -59,12 +62,12 @@ internal sealed class BcacheFsVolume {
   }
 
   /// <summary>
-  /// The node at <paramref name="sector"/>, a whole bucket of it, deciphered when the volume is
+  /// The node at <paramref name="sector"/>, deciphered when the volume is
   /// encrypted (bset headers stay as stored, keys and node header in the clear); null when it lies
   /// outside the volume or fails its MAC.
   /// </summary>
   internal byte[]? ReadNode(long sector) {
-    var node = this.ReadAt(sector * SectorSize, this.BucketSectorCount * SectorSize);
+    var node = this.ReadAt(sector * SectorSize, this.NodeSectorCount * SectorSize);
     if (node == null || this.Crypt is not { } crypt) return node;
     return BcacheFsBtreeReader.TryDecryptNode(node, crypt, this._blockBytes, [], out _) ? node : null;
   }
@@ -96,7 +99,7 @@ internal sealed class BcacheFsVolume {
 
     var flags0 = BinaryPrimitives.ReadUInt64LittleEndian(superblock.AsSpan(144));
     var nodeSectors = (int)((flags0 >> 12) & 0xFFFF);
-    if (nodeSectors > 0) this.BucketSectorCount = nodeSectors;
+    if (nodeSectors > 0) this.BucketSectorCount = this.NodeSectorCount = nodeSectors;
 
     foreach (var (type, offset, length) in EnumerateSections(superblock)) {
       switch (type) {

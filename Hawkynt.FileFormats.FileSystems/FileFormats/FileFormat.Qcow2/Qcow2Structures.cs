@@ -26,8 +26,13 @@ internal readonly record struct Qcow2Header(
   byte CompressionType = 0,
   string? BackingFormat = null,
   long FdeOffset = 0,
-  long FdeLength = 0
+  long FdeLength = 0,
+  string? DataFileName = null
 ) {
+  /// <summary>Whether guest clusters live in an external data file (incompatible feature bit 2).</summary>
+  public bool ExternalData => (this.IncompatibleFeatures & Qcow2Structures.IncompatibleExternalData) != 0;
+  /// <summary>Whether the external data file is itself a consistent raw image of the guest (autoclear bit 1).</summary>
+  public bool DataFileRaw => (this.AutoclearFeatures & Qcow2Structures.AutoclearDataFileRaw) != 0;
   public int ClusterSize => 1 << this.ClusterBits;
   /// <summary>Whether L2 entries carry a 64-bit subcluster bitmap (128-bit entries).</summary>
   public bool ExtendedL2 => (this.IncompatibleFeatures & Qcow2Structures.IncompatibleExtendedL2) != 0;
@@ -58,6 +63,10 @@ internal static class Qcow2Structures {
   private const ulong KnownIncompatible = IncompatibleDirty | IncompatibleCorrupt | IncompatibleExternalData
                                           | IncompatibleCompressionType | IncompatibleExtendedL2;
 
+  // Autoclear feature bits (qcow2.txt, "autoclear_features").
+  internal const ulong AutoclearBitmaps = 1UL << 0;
+  internal const ulong AutoclearDataFileRaw = 1UL << 1;
+
   internal const byte CompressionZlib = 0;
   internal const byte CompressionZstd = 1;
 
@@ -65,6 +74,7 @@ internal static class Qcow2Structures {
   private const uint ExtensionEnd = 0;
   private const uint ExtensionBackingFormat = 0xE2792ACA;
   private const uint ExtensionFullDiskEncryption = 0x0537BE77;
+  internal const uint ExtensionDataFileName = 0x44415441;
 
   // crypt_method values (qcow2.txt).
   internal const uint CryptNone = 0;
@@ -152,6 +162,7 @@ internal static class Qcow2Structures {
     byte compressionType = 0;
     string? backingFormat = null;
     long fdeOffset = 0, fdeLength = 0;
+    string? dataFileName = null;
     var extensionsStart = version == 3 ? headerLength : 72U;
     var headerAreaEnd = Math.Min(clusterSize, stream.Length);
     if (version == 3 && headerLength > 104 && headerLength <= headerAreaEnd) {
@@ -171,6 +182,8 @@ internal static class Qcow2Structures {
           throw new InvalidDataException("QCOW2: header extension runs past the first cluster.");
         if (type == ExtensionBackingFormat)
           backingFormat = System.Text.Encoding.ASCII.GetString(area, at + 8, (int)length);
+        else if (type == ExtensionDataFileName)
+          dataFileName = System.Text.Encoding.UTF8.GetString(area, at + 8, (int)length);
         else if (type == ExtensionFullDiskEncryption && length >= 16) {
           var offset = BinaryPrimitives.ReadUInt64BigEndian(area.AsSpan(at + 8));
           var size = BinaryPrimitives.ReadUInt64BigEndian(area.AsSpan(at + 16));
@@ -204,15 +217,16 @@ internal static class Qcow2Structures {
       compressionType,
       backingFormat,
       fdeOffset,
-      fdeLength);
+      fdeLength,
+      dataFileName);
   }
 
   /// <summary>
-  /// Refuses what the reader cannot decode: unknown encryption methods, an external data file,
-  /// unknown incompatible features and unknown compression types. AES and LUKS images are read
-  /// with a password (<see cref="Qcow2Encryption"/>). Dirty and corrupt images are read
-  /// (QEMU reads them too; neither bit changes what the guest clusters contain), zstd clusters
-  /// and extended L2 entries are decoded, and backing files are followed by <see cref="Qcow2Stream"/>.
+  /// Refuses what the reader cannot decode: unknown encryption methods, unknown incompatible
+  /// features and unknown compression types. AES and LUKS images are read with a password
+  /// (<see cref="Qcow2Encryption"/>). Dirty and corrupt images are read (QEMU reads them too;
+  /// neither bit changes what the guest clusters contain), zstd clusters and extended L2 entries
+  /// are decoded, and backing files and external data files are followed by <see cref="Qcow2Stream"/>.
   /// </summary>
   internal static void ValidateReadableProfile(in Qcow2Header header) {
     if (header.CryptMethod is not (CryptNone or CryptAes or CryptLuks))
@@ -222,8 +236,8 @@ internal static class Qcow2Structures {
     var unknown = header.IncompatibleFeatures & ~KnownIncompatible;
     if (unknown != 0)
       throw new NotSupportedException($"QCOW2: unsupported incompatible feature mask 0x{unknown:X16}.");
-    if ((header.IncompatibleFeatures & IncompatibleExternalData) != 0)
-      throw new NotSupportedException("QCOW2: guest data in an external data file is not supported.");
+    if (header.DataFileRaw && !header.ExternalData)
+      throw new InvalidDataException("QCOW2: the raw-data-file bit is set without an external data file.");
     var declared = (header.IncompatibleFeatures & IncompatibleCompressionType) != 0;
     if (!declared && header.CompressionType != CompressionZlib)
       throw new InvalidDataException("QCOW2: a compression type other than zlib needs the compression-type feature bit.");
@@ -240,17 +254,51 @@ internal static class Qcow2Structures {
   internal static bool IsSelfContainedPlain(in Qcow2Header header)
     => !header.HasBackingFile && header.BackingFileOffset == 0 && header.CryptMethod == 0 && header.IncompatibleFeatures == 0;
 
-  internal static bool IsWritableProfile(in Qcow2Header header)
-    => header.BackingFileOffset == 0
-       && header.BackingFileSize == 0
-       && header.CryptMethod == 0
-       && header.IncompatibleFeatures == 0
-       && header.AutoclearFeatures == 0
-       && header.RefcountOrder == 4
+  /// <summary>
+  /// The images the in-place writer handles: any refcount width, zstd or deflate compression,
+  /// extended L2 entries, an external data file (raw or not), a backing file (only ever read),
+  /// internal snapshots (only the active tables are written, shared clusters copied on write) and
+  /// the dirty bit of lazy refcounts (the refcounts are rebuilt before anything is written); AES-
+  /// or LUKS-encrypted ones when <paramref name="keyed"/> (opened with their password). An image
+  /// marked corrupt is never written.
+  /// </summary>
+  internal static bool IsWritableProfile(in Qcow2Header header, bool keyed = false)
+    => (header.CryptMethod == CryptNone || (keyed && header.CryptMethod is (CryptAes or CryptLuks)))
+       && (header.IncompatibleFeatures & ~(IncompatibleDirty | IncompatibleExternalData | IncompatibleCompressionType | IncompatibleExtendedL2)) == 0
+       && (header.AutoclearFeatures & ~AutoclearDataFileRaw) == 0
+       && !(header.DataFileRaw && header.HasBackingFile)
        && header.RefcountTableOffset > 0
        && header.RefcountTableClusters > 0
-       && header.SnapshotCount == 0
-       && header.SnapshotsOffset == 0;
+       && (header.SnapshotCount == 0) == (header.SnapshotsOffset == 0);
+
+  /// <summary>One internal snapshot's L1 table (qcow2.txt, "Snapshots").</summary>
+  internal readonly record struct Qcow2Snapshot(long L1TableOffset, int L1Size, string Id, string Name);
+
+  /// <summary>
+  /// The snapshot table: per entry its L1 offset and size, then sizes of the id, name and extra
+  /// data, the extra data, id and name, the entry padded to 8 bytes. Also returns its byte length.
+  /// </summary>
+  internal static (List<Qcow2Snapshot> Snapshots, long Bytes) ReadSnapshotTable(Stream stream, in Qcow2Header header) {
+    var result = new List<Qcow2Snapshot>();
+    var at = header.SnapshotsOffset;
+    Span<byte> fixedPart = stackalloc byte[40];
+    for (var i = 0u; i < header.SnapshotCount; ++i) {
+      ReadExactlyAt(stream, at, fixedPart);
+      var l1Offset = BinaryPrimitives.ReadUInt64BigEndian(fixedPart);
+      var l1Size = BinaryPrimitives.ReadUInt32BigEndian(fixedPart[8..]);
+      var idSize = BinaryPrimitives.ReadUInt16BigEndian(fixedPart[12..]);
+      var nameSize = BinaryPrimitives.ReadUInt16BigEndian(fixedPart[14..]);
+      var extraSize = BinaryPrimitives.ReadUInt32BigEndian(fixedPart[36..]);
+      if (l1Offset > long.MaxValue || l1Size > int.MaxValue / 8 || extraSize > 1 << 20)
+        throw new InvalidDataException("QCOW2: a snapshot table entry is out of range.");
+      var strings = new byte[idSize + nameSize];
+      ReadExactlyAt(stream, checked(at + 40 + extraSize), strings);
+      result.Add(new Qcow2Snapshot((long)l1Offset, (int)l1Size,
+        System.Text.Encoding.UTF8.GetString(strings, 0, idSize), System.Text.Encoding.UTF8.GetString(strings, idSize, nameSize)));
+      at = checked(at + AlignUp(40 + extraSize + idSize + nameSize, 8));
+    }
+    return (result, at - header.SnapshotsOffset);
+  }
 
   internal static long ReadClusterOffset(ulong entry) => checked((long)(entry & ClusterOffsetMask));
   internal static long ReadRefcountBlockOffset(ulong entry)
