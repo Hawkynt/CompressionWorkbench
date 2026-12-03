@@ -16,6 +16,10 @@
     <EmbeddedResource Include="Btoa/Vectors/*.bin;Btoa/Vectors/*.btoa">
       <LogicalName>BtoaVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- DIET 1.45f data files and their originals; see ExePackers/DietDataVectors/README.md. -->
+    <EmbeddedResource Include="ExePackers/DietDataVectors/*.diet;ExePackers/DietDataVectors/*.bin">
+      <LogicalName>DietDataVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Real DOS packer output and UNP 4.11 restorations; see ExePackers/DosVectors/README.md. -->
     <EmbeddedResource Include="ExePackers/DosVectors/*.EXE;ExePackers/DosVectors/*.COM">
       <LogicalName>DosPackerVectors.%(Filename)%(Extension)</LogicalName>
@@ -679,6 +683,10 @@
     <!-- LFS volume NetBSD 11.1 created and filled; see Lfs/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Lfs\ReferenceVectors\*.gz;Lfs\ReferenceVectors\*.manifest">
       <LogicalName>LfsVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <!-- OpenPGP keys and messages GnuPG 2.4.4 made; see Crypto/OpenPgpVectors/README.md. -->
+    <EmbeddedResource Include="Crypto\OpenPgpVectors\*.asc;Crypto\OpenPgpVectors\*.pgp">
+      <LogicalName>OpenPgpVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- DAR slices written by dar itself (2.4.24 to 2.8.6); see Dar/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Dar\ReferenceVectors\*.dar">
