@@ -29451,7 +29451,7 @@ Checks and repairs RAR archives from their recovery records, the counterpart of 
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `RepairInPlace` | `static RarRecoveryReport RepairInPlace(Stream archive)` | Repairs a readable, writable, seekable archive stream in place. |
+| `RepairInPlace` | `static RarRecoveryReport RepairInPlace(Stream archive)` | Repairs a readable, writable, seekable archive stream in place. Bytes changed in place are rebuilt where they are; when bytes were inserted or lost, the protected units are found again at their new offsets and the archive is rebuilt to its original layout, as `rar r` does. |
 | `Repair` | `static RarRecoveryReport Repair(Stream source, Stream destination)` | Copies `source` to `destination` and repairs the copy from its recovery record. `destination` must be readable, writable and seekable. |
 | `Repair` | `static RarRecoveryReport Repair(string sourcePath, string destinationPath)` | Repairs `sourcePath` into `destinationPath` from its recovery record. |
 | `Verify` | `static RarRecoveryReport Verify(Stream archive)` | Checks a seekable archive stream against its recovery record. |
