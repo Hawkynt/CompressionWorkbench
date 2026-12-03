@@ -99,7 +99,7 @@ rare. Ties are broken by the number of catalogue sources. The first 30 rows:
 | 10 | PAK (NoGate) | PARTIAL | 2 | Read by the ARC reader: Crushed (method 10, rung 1 XADMaster) and Distilled, checked on NoGate's own PAK 2.51 distribution with unar. Distilled matches reaching before the data's start are refused; .pak names route to other PAK formats (open as .arc); self-extractors are not opened; not written (PAK 2.51 under DOSBox would be the oracle). |
 | 11 | 7-Zip-zstd coders in 7z | PARTIAL | 2 | Write Zstandard, Brotli and LZ4 (the encoders exist); decode LZ5 and Lizard (BB_Lizard exists). Oracle: 7-Zip-zstd. |
 | 12 | ASPack | PARTIAL (read-only) | 2 | The read side is real; creating packed executables is not a goal. |
-| 13 | DIET | PARTIAL | 2 | EXE and COM files are restored against DIET 1.45f and UNP 4.11; compressed data files remain unsupported. |
+| 13 | DIET | OK | 2 | Done: EXE and COM files are restored against DIET 1.45f and UNP 4.11; data files are read (all three layouts) and written (DietData), DIET 1.45f restoring ours. |
 | 14 | EXECryptor | MISSING | 2 | Runtime protector: detection is the ceiling; needs samples. |
 | 15 | FSG | PARTIAL (read-only) | 2 | Remaining variants against the corpus originals. |
 | 16 | LZEXE | PARTIAL (read-only) | 2 | The read side is real. |
