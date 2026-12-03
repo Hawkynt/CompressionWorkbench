@@ -83,6 +83,8 @@ internal static class BcacheFsInPlaceModifier {
     internal required Dictionary<int, List<Key>> PreservedTrees { get; init; }
     internal required Dictionary<ulong, List<Key>> Xattrs { get; init; }
     internal required List<Key> OtherInodeKeys { get; init; }
+    /// <summary>The reflink tree's indirect extents, refcounts as this edit leaves them.</summary>
+    internal required List<Key> Reflink { get; init; }
     internal required HashSet<long> OccupiedBuckets { get; init; }
     internal required Dictionary<long, BcacheFsMetadataCommit.BucketState> BucketStates { get; init; }
     internal required List<(long Offset, long Length)> FreedRanges { get; init; }
@@ -127,6 +129,7 @@ internal static class BcacheFsInPlaceModifier {
     ArgumentNullException.ThrowIfNull(image);
     ArgumentNullException.ThrowIfNull(inputs);
     EnsureWritable(image);
+    using var buckets = UseVolumeBuckets(image);
 
     var model = ReadModel(image);
     foreach (var input in inputs) {
@@ -156,6 +159,7 @@ internal static class BcacheFsInPlaceModifier {
           throw new InvalidOperationException($"bcachefs: '{path}' is a symbolic link, not a file to replace.");
         foreach (var key in existing.ExistingExtents)
           AddFreedRange(model.FreedRanges, key);
+        DropReflinks(model, existing.ExistingExtents);
         existing.Length = length;
         existing.Metadata = metadata;
         existing.Pending = new PendingPayload { Length = length, Open = open };
@@ -180,6 +184,7 @@ internal static class BcacheFsInPlaceModifier {
   internal static void Remove(Stream image, string[] entryNames) {
     ArgumentNullException.ThrowIfNull(image);
     EnsureWritable(image);
+    using var buckets = UseVolumeBuckets(image);
     entryNames ??= [];
 
     var model = ReadModel(image);
@@ -199,6 +204,7 @@ internal static class BcacheFsInPlaceModifier {
       var file = model.Files[path];
       foreach (var key in file.ExistingExtents)
         AddFreedRange(model.FreedRanges, key);
+      DropReflinks(model, file.ExistingExtents);
       model.Files.Remove(path);
     }
 
@@ -225,6 +231,7 @@ internal static class BcacheFsInPlaceModifier {
   internal static void NormalizeMetadata(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
     EnsureWritable(image);
+    using var buckets = UseVolumeBuckets(image);
     Commit(image, ReadModel(image));
   }
 
@@ -246,7 +253,7 @@ internal static class BcacheFsInPlaceModifier {
 
   /// <summary>Trees carried key by key.</summary>
   private static readonly int[] CarriedTrees = [
-    BtreeExtents, BtreeInodes, BtreeDirents, BtreeXattrs, BtreeSubvolumes, BtreeSnapshots, BtreeSnapshotTrees,
+    BtreeExtents, BtreeInodes, BtreeDirents, BtreeXattrs, BtreeReflink, BtreeSubvolumes, BtreeSnapshots, BtreeSnapshotTrees,
   ];
 
   /// <summary>Key types that mark a slot as empty rather than holding anything.</summary>
@@ -266,10 +273,31 @@ internal static class BcacheFsInPlaceModifier {
   /// it, not as this package last wrote it.</para>
   ///
   /// <para>What is refused, with the reason: a volume not cleanly shut down, of
-  /// more than one member, newer than <see cref="MaxEditableVersion" />, laid out
-  /// other than this package's writer lays a device out (bucket size and journal),
-  /// or holding keys in a tree it neither carries nor rebuilds.</para>
+  /// more than one member, newer than <see cref="MaxEditableVersion" />, with buckets
+  /// other than those <see cref="UseVolumeBuckets" /> put in effect, or holding keys
+  /// in a tree it neither carries nor rebuilds.</para>
   /// </remarks>
+
+  /// <summary>
+  /// Works in the bucket size of the volume <paramref name="image" /> holds for as long as the
+  /// result is not disposed: an edit of a volume <c>bcachefs format</c> made writes its nodes,
+  /// allocation keys and data in that volume's buckets, and its nodes in that volume's node size,
+  /// several to a metadata bucket where a node is smaller than a bucket.
+  /// </summary>
+  internal static IDisposable UseVolumeBuckets(Stream image) {
+    image.Position = 0;
+    var core = BcacheFsCoreVolume.Open(image);
+    image.Position = 0;
+    if (core.Members.Count != 1) return BcacheFsBucketGeometry.Use(WriterBucketSectors);   // refused by the profile check
+    var bucket = core.Members[0].BucketSizeSectors;
+    var node = core.Superblock.BtreeNodeSectors;
+    var raw = core.Superblock.RawBytes;
+    var timeBase = (Int128)BinaryPrimitives.ReadUInt64LittleEndian(raw.AsSpan(128))
+      | ((Int128)BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(136)) << 64);
+    var precision = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(140));
+    return BcacheFsBucketGeometry.Use(bucket, core.Superblock.BlockSizeSectors, timeBase, precision, node);
+  }
+
   internal static Dictionary<int, List<Key>> RequireWritableProfile(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
     image.Position = 0;
@@ -277,8 +305,7 @@ internal static class BcacheFsInPlaceModifier {
     if (!core.Recoverable)
       throw new InvalidDataException("bcachefs: the volume could not be recovered: " + string.Join("; ", core.Diagnostics));
 
-    const string profile = "in-place edits are implemented for single-device volumes laid out by this package's writer, "
-      + "at metadata version 1.3 or 1.4";
+    const string profile = "in-place edits are implemented for single-device volumes at metadata version 1.3 or 1.4";
     var version = core.Superblock.Version;
     if (version < BcacheFsFormat.Version || version > MaxEditableVersion)
       throw new NotSupportedException(
@@ -293,9 +320,8 @@ internal static class BcacheFsInPlaceModifier {
 
     image.Position = 0;
     var geometry = BcacheFsSuperblockEditor.ReadGeometry(image);
-    if (geometry.JournalBuckets.Count != 1
-        || geometry.JournalBuckets[0] != (BcacheFsWriter.JournalFirstBucket, BcacheFsWriter.JournalBuckets))
-      throw new NotSupportedException($"bcachefs: the journal is not where this package's writer puts it; {profile}.");
+    if (geometry.JournalBuckets.Count == 0)
+      throw new InvalidDataException("bcachefs: the superblock names no journal buckets.");
 
     var trees = new Dictionary<int, List<Key>>();
     foreach (var id in BcacheFsOnDiskCatalog.KnownBtrees) {
@@ -341,11 +367,13 @@ internal static class BcacheFsInPlaceModifier {
       throw new InvalidDataException("bcachefs: root inode is missing.");
 
     var extentKeys = ReadTree(BtreeExtents);
-    var foreignExtent = extentKeys.FirstOrDefault(k => k.Type is not (KeyExtent or KeyInlineData or KeyReservation));
+    var foreignExtent = extentKeys.FirstOrDefault(k => k.Type is not (KeyExtent or KeyInlineData or KeyReservation or KeyReflinkP));
     if (foreignExtent.Value != null)
       throw new NotSupportedException(
-        $"bcachefs in-place mutation carries pointer extents, inline data and reservations; key type {foreignExtent.Type} "
-        + "(reflink or another indirect extent) is left read-only.");
+        $"bcachefs in-place mutation carries pointer extents, inline data, reservations and reflinks; key type {foreignExtent.Type} "
+        + "is left read-only.");
+    var reflink = ReadTree(BtreeReflink);
+    RequireConsistentReflinks(extentKeys, reflink);
 
     var dirents = ReadTree(BtreeDirents)
       .Where(k => k.Type == KeyDirent && k.Value.Length >= 9)
@@ -475,6 +503,9 @@ internal static class BcacheFsInPlaceModifier {
     // is therefore checked on what the commit writes, not on what it reads.
     foreach (var extent in extentKeys)
       ValidateExtent(extent, volume.BucketSectorCount);
+    foreach (var key in reflink)
+      if (BcacheFsAllocationBuilder.IndirectAsExtent(key) is { } extent)
+        ValidateExtent(extent, volume.BucketSectorCount);
 
     var preserved = new Dictionary<int, List<Key>> {
       [BtreeSubvolumes] = ReadTree(BtreeSubvolumes),
@@ -497,6 +528,7 @@ internal static class BcacheFsInPlaceModifier {
       PreservedTrees = preserved,
       Xattrs = xattrs,
       OtherInodeKeys = otherInodeKeys,
+      Reflink = reflink,
       OccupiedBuckets = occupied,
       BucketStates = bucketStates,
       FreedRanges = [],
@@ -535,23 +567,30 @@ internal static class BcacheFsInPlaceModifier {
     return NonCanonicalExtents(extents).Count == 0;
   }
 
-  /// <summary>The pointer extents that are not alone, aligned and plain in a bucket of their own.</summary>
+  /// <summary>
+  /// The pointer extents in a bucket not laid out the way this package lays data down: every
+  /// extent in a bucket belongs to one file, plain, its checksummed region exactly its live data,
+  /// and they run back to back from the bucket's first sector. A bucket larger than one crc32
+  /// extent (bcachefs format's 128 KiB default) holds several such extents of the same file.
+  /// </summary>
   private static HashSet<Bpos> NonCanonicalExtents(IEnumerable<Key> extents) {
     var placed = extents
       .Select(e => (Key: e, At: BcacheFsAllocationBuilder.Footprint(e)))
       .Where(x => x.At.HasValue)
       .Select(x => (x.Key, At: x.At!.Value))
       .ToList();
-    var perBucket = placed.GroupBy(x => x.At.Sector / BucketSectors).ToDictionary(g => g.Key, g => g.Count());
-    return placed
-      .Where(x => x.At.Sector % BucketSectors != 0
-        || IsMetadataReservation(x.At.Sector / BucketSectors)
-        || perBucket[x.At.Sector / BucketSectors] != 1
-        || x.At.RegionOffset != 0
-        || x.At.RegionSectors != x.Key.Size
-        || x.At.Compressed)
-      .Select(x => x.Key.Position)
-      .ToHashSet();
+    var result = new HashSet<Bpos>();
+    foreach (var bucket in placed.GroupBy(x => x.At.Sector / BucketSectors)) {
+      var run = bucket.OrderBy(x => x.At.Sector).ToArray();
+      var next = bucket.Key * BucketSectors;
+      var plain = !IsMetadataReservation(bucket.Key) && run.All(x => x.Key.Position.Inode == run[0].Key.Position.Inode);
+      foreach (var (key, at) in run) {
+        plain &= at.Sector == next && at.RegionOffset == 0 && at.RegionSectors == key.Size && !at.Compressed;
+        next = at.Sector + key.Size;
+      }
+      if (!plain) result.UnionWith(run.Select(x => x.Key.Position));
+    }
+    return result;
   }
 
   /// <summary>
@@ -566,7 +605,10 @@ internal static class BcacheFsInPlaceModifier {
   internal static void Canonicalize(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
     EnsureWritable(image);
+    using var buckets = UseVolumeBuckets(image);
     var model = ReadModel(image);
+    if (model.Reflink.Count != 0)
+      throw new NotSupportedException("bcachefs: the volume holds reflinked (shared) data, which is not moved into the writer's layout.");
     var moving = NonCanonicalExtents(model.Files.Values.SelectMany(f => f.FinalExtents));
     // Refused before a byte is written, so a refusal leaves the volume as it was.
     foreach (var file in model.Files.Values)
@@ -575,6 +617,12 @@ internal static class BcacheFsInPlaceModifier {
             && (coded.Compressed || (coded.Encrypted && model.Crypt == null)))
           throw new NotSupportedException(
             $"bcachefs: '{file.Path}' has a compressed extent, which an edit here does not move.");
+    foreach (var file in model.Files.Values)
+      foreach (var key in file.FinalExtents)
+        if (moving.Contains(key.Position) && BcacheFsAllocationBuilder.Footprint(key) is { } placed
+            && (key.Size > BucketSectors || key.Size > ExtentSectorLimit(placed.Encrypted, model.WideMacs)))
+          throw new NotSupportedException(
+            $"bcachefs: '{file.Path}' has a {key.Size}-sector extent larger than one output extent or bucket; an edit here does not split it.");
     if (moving.Count > FreeDataBuckets(model).Count)
       throw new IOException("bcachefs: not enough free buckets to bring the volume into the writer's layout.");
 
@@ -706,6 +754,7 @@ internal static class BcacheFsInPlaceModifier {
 
     var trees = BuildLogicalTrees(model);
     var userBuckets = trees[BtreeExtents]
+      .Concat(trees[BtreeReflink].Select(BcacheFsAllocationBuilder.IndirectAsExtent).OfType<Key>())
       .Select(BcacheFsAllocationBuilder.Footprint)
       .Where(f => f.HasValue)
       .Select(f => f!.Value.Sector / BucketSectors)
@@ -724,6 +773,7 @@ internal static class BcacheFsInPlaceModifier {
     // the new metadata generation may have landed in a bucket they emptied, and a
     // surviving key may share a region with a removed one, so both are spared.
     var spared = trees[BtreeExtents]
+      .Concat(trees[BtreeReflink].Select(BcacheFsAllocationBuilder.IndirectAsExtent).OfType<Key>())
       .Select(BcacheFsAllocationBuilder.Footprint)
       .Where(f => f.HasValue)
       .Select(f => (Offset: f!.Value.Sector * SectorSize, Length: (long)f.Value.RegionSectors * SectorSize))
@@ -764,18 +814,28 @@ internal static class BcacheFsInPlaceModifier {
     foreach (var dir in model.Directories.Values
       .Where(d => d.Path.Length != 0 && d.ExistingDirent == null)
       .OrderBy(d => d.Path.Count(c => c == '/'))) {
-      var parentInode = model.Directories[dir.ParentPath].Inode;
-      dir.DirentOffset = ReserveDirentOffset(used, parentInode, dir.Name);
+      var parent = model.Directories[dir.ParentPath];
+      dir.DirentOffset = ReserveDirentOffset(used, parent.Inode, HashSeedOf(parent), dir.Name);
     }
     foreach (var file in model.Files.Values.Where(f => f.ExistingDirent == null)) {
-      var parentInode = model.Directories[file.ParentPath].Inode;
-      file.DirentOffset = ReserveDirentOffset(used, parentInode, file.Name);
+      var parent = model.Directories[file.ParentPath];
+      file.DirentOffset = ReserveDirentOffset(used, parent.Inode, HashSeedOf(parent), file.Name);
     }
   }
 
-  private static ulong ReserveDirentOffset(Dictionary<ulong, HashSet<ulong>> used, ulong parent, string name) {
+  /// <summary>
+  /// The seed a directory's entries are hashed with: <c>bi_hash_seed</c>, the second word of its
+  /// <c>inode_v3</c>. The kernel draws it at random for a directory it makes; one this editor
+  /// makes gets the seed its writer gives it.
+  /// </summary>
+  private static ulong HashSeedOf(DirectoryState directory)
+    => directory.ExistingInode is { Value.Length: >= 16 } inode
+      ? BinaryPrimitives.ReadUInt64LittleEndian(inode.Value.AsSpan(8))
+      : BcacheFsWriter.HashSeed(directory.Inode);
+
+  private static ulong ReserveDirentOffset(Dictionary<ulong, HashSet<ulong>> used, ulong parent, ulong seed, string name) {
     if (!used.TryGetValue(parent, out var set)) used[parent] = set = [];
-    var offset = DirentHash(BcacheFsWriter.HashSeed(parent), name);
+    var offset = DirentHash(seed, name);
     while (!set.Add(offset)) ++offset;
     return offset;
   }
@@ -816,35 +876,45 @@ internal static class BcacheFsInPlaceModifier {
           got += n;
         }
 
-        var sectors = (got + SectorSize - 1) / SectorSize;
+        var sectors = BcacheFsBucketGeometry.RoundUpSectors(got);
         Array.Clear(buffer, got, sectors * SectorSize - got);
         var bucket = pending.Buckets[bucketIndex++];
-        var firstSector = bucket * BucketSectors;
-        if (model.Crypt != null) {
-          file.FinalExtents.Add(WriteEncryptedExtent(image, model,
-            new Bpos(file.Inode, (ulong)(logicalSector + sectors), SnapshotIdMax), firstSector,
-            model.BucketStates.GetValueOrDefault(bucket).Generation, buffer.AsSpan(0, sectors * SectorSize)));
-          logicalSector += sectors;
-          remaining -= got;
-          continue;
+        var bucketSector = bucket * BucketSectors;
+        var generation = model.BucketStates.GetValueOrDefault(bucket).Generation;
+        var encrypted = model.Crypt != null;
+        if (!encrypted) {
+          image.Position = bucketSector * SectorSize;
+          image.Write(buffer, 0, sectors * SectorSize);
         }
-        image.Position = firstSector * SectorSize;
-        image.Write(buffer, 0, sectors * SectorSize);
 
-        var checksum = DataChecksum(buffer.AsSpan(0, sectors * SectorSize));
-        var value = new byte[16];
-        BinaryPrimitives.WriteUInt64LittleEndian(value, ExtentCrc32(sectors, checksum));
-        BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(8),
-          ExtentPointer(firstSector, generation: model.BucketStates.GetValueOrDefault(bucket).Generation));
-        file.FinalExtents.Add(new Key(KeyExtent,
-          new Bpos(file.Inode, (ulong)(logicalSector + sectors), SnapshotIdMax),
-          (uint)sectors, value));
+        // Larger buckets hold several back-to-back extents when the checksum entry's
+        // size fields cannot describe the whole bucket at once.
+        var sectorLimit = ExtentSectorLimit(encrypted, model.WideMacs);
+        for (var done = 0; done < sectors;) {
+          var piece = Math.Min(sectorLimit, sectors - done);
+          var region = buffer.AsSpan(done * SectorSize, piece * SectorSize);
+          var position = new Bpos(file.Inode, (ulong)(logicalSector + piece), SnapshotIdMax);
+          var sector = bucketSector + done;
+          if (encrypted) {
+            file.FinalExtents.Add(WriteEncryptedExtent(image, model, position, sector, generation, region));
+          } else {
+            var value = new byte[16];
+            BinaryPrimitives.WriteUInt64LittleEndian(value, ExtentCrc32(piece, DataChecksum(region)));
+            BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(8), ExtentPointer(sector, generation: generation));
+            file.FinalExtents.Add(new Key(KeyExtent, position, (uint)piece, value));
+          }
+          logicalSector += piece;
+          done += piece;
+        }
 
-        logicalSector += sectors;
         remaining -= got;
       }
     }
   }
+
+  // Encrypted entries store sector count minus one in the 9-bit crc64 or 13-bit crc128 size fields.
+  private static int ExtentSectorLimit(bool encrypted, bool wideMacs)
+    => encrypted ? 1 << (wideMacs ? 13 : 9) : MaxCrc32ExtentSectors;
 
   private static Dictionary<int, List<Key>> BuildLogicalTrees(Model model) {
     var trees = new Dictionary<int, List<Key>> {
@@ -887,7 +957,7 @@ internal static class BcacheFsInPlaceModifier {
 
     foreach (var file in model.Files.Values) {
       var parentInode = model.Directories[file.ParentPath].Inode;
-      var sectors = (ulong)((file.Length + SectorSize - 1) / SectorSize);
+      var sectors = (ulong)BcacheFsBucketGeometry.RoundUpSectors(file.Length);
       // A file whose bytes are untouched keeps its inode as it is: its sector count
       // is what its extents hold, which for a sparse file or inline data is not its
       // length rounded up.
@@ -899,6 +969,7 @@ internal static class BcacheFsInPlaceModifier {
         ?? BcacheFsWriter.DirentKey(parentInode, file.DirentOffset, file.Name, file.Inode, DtReg));
     }
 
+    trees[BtreeReflink] = [.. model.Reflink];
     trees[BtreeSubvolumes] = [.. model.PreservedTrees[BtreeSubvolumes]];
     trees[BtreeSnapshots] = [.. model.PreservedTrees[BtreeSnapshots]];
     trees[BtreeSnapshotTrees] = [.. model.PreservedTrees[BtreeSnapshotTrees]];
@@ -908,7 +979,7 @@ internal static class BcacheFsInPlaceModifier {
     return trees;
   }
 
-  /// <summary>The buckets one commit's metadata generation is written into.</summary>
+  /// <summary>The node slots one commit's metadata generation is written into.</summary>
   /// <remarks>
   /// Taken in order from the first bucket after the journal, skipping whatever
   /// holds file data. A placement pass is free to put extents anywhere, so the
@@ -919,29 +990,43 @@ internal static class BcacheFsInPlaceModifier {
       BcacheFsAllocationBuilder.Geometry geometry,
       IReadOnlySet<long> userBuckets,
       IReadOnlyDictionary<long, BcacheFsMetadataCommit.BucketState> states) {
-    var count = shapes.Values.Sum(s => s.Count);
+    // Where a node is smaller than a bucket the nodes share buckets, every one of
+    // them metadata only.
+    var perBucket = BucketSectors / NodeSectors;
+    var nodeCount = shapes.Values.Sum(s => s.Count);
+    var count = (nodeCount + perBucket - 1) / perBucket;
     if (count > MetadataBuckets)
       throw new NotSupportedException(
         $"bcachefs metadata needs {count} buckets; an in-place commit budgets {MetadataBuckets}.");
 
     var lastSbBucket = (geometry.DeviceSectors - SbSlotSectors) / BucketSectors;
+    // A volume bcachefs format laid out keeps its superblock slots and journal wherever it chose;
+    // no node goes there.
+    var fixedBuckets = new HashSet<long>();
+    for (var sector = 0L; sector < PrimarySbSector + SbSlotSectors; sector += BucketSectors) fixedBuckets.Add(sector / BucketSectors);
+    foreach (var slot in geometry.SuperblockSectors)
+      for (var sector = slot; sector < slot + SbSlotSectors; sector += BucketSectors) fixedBuckets.Add(sector / BucketSectors);
+    foreach (var (start, journalCount) in geometry.JournalBuckets)
+      for (var b = start; b < start + journalCount; ++b) fixedBuckets.Add(b);
     // The reservation first, and within it the buckets still at generation zero:
     // a backpointer into a reused bucket is one a newer bcachefs throws away and
     // rebuilds when it upgrades the volume (see FreeDataBuckets).
     var candidates = new List<long>();
     for (var bucket = (long)FirstMetadataBucket; bucket < lastSbBucket; ++bucket) {
-      if (userBuckets.Contains(bucket)) continue;
+      if (userBuckets.Contains(bucket) || fixedBuckets.Contains(bucket)) continue;
       candidates.Add(bucket);
       if (!IsMetadataReservation(bucket) && candidates.Count >= count + MetadataBuckets) break;
     }
-    var free = new Queue<long>(candidates
+    var chosen = candidates
       .OrderBy(b => IsMetadataReservation(b) ? 0 : 1)
       .ThenBy(b => states.GetValueOrDefault(b).Generation != 0 ? 1 : 0)
       .ThenBy(b => b)
-      .Take(count));
-    if (free.Count < count)
+      .Take(count)
+      .ToArray();
+    if (chosen.Length < count)
       throw new NotSupportedException(
-        $"bcachefs metadata needs {count} free buckets; only {free.Count} are available.");
+        $"bcachefs metadata needs {count} free buckets; only {chosen.Length} are available.");
+    var free = new Queue<long>(chosen.SelectMany(b => Enumerable.Range(0, perBucket).Select(k => b * perBucket + k)));
 
     var result = new Dictionary<int, long[]>();
     foreach (var id in BcacheFsMetadataCommit.TreeOrder)
@@ -1069,6 +1154,69 @@ internal static class BcacheFsInPlaceModifier {
   /// <summary>
   /// An extent's checksummed region must lie inside one bucket of device 0.
   /// </summary>
+  // ── Reflinks ────────────────────────────────────────────────────────────
+
+  /// <summary>
+  /// The stretch of the reflink tree a <c>reflink_p</c> holds a reference to: <c>[idx - front_pad,
+  /// idx + size + back_pad)</c> (value: idx u64, front_pad u32, back_pad u32). Every indirect extent
+  /// overlapping it counts the reference once.
+  /// </summary>
+  private static (ulong Start, ulong End) ReferencedRange(Key reflinkP) {
+    if (reflinkP.Value.Length < 8)
+      throw new InvalidDataException($"bcachefs: reflink_p at inode {reflinkP.Position.Inode} is too short.");
+    var idx = BinaryPrimitives.ReadUInt64LittleEndian(reflinkP.Value);
+    var front = reflinkP.Value.Length >= 12 ? BinaryPrimitives.ReadUInt32LittleEndian(reflinkP.Value.AsSpan(8)) : 0u;
+    var back = reflinkP.Value.Length >= 16 ? BinaryPrimitives.ReadUInt32LittleEndian(reflinkP.Value.AsSpan(12)) : 0u;
+    return (idx - front, idx + reflinkP.Size + back);
+  }
+
+  private static bool Overlaps(Key indirect, (ulong Start, ulong End) range)
+    => indirect.Position.Offset > range.Start && indirect.Position.Offset - indirect.Size < range.End;
+
+  /// <summary>
+  /// Refuses a reflink tree an edit here would publish wrong: a key that is not an indirect extent,
+  /// or a refcount that is not the number of <c>reflink_p</c> keys referencing the extent — the
+  /// only thing an edit changes is that count, and it starts from the truth or not at all.
+  /// </summary>
+  private static void RequireConsistentReflinks(List<Key> extents, List<Key> reflink) {
+    var foreign = reflink.FirstOrDefault(k => k.Type is not (KeyReflinkV or KeyIndirectInlineData));
+    if (foreign.Value != null)
+      throw new NotSupportedException($"bcachefs: the reflink tree holds key type {foreign.Type}, which an edit here does not carry.");
+    var ranges = extents.Where(static k => k.Type == KeyReflinkP).Select(ReferencedRange).ToList();
+    foreach (var key in reflink) {
+      if (key.Value.Length < 8)
+        throw new InvalidDataException($"bcachefs: indirect extent at {key.Position.Offset} is too short.");
+      var refcount = BinaryPrimitives.ReadUInt64LittleEndian(key.Value);
+      var counted = (ulong)ranges.Count(r => Overlaps(key, r));
+      if (refcount != counted)
+        throw new NotSupportedException(
+          $"bcachefs: the indirect extent ending at {key.Position.Offset} counts {refcount} references but {counted} reach it; it is not edited.");
+    }
+  }
+
+  /// <summary>
+  /// Takes away the references a removed or replaced file's <c>reflink_p</c> keys held: each
+  /// indirect extent they reach counts one fewer, and one no file references any more is dropped,
+  /// its data freed with it.
+  /// </summary>
+  private static void DropReflinks(Model model, IEnumerable<Key> extents) {
+    foreach (var range in extents.Where(static k => k.Type == KeyReflinkP).Select(ReferencedRange).ToList()) {
+      for (var i = model.Reflink.Count - 1; i >= 0; --i) {
+        var key = model.Reflink[i];
+        if (!Overlaps(key, range)) continue;
+        var value = key.Value.ToArray();
+        var refcount = BinaryPrimitives.ReadUInt64LittleEndian(value);
+        if (refcount <= 1) {
+          if (BcacheFsAllocationBuilder.IndirectAsExtent(key) is { } extent) AddFreedRange(model.FreedRanges, extent);
+          model.Reflink.RemoveAt(i);
+          continue;
+        }
+        BinaryPrimitives.WriteUInt64LittleEndian(value, refcount - 1);
+        model.Reflink[i] = key with { Value = value };
+      }
+    }
+  }
+
   private static void ValidateExtent(Key extent, int bucketSectors) {
     if (extent.Type != KeyExtent) return;
     if (BcacheFsAllocationBuilder.Footprint(extent) is not { } at)

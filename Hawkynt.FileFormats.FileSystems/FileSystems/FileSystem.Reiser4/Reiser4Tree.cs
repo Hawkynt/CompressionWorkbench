@@ -13,23 +13,18 @@ namespace FileSystem.Reiser4;
 /// </summary>
 /// <remarks>
 /// <para>A node is a 28-byte header (32 for node41, whose last four bytes are a CRC-32C of the
-/// rest), item bodies growing up from there, and an array of 38-byte item headers growing down
-/// from the node's end — each a four-word key, the body's offset, flags, and the item plugin.
+/// rest), item bodies growing up from there, and an array of item headers growing down from the
+/// node's end — each a key (four words, or three on a short-key volume: 38 or 30 bytes a header),
+/// the body's offset, flags, and the item plugin.
 /// Items sit in key order. A leaf never straddles a twig extent: the leaf run is ended before an
 /// extent's key and resumed after it.</para>
 /// </remarks>
 internal static class Reiser4Tree {
 
   internal const int NodeHeaderBytes = 28;
+  /// <summary>An item header on a volume of large keys (<see cref="Reiser4KeyShape.ItemHeaderBytes" /> in general).</summary>
   internal const int ItemHeaderBytes = 38;
   internal const int NodeMagic = 0x52344653;
-
-  /// <summary>First data block: blocks 0..24 are the jump area, superblocks, journal, status, backup and the first two nodes.</summary>
-  internal const ulong FirstDataBlock = 25;
-
-  internal const ulong BlocksPerBitmap = (ulong)(Reiser4Volume.BlockSize - 4) * 8;
-
-  internal static bool IsBitmapBlock(ulong block) => block == 18 || block != 0 && block % BlocksPerBitmap == 0;
 
   private sealed record Item(Reiser4Key Key, ushort Plugin, byte[] Body);
 
@@ -37,15 +32,25 @@ internal static class Reiser4Tree {
   internal sealed record Result(ulong Blocks, ushort Height, ulong ObjectCount, IReadOnlyList<ulong> NodeBlocks);
 
   /// <summary>Lays <paramref name="plan" /> out and writes the whole volume to <paramref name="output" />.</summary>
-  internal static Result Write(Reiser4Plan plan, Stream output) {
+  internal static Result Write(Reiser4Plan plan, Stream output) => WriteReserving(plan, output, plan.MinimumBlocks);
+
+  /// <param name="reserveFor">The volume length whose superblock copies are kept free while laying
+  /// out. Copies only ever get added as a volume grows, so when the layout outgrows it and a copy
+  /// for the final length lands among the blocks already handed out, the layout is redone for that
+  /// length before anything is written.</param>
+  private static Result WriteReserving(Reiser4Plan plan, Stream output, ulong reserveFor) {
     ArgumentNullException.ThrowIfNull(plan);
     ArgumentNullException.ThrowIfNull(output);
-    const int blockSize = Reiser4Volume.BlockSize;
+    var layout = plan.Layout;
+    var blockSize = layout.BlockSize;
     var headerBytes = plan.NodePlugin == 1 ? 32 : NodeHeaderBytes;
     var capacity = blockSize - headerBytes;
-    var maxBody = capacity - ItemHeaderBytes;
+    var keys = plan.Keys;
+    var maxBody = capacity - keys.ItemHeaderBytes;
 
-    var cursor = FirstDataBlock;
+    var reserved = layout.BackupCopies(reserveFor).ToHashSet();
+    var cursor = layout.FirstData;
+    bool IsBitmapBlock(ulong block) => layout.IsBitmapBlock(block) || reserved.Contains(block);
     ulong Allocate() {
       while (IsBitmapBlock(cursor)) ++cursor;
       return cursor++;
@@ -57,7 +62,7 @@ internal static class Reiser4Tree {
     foreach (var obj in plan.Objects) {
       items.Add(new Item(obj.StatKey, Reiser4ItemPlugin.StatData, obj.Stat));
       if (obj.IsDirectory) {
-        items.AddRange(DirectoryItems(obj, maxBody));
+        items.AddRange(DirectoryItems(obj, maxBody, keys));
         continue;
       }
       foreach (var (key, plugin, body) in obj.Items) {
@@ -75,8 +80,8 @@ internal static class Reiser4Tree {
           var start = Allocate();
           ulong width = 1;
           while (done + width < unit.Width && !IsBitmapBlock(cursor)) { ++cursor; ++width; }
-          var byteOffset = (long)(done * blockSize);
-          var byteLength = Math.Min((long)(width * blockSize), payload.Size - byteOffset);
+          var byteOffset = (long)done * blockSize;
+          var byteLength = Math.Min((long)width * blockSize, payload.Size - byteOffset);
           if (byteLength > 0) payloads.Add((long)start * blockSize, Slice(payload, byteOffset, byteLength));
           if (units.Count > 0 && units[^1].Start != 0 && units[^1].Start + units[^1].Width == start)
             units[^1] = (units[^1].Start, units[^1].Width + width);
@@ -97,7 +102,7 @@ internal static class Reiser4Tree {
         }
         items.Add(new Item(Reiser4Key.Of(bodyKey.Locality, Reiser4Key.MinorBody, bodyKey.Ordering, bodyKey.ObjectId, logical),
           Reiser4ItemPlugin.Extent, body));
-        for (var i = 0; i < count; ++i) logical = checked(logical + units[first + i].Width * blockSize);
+        for (var i = 0; i < count; ++i) logical = checked(logical + units[first + i].Width * (ulong)blockSize);
       }
     }
 
@@ -112,8 +117,8 @@ internal static class Reiser4Tree {
     var pending = new List<Item>();
     var firstLeaf = true;
     void FlushLeaves() {
-      foreach (var group in Pack(pending, capacity)) {
-        var block = firstLeaf ? 24UL : Allocate();
+      foreach (var group in Pack(pending, capacity, keys)) {
+        var block = firstLeaf ? layout.FirstLeaf : Allocate();
         firstLeaf = false;
         nodes.Add(block, EncodeNode(group, plan, headerBytes, 1));
         twigItems.Add(new Item(group[0].Key, Reiser4ItemPlugin.NodePointer, PointerBody(block)));
@@ -131,9 +136,9 @@ internal static class Reiser4Tree {
     ushort level = 2;
     var parentItems = twigItems;
     while (true) {
-      var groups = Pack(parentItems, capacity).ToList();
+      var groups = Pack(parentItems, capacity, keys).ToList();
       if (groups.Count == 1) {
-        nodes.Add(23, EncodeNode(groups[0], plan, headerBytes, (byte)level));
+        nodes.Add(layout.Root, EncodeNode(groups[0], plan, headerBytes, (byte)level));
         break;
       }
       parentItems = [];
@@ -148,13 +153,16 @@ internal static class Reiser4Tree {
     // ── Counters, bitmaps and the fixed blocks ──────────────────────────
     var used = cursor;
     var blocks = Math.Max(plan.MinimumBlocks, used + 1);
+    var copies = layout.BackupCopies(blocks);
+    if (copies.Any(c => c < used && !reserved.Contains(c))) return WriteReserving(plan, output, blocks);
+    var tailCopies = copies.Where(c => c >= used).ToList();
     var format = plan.Format.ToArray();
     var backup = plan.Backup.ToArray();
     var objects = (ulong)plan.Objects.Count;
-    var tailBitmaps = (blocks - 1) / BlocksPerBitmap - (used - 1) / BlocksPerBitmap;
+    var tailBitmaps = (blocks - 1) / layout.BlocksPerBitmap - (used - 1) / layout.BlocksPerBitmap;
     BinaryPrimitives.WriteUInt64LittleEndian(format.AsSpan(0), blocks);
-    BinaryPrimitives.WriteUInt64LittleEndian(format.AsSpan(8), blocks - used - tailBitmaps);
-    BinaryPrimitives.WriteUInt64LittleEndian(format.AsSpan(16), 23);
+    BinaryPrimitives.WriteUInt64LittleEndian(format.AsSpan(8), blocks - used - tailBitmaps - (ulong)tailCopies.Count);
+    BinaryPrimitives.WriteUInt64LittleEndian(format.AsSpan(16), layout.Root);
     BinaryPrimitives.WriteUInt64LittleEndian(format.AsSpan(24), plan.NextObjectId);
     BinaryPrimitives.WriteUInt64LittleEndian(format.AsSpan(32), objects);
     BinaryPrimitives.WriteUInt32LittleEndian(format.AsSpan(48), plan.MkfsId);
@@ -164,18 +172,15 @@ internal static class Reiser4Tree {
 
     var basePosition = output.Position;
     var zero = new byte[blockSize];
-    var bitmaps = BuildBitmaps(blocks, used);
-    for (var b = 0UL; b < FirstDataBlock; ++b) {
-      var bytes = b switch {
-        16 => plan.Master,
-        17 => format,
-        18 => bitmaps[0].Bytes,
-        21 => plan.Status,
-        22 => backup,
-        23 => nodes[23],
-        24 => nodes[24],
-        _ => zero,
-      };
+    var bitmaps = BuildBitmaps(layout, blocks, used, tailCopies);
+    for (var b = 0UL; b < layout.FirstData; ++b) {
+      var bytes = b == layout.Master ? plan.Master
+        : b == layout.Format ? format
+        : b == layout.FirstBitmap ? bitmaps[0].Bytes
+        : b == layout.Status ? plan.Status
+        : b == layout.Backup ? backup
+        : b == layout.Root || b == layout.FirstLeaf ? nodes[b]
+        : zero;
       output.Write(bytes, 0, blockSize);
     }
     output.SetLength(basePosition + checked((long)blocks * blockSize));
@@ -183,8 +188,12 @@ internal static class Reiser4Tree {
       output.Position = basePosition + (long)block * blockSize;
       output.Write(bytes);
     }
+    foreach (var copy in copies) {
+      output.Position = basePosition + checked((long)copy * blockSize);
+      output.Write(backup, 0, blockSize);
+    }
     foreach (var (block, node) in nodes) {
-      if (block is 23 or 24) continue;
+      if (block == layout.Root || block == layout.FirstLeaf) continue;
       output.Position = basePosition + checked((long)block * blockSize);
       output.Write(node);
     }
@@ -195,7 +204,7 @@ internal static class Reiser4Tree {
   }
 
   /// <summary>The cde40 items of a directory: its entries in key order, packed into items that fit a node.</summary>
-  private static IEnumerable<Item> DirectoryItems(Reiser4PlanObject directory, int maxBody) {
+  private static IEnumerable<Item> DirectoryItems(Reiser4PlanObject directory, int maxBody, Reiser4KeyShape keys) {
     var entries = directory.Entries.Select(static (entry, index) => (entry, index)).ToList();
     entries.Sort(static (a, b) => {
       var c = a.entry.Ordering.CompareTo(b.entry.Ordering);
@@ -205,14 +214,13 @@ internal static class Reiser4Tree {
       c = a.entry.Offset.CompareTo(b.entry.Offset);
       return c != 0 ? c : a.index.CompareTo(b.index);
     });
-    const int unitHeaderBytes = 26;
-    const int targetKeyBytes = 24;
+    var unitHeaderBytes = keys.UnitHeaderBytes;
     var first = 0;
     while (first < entries.Count) {
       var last = first;
       var bodySize = 2;
       while (last < entries.Count) {
-        var entrySize = unitHeaderBytes + targetKeyBytes + (entries[last].entry.Hashed ? entries[last].entry.Name.Length + 1 : 0);
+        var entrySize = keys.EntryBytes(entries[last].entry);
         if (bodySize + entrySize > maxBody) break;
         bodySize += entrySize;
         ++last;
@@ -224,14 +232,10 @@ internal static class Reiser4Tree {
       for (var i = first; i < last; ++i) {
         var entry = entries[i].entry;
         var header = 2 + (i - first) * unitHeaderBytes;
-        BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(header), entry.Ordering);
-        BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(header + 8), entry.ObjectId);
-        BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(header + 16), entry.Offset);
-        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(header + 24), checked((ushort)unit));
-        BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(unit), entry.Target.Word0);
-        BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(unit + 8), entry.Target.Ordering);
-        BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(unit + 16), entry.Target.ObjectId);
-        unit += targetKeyBytes;
+        keys.WriteEntryId(entry, body.AsSpan(header));
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(header + keys.EntryIdBytes), checked((ushort)unit));
+        keys.WriteTarget(entry.Target, body.AsSpan(unit));
+        unit += keys.TargetBytes;
         if (entry.Hashed) {
           entry.Name.CopyTo(body.AsSpan(unit));
           unit += entry.Name.Length + 1;
@@ -245,8 +249,8 @@ internal static class Reiser4Tree {
   }
 
   /// <summary>The body bytes of a directory's entries as its stat data's "bytes" counts them.</summary>
-  internal static ulong DirectoryBytes(IEnumerable<Reiser4DirEntry> entries)
-    => (ulong)entries.Sum(static e => 26 + 24 + (e.Hashed ? e.Name.Length + 1 : 0));
+  internal static ulong DirectoryBytes(IEnumerable<Reiser4DirEntry> entries, Reiser4KeyShape keys)
+    => (ulong)entries.Sum(e => keys.EntryBytes(e));
 
   /// <summary>A byte range of <paramref name="payload" />, read lazily.</summary>
   internal static FilePayload Slice(FilePayload payload, long offset, long length) {
@@ -277,11 +281,11 @@ internal static class Reiser4Tree {
     return body;
   }
 
-  private static IEnumerable<List<Item>> Pack(IReadOnlyList<Item> items, int capacity) {
+  private static IEnumerable<List<Item>> Pack(IReadOnlyList<Item> items, int capacity, Reiser4KeyShape keys) {
     var group = new List<Item>();
     var bytes = 0;
     foreach (var item in items) {
-      var need = checked(item.Body.Length + ItemHeaderBytes);
+      var need = checked(item.Body.Length + keys.ItemHeaderBytes);
       if (need > capacity) throw new InvalidDataException("Reiser4: an indivisible item exceeds node capacity.");
       if (bytes + need > capacity) {
         yield return group;
@@ -295,21 +299,23 @@ internal static class Reiser4Tree {
   }
 
   private static byte[] EncodeNode(IReadOnlyList<Item> items, Reiser4Plan plan, int headerBytes, byte level) {
-    const int blockSize = Reiser4Volume.BlockSize;
+    var blockSize = plan.Layout.BlockSize;
     var node = new byte[blockSize];
+    var keys = plan.Keys;
+    var itemHeaderBytes = keys.ItemHeaderBytes;
     var at = headerBytes;
     for (var i = 0; i < items.Count; ++i) {
       var item = items[i];
       item.Body.CopyTo(node.AsSpan(at));
-      var header = blockSize - (i + 1) * ItemHeaderBytes;
-      item.Key.Write(node.AsSpan(header));
-      BinaryPrimitives.WriteUInt16LittleEndian(node.AsSpan(header + 32), checked((ushort)at));
-      BinaryPrimitives.WriteUInt16LittleEndian(node.AsSpan(header + 36), item.Plugin);
+      var header = blockSize - (i + 1) * itemHeaderBytes;
+      keys.Write(item.Key, node.AsSpan(header));
+      BinaryPrimitives.WriteUInt16LittleEndian(node.AsSpan(header + keys.KeyBytes), checked((ushort)at));
+      BinaryPrimitives.WriteUInt16LittleEndian(node.AsSpan(header + keys.KeyBytes + 4), item.Plugin);
       at += item.Body.Length;
     }
     BinaryPrimitives.WriteUInt16LittleEndian(node, plan.NodePlugin);
     BinaryPrimitives.WriteUInt16LittleEndian(node.AsSpan(2), checked((ushort)items.Count));
-    BinaryPrimitives.WriteUInt16LittleEndian(node.AsSpan(4), checked((ushort)(blockSize - items.Count * ItemHeaderBytes - at)));
+    BinaryPrimitives.WriteUInt16LittleEndian(node.AsSpan(4), checked((ushort)(blockSize - items.Count * itemHeaderBytes - at)));
     BinaryPrimitives.WriteUInt16LittleEndian(node.AsSpan(6), checked((ushort)at));
     BinaryPrimitives.WriteUInt32LittleEndian(node.AsSpan(8), plan.NodePlugin == 1 ? Reiser4Volume.Node41Magic : unchecked((uint)NodeMagic));
     BinaryPrimitives.WriteUInt32LittleEndian(node.AsSpan(12), plan.MkfsId);
@@ -320,20 +326,23 @@ internal static class Reiser4Tree {
 
   /// <summary>
   /// Every block-allocator bitmap. Bitmap <c>i</c> covers blocks <c>[i × BlocksPerBitmap, (i+1) ×
-  /// BlocksPerBitmap)</c>; the first lives at block 18 and the rest at the stride boundaries. Blocks
-  /// below <paramref name="used" />, every bitmap block and everything past the end of the volume
-  /// are marked allocated.
+  /// BlocksPerBitmap)</c>; the first follows the format superblock (block 18 at 4 KiB) and the rest
+  /// sit at the stride boundaries. Blocks below <paramref name="used" />, every bitmap block, the
+  /// superblock copies in <paramref name="alsoUsed" /> and everything past the end of the volume are
+  /// marked allocated.
   /// </summary>
-  internal static List<(ulong Block, byte[] Bytes)> BuildBitmaps(ulong blocks, ulong used) {
+  internal static List<(ulong Block, byte[] Bytes)> BuildBitmaps(Reiser4Layout layout, ulong blocks, ulong used, IReadOnlyCollection<ulong>? alsoUsed = null) {
     var result = new List<(ulong Block, byte[] Bytes)>();
-    var count = (blocks + BlocksPerBitmap - 1) / BlocksPerBitmap;
+    HashSet<ulong> extra = alsoUsed is null ? [] : [.. alsoUsed];
+    var perBitmap = layout.BlocksPerBitmap;
+    var count = (blocks + perBitmap - 1) / perBitmap;
     for (var i = 0UL; i < count; ++i) {
-      var block = i == 0 ? 18UL : i * BlocksPerBitmap;
-      var buffer = new byte[Reiser4Volume.BlockSize];
-      var baseBlock = i * BlocksPerBitmap;
-      for (var bit = 0UL; bit < BlocksPerBitmap; ++bit) {
+      var block = layout.BitmapBlock(i);
+      var buffer = new byte[layout.BlockSize];
+      var baseBlock = i * perBitmap;
+      for (var bit = 0UL; bit < perBitmap; ++bit) {
         var target = baseBlock + bit;
-        if (target >= used && target < blocks && !IsBitmapBlock(target)) continue;
+        if (target >= used && target < blocks && !layout.IsBitmapBlock(target) && !extra.Contains(target)) continue;
         buffer[4 + (int)(bit >> 3)] |= (byte)(1 << (int)(bit & 7));
       }
       BinaryPrimitives.WriteUInt32LittleEndian(buffer, Adler32.Compute(buffer.AsSpan(4)));

@@ -14,13 +14,11 @@ namespace FileSystem.Refs;
 /// can relocate file data, live MSB+ metadata and checkpoint pages while
 /// preserving the format-fixed VBR/SUPB bootstrap anchors.
 /// </summary>
-[FilesystemBlockMover(typeof(RefsBlockMover))]
 public sealed class RefsFormatDescriptor :
   IFormatDescriptor,
   IArchiveFormatOperations,
   IArchiveModifiable,
   IFilesystemExtentMap,
-  IArchiveDefragmentable,
   ILayoutOptimizable,
   IFilesystemDriverProvider,
   IFilesystemDriverReadinessProvider {
@@ -37,16 +35,25 @@ public sealed class RefsFormatDescriptor :
   /// Gets the category.
   /// </summary>
   public FormatCategory Category => FormatCategory.Archive;
-  // CanModify covers the offline-quiescent image editor only. A mounted ReFS
-  // driver's transactional write path is a separate readiness tier and is not
-  // what this flag reports — see the ReFS limitation in
-  // Hawkynt.FileFormats.FileSystems/README.md.
+  // CanModify covers the edits Windows Server 2022 (ReFS 3.7) and 2025 (ReFS 3.14) accept from
+  // this editor - each mounted read-only and read-write, every file hashed as expected, no ReFS
+  // event: same-length overwrite (RefsInPlaceOverwrite), rename within a directory
+  // (RefsInPlaceRename), remove (RefsInPlaceRemove) and length-changing replace
+  // (RefsInPlaceResize) and adding a file (RefsInPlaceAdd) held in its directory row, and
+  // creating a directory (RefsInPlaceMkdir), in the layouts those checks cover.
+  // Defragment and everything outside those layouts is refused before a byte is touched.
+  // See tools/foreign-os-oracles and RefsWindowsOracleTests.
   /// <summary>
   /// Gets the capabilities.
   /// </summary>
   public FormatCapabilities Capabilities =>
     FormatCapabilities.CanList | FormatCapabilities.CanExtract | FormatCapabilities.CanModify |
     FormatCapabilities.CanTest | FormatCapabilities.SupportsMultipleEntries;
+
+  /// <summary>Why an edit outside the Windows-checked set is refused.</summary>
+  internal const string EditsWithheld =
+    "ReFS: this edit is not made in place. Only overwrite, rename, remove and length-changing replace of files held in " +
+    "their directory row are, as Windows Server 2022 and 2025 accept them; the image is unchanged.";
   /// <summary>
   /// Gets the default extension.
   /// </summary>
@@ -84,7 +91,7 @@ public sealed class RefsFormatDescriptor :
   /// <summary>
   /// Gets the description.
   /// </summary>
-  public string Description => "Microsoft ReFS 3.x volume image with native read-only driver projection, namespace/allocation parsing, and offline-quiescent existing-file replace/remove plus metadata placement. Native mounted-driver transactions remain a separate readiness tier.";
+  public string Description => "Microsoft ReFS 3.x volume image, read: namespace and allocation parsing checked file for file against volumes Windows Server 2022 (ReFS 3.7) and 2025 (ReFS 3.14) formatted. In place: overwrite, length-changing replace, rename, remove, adding files and creating directories, as Windows accepts them; defragmenting is refused.";
 
   /// <summary>
   /// Probes the image and reports the filesystem driver profile.
@@ -124,7 +131,7 @@ public sealed class RefsFormatDescriptor :
   public void Defragment(Stream archive, DefragOptions options) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(options);
-    new RefsPlacementManager(archive).Execute(options);
+    throw new NotSupportedException(EditsWithheld);
   }
 
   /// <summary>
@@ -151,12 +158,9 @@ public sealed class RefsFormatDescriptor :
         CurrentSlackBytes = slack,
         OptimalUnitSize = metadata.ClusterSize,
         OptimalSlackBytes = slack,
-        InPlaceChanges = [
-          "File extent placement / consolidation / interleave",
-          "Live ReFS MSB+ metadata-page placement",
-          "ReFS checkpoint placement through SUPB repointing",
-        ],
+        InPlaceChanges = [],
         Notes = [
+          EditsWithheld,
           $"Active graph contains {graph.Pages.Count:N0} live MSB+ page(s); {movableMetadata:N0} metadata/checkpoint region(s) are currently allocator-addressable and relocatable.",
           $"The winning SUPB is fixed at LCN 0x{bootstrap.WinningSuperblockLcn:X}; VBR and all three SUPB slots are format-fixed bootstrap anchors, not movable extents.",
           "ReFS cluster geometry is preserved; placement changes physical location while retaining the volume's allocation-unit size.",
@@ -205,6 +209,10 @@ public sealed class RefsFormatDescriptor :
   /// Decodes the supplied input.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
+    // Files whose bytes this reader does not locate: refused by name once everything else is out,
+    // never written as empty or short files.
+    var unread = new List<string>();
+    var decoded = false;
     try {
       var metadata = RefsMetadataReader.Open(stream);
       var records = new RefsNamespaceReader(metadata).ReadAll();
@@ -213,6 +221,12 @@ public sealed class RefsFormatDescriptor :
           if (!MatchesRequested(record.Path, files)) continue;
           if (record.IsDirectory) {
             Directory.CreateDirectory(Path.Combine(outputDir, record.Path.Replace('/', Path.DirectorySeparatorChar)));
+            continue;
+          }
+          // A stream layout the namespace reader does not decode surfaces as "resident" without
+          // resident bytes of its size; it is refused, never written empty.
+          if (record.IsResident && (record.ResidentContent?.LongLength ?? (record.Size == 0 ? 0 : -1)) != record.Size) {
+            unread.Add(record.Path);
             continue;
           }
 
@@ -245,36 +259,96 @@ public sealed class RefsFormatDescriptor :
           if (remaining != 0)
             throw new InvalidDataException($"ReFS extents for '{record.Path}' do not cover its logical size.");
         }
-        return;
+        decoded = true;
       }
     } catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException or ArgumentException or OverflowException) {
       // Diagnostic fallback below remains useful for partially damaged images.
     }
 
-    ExtractDiagnosticSurface(stream, outputDir, files);
+    if (!decoded) {
+      ExtractDiagnosticSurface(stream, outputDir, files);
+      return;
+    }
+    if (unread.Count > 0)
+      throw new NotSupportedException(
+      $"ReFS: the data of {unread.Count} file(s) lies in a stream layout this reader does not decode; they were not extracted: " +
+      string.Join(", ", unread.Take(20)) + (unread.Count > 20 ? ", ..." : "."));
   }
 
   /// <summary>
-  /// Offline-quiescent existing-file replacement for the proven regular-stream profile.
-  /// A new name is rejected before mutation until ReFS file-identity/security/link fields
-  /// are proven for every supported 3.x profile.
+  /// Replaces or adds files in place: a same-length overwrite of any number of files
+  /// (<see cref="RefsInPlaceOverwrite"/>), or one length-changing replacement
+  /// (<see cref="RefsInPlaceResize"/>), or one new file (<see cref="RefsInPlaceAdd"/>).
+  /// A new directory is created by <see cref="RefsInPlaceMkdir"/>.
   /// </summary>
-  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)
-    => RefsOfflineModifier.Add(archive, inputs);
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
+    ArgumentNullException.ThrowIfNull(archive);
+    ArgumentNullException.ThrowIfNull(inputs);
+    // Every input is planned and read before any byte is written, so a refusal leaves the
+    // image unchanged.
+    var metadata = RefsMetadataReader.Open(archive);
+    var files = inputs.Where(static i => !i.IsDirectory).ToList();
+    var sizes = new RefsNamespaceReader(metadata).ReadAll()
+      .Where(static f => !f.IsDirectory)
+      .GroupBy(static f => f.Path, StringComparer.OrdinalIgnoreCase)
+      .ToDictionary(static g => g.Key, static g => g.First().Size, StringComparer.OrdinalIgnoreCase);
+    var directories = new RefsNamespaceReader(metadata).ReadAll().Where(static f => f.IsDirectory)
+      .Select(static f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var newDirectories = inputs.Where(static i => i.IsDirectory)
+      .Where(i => !directories.Contains(i.ArchiveName.Replace('\\', '/').Trim('/'))).ToList();
+    if (newDirectories.Count > 0) {
+      // A new directory adds an object, a page and rows, so it is made alone.
+      if (inputs.Count != 1)
+        throw new NotSupportedException("ReFS: a new directory is created one per call.");
+      RefsInPlaceMkdir.Create(archive, newDirectories[0].ArchiveName);
+      return;
+    }
+    var contents = files.Select(static i => i.ReadContent()).ToList();
+    var creating = files.Where(i => !sizes.ContainsKey(i.ArchiveName.Replace('\\', '/').Trim('/'))).ToList();
+    if (creating.Count > 0) {
+      // A new file inserts rows into its directory, so it is made alone.
+      if (files.Count != 1)
+        throw new NotSupportedException("ReFS: a new file is added one file per call.");
+      RefsInPlaceAdd.Add(archive, files[0].ArchiveName, contents[0]);
+      return;
+    }
+    var resizing = files.Select((input, i) =>
+      sizes.TryGetValue(input.ArchiveName.Replace('\\', '/').Trim('/'), out var size) && size != contents[i].LongLength).ToList();
+    if (resizing.Any(static r => r)) {
+      // A length change rewrites metadata, so it is made alone.
+      if (files.Count != 1)
+        throw new NotSupportedException("ReFS: a replacement that changes a file's length is made one file per call.");
+      var graph = new RefsMetadataGraph(archive, metadata);
+      var plan = RefsInPlaceResize.Prepare(archive, metadata, graph, files[0].ArchiveName, contents[0]);
+      RefsInPlaceResize.Apply(archive, metadata, graph, plan, contents[0]);
+      return;
+    }
+    var planned = files.Select((input, i) => RefsInPlaceOverwrite.Plan(archive, metadata, input.ArchiveName, contents[i].LongLength, allowIntegrity: true)).ToList();
+    var checksums = files.Select((input, i) => RefsInPlaceOverwrite.PlanChecksums(archive, metadata, input.ArchiveName, planned[i], contents[i])).ToList();
+    var overwriteGraph = new RefsMetadataGraph(archive, metadata);
+    foreach (var plan in checksums)
+      if (plan is { } c && !RefsPageEditor.CanReplaceValue(overwriteGraph, c.Row, c.Value.Length))
+        throw new NotSupportedException("ReFS: the directory page cannot take the rewritten checksums.");
+    for (var i = 0; i < planned.Count; ++i)
+      RefsInPlaceOverwrite.Apply(archive, metadata.ClusterSize, planned[i], contents[i]);
+    foreach (var plan in checksums)
+      if (plan is { } c)
+        overwriteGraph.RefreshChecksumPaths([RefsPageEditor.ReplaceValue(overwriteGraph, c.Row, c.Value)]);
+  }
 
-  /// <summary>
-  /// Removes regular files or empty directories from an unmounted ReFS image. Namespace
-  /// deletion is published through immutable B+ replacement pages and the alternate CHKP.
-  /// </summary>
-  public void Remove(Stream archive, string[] entryNames)
-    => RefsOfflineModifier.Remove(archive, entryNames);
+  /// <summary>Removes files held in their directory row, in place (<see cref="RefsInPlaceRemove"/>).</summary>
+  public void Remove(Stream archive, string[] entryNames) {
+    ArgumentNullException.ThrowIfNull(archive);
+    ArgumentNullException.ThrowIfNull(entryNames);
+    // One file per call keeps each removal a complete edit; a refusal leaves the image as the
+    // removals before it left it.
+    foreach (var name in entryNames.Where(static n => !string.IsNullOrWhiteSpace(n)))
+      RefsInPlaceRemove.Remove(archive, name);
+  }
 
-  /// <summary>
-  /// Renames an existing ReFS regular file within the same parent directory
-  /// on an unmounted image, preserving its existing metadata and data allocation.
-  /// </summary>
+  /// <summary>Renames a file within its directory, in place (<see cref="RefsInPlaceRename"/>).</summary>
   public void Rename(Stream image, string sourcePath, string destinationPath)
-    => RefsOfflineModifier.Rename(image, sourcePath, destinationPath);
+    => RefsInPlaceRename.Rename(image, sourcePath, destinationPath);
 
   private static List<ArchiveEntryInfo> ListDiagnosticSurface(Stream stream) {
     var entries = new List<ArchiveEntryInfo>();

@@ -278,7 +278,20 @@ result when it is at least one block smaller.
 in whole words (the tail beyond the inode size is padding). The key covers
 `size` sectors ending at its position like any extent; anything past the data
 reads as zeroes. `indirect_inline_data` (19) is the same thing in the reflink
-tree, reached only through a `reflink_p`, which this reader does not follow.
+tree, reached through a `reflink_p`.
+
+**Reflinks** — `cp --reflink` moves the file's data into the **reflink tree** (btree 7):
+`KEY_TYPE_reflink_v` (16) keys at inode 0, positioned like extents by the sector one past their
+end, whose value is a 64-bit **refcount** followed by an ordinary extent's entries (crc, pointer).
+Every name of the data then holds `KEY_TYPE_reflink_p` (15) keys in the extents tree: the value is
+`idx` (u64), `front_pad` (u32), `back_pad` (u32); the file stretch `[end - size, end)` reads the
+reflink tree's `[idx, idx + size)`, and the key holds a reference to `[idx - front_pad, idx + size +
+back_pad)`. A partial overwrite of a clone splits its `reflink_p` around a new plain extent and pads
+the halves so they still reference the whole indirect extent. Measured on volumes the 6.8 kernel
+reflinked: a `reflink_v`'s refcount is the number of `reflink_p` keys whose padded range overlaps
+it, and its backpointer names btree 7 and the indirect key. The reader cuts an indirect extent at
+its front the way it cuts a partly overwritten extent; a stretch no indirect extent covers is
+refused, as the kernel reports a missing indirect extent.
 
 An unknown compression or checksum type is refused rather than guessed at.
 Encrypted extents are read with the volume's key (next section).
@@ -404,16 +417,49 @@ Every edit re-publishes every tree from the keys it read, taken from the recover
 view (every visible bset, packed or not, the journal replayed), so it runs on any
 volume whose every tree it either carries or rebuilds:
 
-- carried key by key: extents (pointer extents, inline data, reservations), inodes
+- carried key by key: extents (pointer extents, inline data, reservations, `reflink_p`), the
+  reflink tree (`reflink_v`, `indirect_inline_data`; refcounts must equal the references found, and
+  removing or replacing a file counts its references down, dropping an indirect extent at zero), inodes
   (`inode_v3`, and whatever else the tree holds that names no file), dirents,
   xattrs (with their inode: kept while it survives, dropped with it), subvolumes,
   snapshots, snapshot trees;
 - rebuilt from what occupies the device: alloc, bucket_gens, freespace,
   need_discard, LRU, backpointers;
 - refused with the reason: a volume not cleanly shut down, of several members,
-  newer than **1.4**, with buckets other than 64 KiB or the journal elsewhere than
-  this writer puts it, with keys in any other tree (reflink, quotas, stripes,
-  logged ops …), or with an inode no directory reaches.
+  newer than **1.4**, with keys in any other tree (quotas, stripes, logged ops …),
+  or with an inode no directory reaches.
+
+The volume's own layout is kept. Adds and removes work in whatever bucket size,
+block size and journal placement the superblock names — `bcachefs format`'s
+128 KiB default, `--bucket=32k` or `256k` with a matching `--btree_node_size`, its
+4 KiB block — and write in its units:
+
+- every node, data extent and the shutdown journal entry is a whole number of
+  blocks (the kernel rejects a node pointer whose `sectors_written` is not, and
+  so does our reader);
+- a bucket holds its data as back-to-back extents of at most 128 sectors, the most
+  a `bch_extent_crc32` entry's 7-bit size fields describe;
+- no node goes into a superblock slot or a journal bucket, wherever they lie;
+- a node smaller than a bucket (`--btree_node_size`) is written at that size, the
+  nodes of one commit packed several to a metadata bucket; each costs its node
+  size in the bucket's dirty sectors and in its backpointer;
+- inode times are stored as the superblock's precision from its time base —
+  nanoseconds from the instant `bcachefs format` ran, against this writer's 100 ns
+  from the epoch (a time not on that grid rounds down).
+
+Defragmentation and metadata relocation work in the same units: data moves in
+whole buckets of the volume's size, never before the end of this writer's metadata
+reservation (bucket 113), and relocated metadata keeps clear of the volume's
+superblock slots and journal buckets wherever `bcachefs format` put them (on a
+1 GiB volume the journal runs well past bucket 48), packing nodes several to a
+bucket where they are smaller. Proven by `BcacheFsForeignLayoutTests` (fsck after
+edits and a defragmentation with metadata placed before content on default,
+32 KiB and 256 KiB volumes; the 1.3 reference volume edited, consolidated at start
+and end and with its metadata moved to the back, then read back) and the
+`…FormatVolumeTheKernelWroteInto_WhenWeEditInPlace…` kernel tests (Linux 6.8 wrote
+into the formatted volume, we edited it, fsck is clean, the kernel reads what we
+read and keeps writing; then two defragmentations, each followed by fsck and the
+kernel's listing).
 
 A file whose bytes are not touched keeps its inode and extents exactly: a sparse
 file's sector count is what its extents hold, not its length rounded up. The
@@ -422,11 +468,13 @@ is replaced by the one shutdown entry.
 
 New data goes into free buckets still at generation zero first (see *Upgrading
 past 1.14*). Defragmentation first brings a volume the kernel wrote into the shape
-this writer produces — every pointer extent alone at the start of a bucket past the
-metadata reservation, its checksummed region exactly its live data — by copying
-the live bytes of every other extent into a bucket of its own with a fresh crc32c;
-holes stay holes, inline data stays inline, and a compressed or encrypted extent is
-refused rather than decoded and moved.
+this writer produces — every bucket past the metadata reservation holding the
+extents of one file, back to back from its first sector, each checksummed region
+exactly its live data (one 128-sector extent per 64 KiB of bucket) —
+by copying the live bytes of every other extent into a bucket of its own with a
+fresh crc32c; holes stay holes, inline data stays inline, and a compressed or
+encrypted extent, or one longer than a crc32 entry holds, is refused rather than
+decoded or split, before anything is written.
 
 ## Upgrading past 1.14
 
