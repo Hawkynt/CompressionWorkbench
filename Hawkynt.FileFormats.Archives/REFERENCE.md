@@ -31315,7 +31315,7 @@ Random-access in-place modifier for shell-archive (.shar) files. Shar is a plain
 
 #### `SharReader`
 
-Reads a shell archive (shar) file. Supports the common 'cat > file << delimiter' and 'sed ... > file << delimiter' patterns. Also decodes uuencoded binary entries.
+Reads a shell archive (shar): a `/bin/sh` script whose here-documents carry the files.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
@@ -31324,7 +31324,7 @@ Reads a shell archive (shar) file. Supports the common 'cat > file << delimiter'
 
 #### `SharWriter`
 
-Creates a shell archive (shar) file. Text files use heredoc (cat), binary files use uuencode.
+Creates a shell archive (shar) file that `/bin/sh` extracts. Text files use a here-document through `sed`, everything else uuencode.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
