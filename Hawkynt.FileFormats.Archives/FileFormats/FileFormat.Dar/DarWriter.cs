@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Text;
 using Compression.Core.Deflate;
 using Compression.Core.Dictionary.Lz4;
 using Compression.Core.Streams;
@@ -30,10 +31,53 @@ internal static class DarWriter {
     public ulong Gid { get; init; }
     public DateTime? Changed { get; init; }
 
+    /// <summary>
+    /// Files with the same key are names of one hard-linked inode (section 9, <c>m</c> entries): the
+    /// first name in catalogue order carries the inode, its data and attributes, the others refer to
+    /// it. A key only one item carries is written as a plain file.
+    /// </summary>
+    public ulong? HardLink { get; init; }
+
+    /// <summary>An entry carried over from an existing archive, written back exactly as it was stored.</summary>
+    public Kept? Kept { get; init; }
+
     /// <summary>A regular file whose content is <paramref name="data"/>.</summary>
     public static Item FromBytes(string path, byte[] data, ushort permissions, DateTime modified, DateTime accessed)
       => new(path, ItemKind.File, permissions, modified, accessed) { Open = () => new MemoryStream(data, writable: false), Length = data.LongLength };
   }
+
+  /// <summary>
+  /// An entry carried over unchanged by an edit: its inode bytes as the catalogue stored them, and
+  /// for a file its stored (compressed, unescaped) data, size, data flags, compression letter and
+  /// checksum, copied rather than recompressed.
+  /// </summary>
+  public sealed record Kept(byte[] RawInode) {
+    /// <summary>
+    /// The inode's flag byte to its last date. When set, the inode is written as this head followed
+    /// by the EA and FSA fields of <see cref="Ea"/>, <see cref="FsaFamilies"/> and <see cref="Fsa"/>
+    /// at their new offsets, and <see cref="RawInode"/> is not used.
+    /// </summary>
+    public byte[]? InodeHead { get; init; }
+
+    /// <summary>Saved extended attributes (EA status full), or <see langword="null"/>.</summary>
+    public Attributes? Ea { get; init; }
+
+    /// <summary>The FSA families of an inode whose FSA status is not none, or <see langword="null"/>.</summary>
+    public ulong? FsaFamilies { get; init; }
+
+    /// <summary>Saved file-system specific attributes (FSA status full), or <see langword="null"/>.</summary>
+    public Attributes? Fsa { get; init; }
+
+    public Func<Stream>? OpenStored { get; init; }
+    public ulong Size { get; init; }
+    public ulong StorageSize { get; init; }
+    public byte DataFlags { get; init; }
+    public char Algorithm { get; init; } = 'n';
+    public byte[]? Checksum { get; init; }
+  }
+
+  /// <summary>An EA or FSA block carried over: the size the catalogue records, the clear bytes and their checksum.</summary>
+  public sealed record Attributes(ulong Size, byte[] Clear, byte[] Checksum);
 
   /// <summary>How to write.</summary>
   /// <param name="Algorithm">Compression letter (<see cref="AlgorithmFor"/>).</param>
@@ -47,6 +91,40 @@ internal static class DarWriter {
     /// <summary>Files up to this size are compressed in memory first, so they can be stored as-is
     /// when compression would not shrink them; larger ones are compressed on the fly.</summary>
     public int InMemoryLimit { get; init; } = 4 << 20;
+
+    /// <summary>Password encryption (dar's <c>-K</c>), or <see langword="null"/> for none.</summary>
+    public Encryption? Encryption { get; init; }
+
+    /// <summary>The in-place path the catalogue records (dar's <c>-R</c> root, or <c>.</c>).</summary>
+    public string InPlace { get; init; } = ".";
+
+    /// <summary>The root directory's inode bytes to record, or <see langword="null"/> for a fresh one.</summary>
+    public byte[]? RootInode { get; init; }
+
+    /// <summary>
+    /// Keep <see cref="BlockSize"/> as given, as an edit must: carried-over data was compressed under
+    /// it. An added xz or zstd file too large for one stream is then stored instead of switching
+    /// the whole archive to block mode.
+    /// </summary>
+    public bool FixedBlockSize { get; init; }
+  }
+
+  /// <summary>
+  /// Password encryption (section 12): the cipher letter (<see cref="DarCrypto.CipherFor"/>), the
+  /// password, and for the block ciphers the key derivation (dar's <c>--kdf-param</c>: argon2 with
+  /// 10 000 iterations by default, as dar 2.7 built with libargon2 writes) and the clear bytes per
+  /// block (dar's <c>-#</c>).
+  /// </summary>
+  public sealed record Encryption(char Cipher, string Password, char KdfHash = 'a', ulong Iterations = 10000,
+      int ClearBlockSize = DarCrypto.DefaultClearBlockSize) {
+    /// <summary>
+    /// For GnuPG recipients (section 12): the cipher key as it is, and <see cref="CryptedKey"/>,
+    /// the OpenPGP message carrying it; <see cref="Password"/> is then not used.
+    /// </summary>
+    public byte[]? Key { get; init; }
+
+    /// <summary>The OpenPGP message the header records under flag 0x04.</summary>
+    public byte[]? CryptedKey { get; init; }
   }
 
   /// <summary>Compression letters this writer produces, by method name.</summary>
@@ -74,32 +152,63 @@ internal static class DarWriter {
       throw new ArgumentOutOfRangeException(nameof(settings), $"DAR compression block size must be between 1 and {MaxBlockSize} bytes.");
     if (settings.Algorithm == 'n')
       settings = settings with { BlockSize = 0 };
-    else if (settings.BlockSize == 0 && settings.Algorithm is 'x' or 'd'
+    else if (settings.BlockSize == 0 && settings.Algorithm is 'x' or 'd' && !settings.FixedBlockSize
              && items.Any(i => i.Kind == ItemKind.File && i.Length > SingleUnitLimit))
       // The xz and zstd encoders end their stream or frame every 64 MiB and start another, and
       // dar stops reading a unit at the first end: a file that large goes into blocks instead.
       settings = settings with { BlockSize = AutoBlockSize };
     var root = BuildTree(items);
+    AssignHardLinks(root);
     var name = NewLabel();
     using var sink = new DarArchiveSink(openSlice, name, settings.SliceSize, settings.FirstSliceSize, settings.TapeMarks);
 
     var headerFlags = (settings.TapeMarks ? DarArchive.FlagTapeMarks : 0) | (settings.BlockSize > 0 ? DarArchive.FlagCompressionBlockSize : 0);
     var header = new DarVersionHeader(11, 3, settings.Algorithm, "N/A", headerFlags, 0, (ulong)settings.BlockSize);
-    sink.Data(Bytes(header.Write));
+    DarBlockCipher? cipher = null;
+    byte[]? scramble = null;
+    if (settings.Encryption is { } encryption) {
+      var password = Encoding.UTF8.GetBytes(encryption.Password);
+      if (password.Length == 0 && encryption.CryptedKey is null)
+        throw new ArgumentException("DAR encryption needs a non-empty password.");
+      if (encryption.ClearBlockSize < 1)
+        throw new ArgumentOutOfRangeException(nameof(settings), "The DAR encryption block size must be positive.");
+      headerFlags |= DarArchive.FlagScrambled;
+      if (encryption is { CryptedKey: { } crypted, Key: { } raw }) {
+        // GnuPG recipients: the random key as it is, no key derivation (section 12)
+        if (encryption.Cipher == 's' || raw.Length != DarCrypto.KeyLength(encryption.Cipher))
+          throw new ArgumentException($"A GnuPG-encrypted DAR archive needs a block cipher and a {DarCrypto.KeyLength(encryption.Cipher)}-byte key.");
+        cipher = DarCrypto.OpenCipher(encryption.Cipher, raw);
+        headerFlags |= DarArchive.FlagCryptedKey;
+        header = header with { CryptedKey = crypted };
+      } else if (encryption.Cipher == 's')
+        scramble = password;
+      else {
+        var (kdf, key) = DarCrypto.NewKey(password, encryption.Cipher, encryption.KdfHash, encryption.Iterations);
+        cipher = DarCrypto.OpenCipher(encryption.Cipher, key);
+        headerFlags |= DarArchive.FlagKdf;
+        header = header with { Kdf = kdf };
+      }
+      header = header with { Flags = headerFlags, Cipher = encryption.Cipher };
+    }
+    // The header is written below the encryption and escape layers, in clear.
+    sink.Raw(Bytes(header.Write));
     var initialOffset = (ulong)sink.Position;
+    if (settings.Encryption is { } begin)
+      sink.BeginEncryption(cipher, scramble, begin.ClearBlockSize);
     if (settings.TapeMarks) {
       // Section 6: the data name and the in-place path open the sequential stream.
       sink.Mark((byte)'D');
       sink.Data(name);
       sink.Mark((byte)'P');
-      sink.Data(Bytes(s => DarPrimitives.WriteString(s, InPlace)));
+      sink.Data(Bytes(s => DarPrimitives.WriteString(s, settings.InPlace)));
     }
 
     WriteChildren(sink, root, settings);
 
     var catalogue = new MemoryStream();
     catalogue.Write(name);
-    DarPrimitives.WriteString(catalogue, InPlace);
+    DarPrimitives.WriteString(catalogue, settings.InPlace);
+    root.RootInode = settings.RootInode;
     WriteCatalogueDirectory(catalogue, root, "root");
     DarPrimitives.WriteChecksum(catalogue, DarPrimitives.Checksum(catalogue.GetBuffer().AsSpan(0, (int)catalogue.Length), 4));
 
@@ -109,15 +218,14 @@ internal static class DarWriter {
     var catalogueBytes = catalogue.ToArray();
     sink.Data(settings.Algorithm == 'n' ? catalogueBytes : Compress(settings.Algorithm, catalogueBytes, settings.Level, settings.BlockSize));
     sink.Raw(Bytes(s => DarPrimitives.WriteTerminator(s, catalogueAt)));
+    // An encrypted zone ends after the first terminator; the trailer and the last terminator are clear.
+    sink.EndEncryption();
     var trailerAt = (ulong)sink.Position;
     var trailerFlags = DarArchive.FlagInitialOffset | headerFlags;
     sink.Raw(Bytes((header with { Flags = trailerFlags, InitialOffset = initialOffset }).Write));
     sink.Raw(Bytes(s => DarPrimitives.WriteTerminator(s, trailerAt)));
     sink.Finish();
   }
-
-  // The -R root dar records; "." is accepted wherever an absolute path is.
-  private const string InPlace = ".";
 
   private static byte[] Bytes(Action<Stream> write) {
     using var ms = new MemoryStream();
@@ -138,12 +246,19 @@ internal static class DarWriter {
   private static void WriteChildren(DarArchiveSink sink, Node dir, Settings settings) {
     foreach (var child in dir.Children.Values) {
       switch (child.Kind) {
+        case ItemKind.File when child.LinkLabel is not null && !child.LinkFirst:
+          // a further name of a hard-linked inode: only the reference, inline
+          if (settings.TapeMarks)
+            InlineEntry(sink, child);
+          break;
         case ItemKind.File:
           WriteFile(sink, child, settings);
+          WriteAttributes(sink, child, settings);
           break;
         case ItemKind.Directory:
           if (settings.TapeMarks)
             InlineEntry(sink, child);
+          WriteAttributes(sink, child, settings);
           WriteChildren(sink, child, settings);
           if (settings.TapeMarks) {
             // End of directory, as its own inline entry.
@@ -154,7 +269,64 @@ internal static class DarWriter {
         case ItemKind.Symlink:
           if (settings.TapeMarks)
             InlineEntry(sink, child);
+          WriteAttributes(sink, child, settings);
           break;
+      }
+    }
+  }
+
+  /// <summary>
+  /// A carried-over entry's EA and FSA blocks (section 9), after its data: the EAs through the
+  /// compression layer as their own unit, the FSAs as they are; with tape marks each between its
+  /// mark (<c>E</c>, <c>S</c>) and its checksum mark (<c>r</c>, <c>s</c>).
+  /// </summary>
+  private static void WriteAttributes(DarArchiveSink sink, Node node, Settings settings) {
+    if (node.Item?.Kept is not { } kept)
+      return;
+    if (kept.Ea is { } ea) {
+      if (settings.TapeMarks)
+        sink.Mark((byte)'E');
+      node.EaOffset = (ulong)sink.Position;
+      sink.Data(settings.Algorithm == 'n' ? ea.Clear : Compress(settings.Algorithm, ea.Clear, settings.Level, settings.BlockSize));
+      if (settings.TapeMarks) {
+        sink.Mark((byte)'r');
+        sink.Data(DarPrimitives.EncodeChecksum(ea.Checksum));
+      }
+    }
+    if (kept.Fsa is { } fsa) {
+      if (settings.TapeMarks)
+        sink.Mark((byte)'S');
+      node.FsaOffset = (ulong)sink.Position;
+      sink.Data(fsa.Clear);
+      if (settings.TapeMarks) {
+        sink.Mark((byte)'s');
+        sink.Data(DarPrimitives.EncodeChecksum(fsa.Checksum));
+      }
+    }
+  }
+
+  /// <summary>
+  /// Numbers the hard-link groups with two or more names, in catalogue order, and marks each
+  /// group's first name as the one that carries the inode; a group left with one name is a plain file.
+  /// </summary>
+  private static void AssignHardLinks(Node root) {
+    var names = new List<Node>();
+    void Walk(Node dir) {
+      foreach (var child in dir.Children.Values)
+        if (child.Kind == ItemKind.Directory)
+          Walk(child);
+        else if (child.Kind == ItemKind.File && child.Item?.HardLink is not null)
+          names.Add(child);
+    }
+    Walk(root);
+    ulong next = 0;
+    foreach (var group in names.GroupBy(n => n.Item!.HardLink!.Value).Where(g => g.Count() > 1)) {
+      var label = next++;
+      var first = true;
+      foreach (var node in group) {
+        node.LinkLabel = label;
+        node.LinkFirst = first;
+        first = false;
       }
     }
   }
@@ -166,11 +338,10 @@ internal static class DarWriter {
   /// </summary>
   private static void InlineEntry(DarArchiveSink sink, Node node) {
     using var ms = new MemoryStream();
-    WriteEntryHead(ms, node, node.Name);
-    switch (node.Kind) {
+    switch (WriteEntryHead(ms, node, node.Name, inline: true) ? node.Kind : (ItemKind?)null) {
       case ItemKind.File:
         DarPrimitives.WriteInfinint(ms, (ulong)node.Size);
-        ms.WriteByte(0); // data flags
+        ms.WriteByte(node.DataFlags);
         ms.WriteByte((byte)node.Algorithm);
         break;
       case ItemKind.Directory:
@@ -192,8 +363,14 @@ internal static class DarWriter {
   }
 
   private static void WriteFile(DarArchiveSink sink, Node node, Settings settings) {
+    if (node.Item!.Kept is { } kept) {
+      WriteKeptFile(sink, node, kept, settings);
+      return;
+    }
     var algorithm = settings.Algorithm;
     var declared = node.Item!.Length;
+    if (settings.FixedBlockSize && settings.BlockSize == 0 && algorithm is 'x' or 'd' && declared > SingleUnitLimit)
+      algorithm = 'n'; // one stream or frame cannot hold it, and the archive's mode stays as it is
     using var source = node.Item.Open?.Invoke() ?? new MemoryStream([], writable: false);
     var checksum = new DarChecksum(DarPrimitives.DataChecksumWidth((ulong)declared));
 
@@ -248,6 +425,29 @@ internal static class DarWriter {
     if (settings.TapeMarks) {
       sink.Mark((byte)'R');
       sink.Data(DarPrimitives.EncodeChecksum(node.Checksum));
+    }
+  }
+
+  /// <summary>A carried-over file: its stored bytes copied as they are, under its own letter, flags and checksum.</summary>
+  private static void WriteKeptFile(DarArchiveSink sink, Node node, Kept kept, Settings settings) {
+    node.Size = (long)kept.Size;
+    node.Algorithm = kept.Algorithm;
+    node.DataFlags = kept.DataFlags;
+    node.Checksum = kept.Checksum;
+    if (settings.TapeMarks)
+      InlineEntry(sink, node);
+    node.Offset = (ulong)sink.Position;
+    var counter = new SinkStream(sink);
+    if (kept.OpenStored is { } open) {
+      using var stored = open();
+      stored.CopyTo(counter, CopyBuffer);
+    }
+    if ((ulong)counter.Count != kept.StorageSize)
+      throw new InvalidDataException($"'{node.Path}' gave {counter.Count} stored bytes, its catalogue entry says {kept.StorageSize}.");
+    node.StorageSize = kept.StorageSize;
+    if (settings.TapeMarks) {
+      sink.Mark((byte)'R');
+      sink.Data(DarPrimitives.EncodeChecksum(node.Checksum!));
     }
   }
 
@@ -398,11 +598,12 @@ internal static class DarWriter {
           DarPrimitives.WriteString(cat, child.LinkTarget!);
           continue;
         default:
-          WriteEntryHead(cat, child, child.Name);
+          if (!WriteEntryHead(cat, child, child.Name))
+            continue; // a further name of a hard-linked inode
           DarPrimitives.WriteInfinint(cat, (ulong)child.Size);
           DarPrimitives.WriteInfinint(cat, child.Offset);
           DarPrimitives.WriteInfinint(cat, child.StorageSize);
-          cat.WriteByte(0); // data flags: no holes, not dirty, no delta signature
+          cat.WriteByte(child.DataFlags); // holes, dirty; never a delta signature
           cat.WriteByte((byte)child.Algorithm);
           DarPrimitives.WriteChecksum(cat, child.Checksum!);
           continue;
@@ -411,10 +612,49 @@ internal static class DarWriter {
     cat.WriteByte(Signature('z'));
   }
 
-  /// <summary>Signature, name and inode (section 9) — what every saved entry starts with.</summary>
-  private static void WriteEntryHead(Stream s, Node node, string name) {
+  /// <summary>
+  /// Signature, name and inode (section 9) — what every saved entry starts with; a hard-linked
+  /// name wrapped in its <c>m</c> entry. Returns <see langword="false"/> for a further name of a
+  /// hard-linked inode, which is only the reference (<c>X</c>) and takes nothing after it.
+  /// </summary>
+  /// <param name="inline">The tape-mark copy (section 6): the EA and FSA fields without offsets and checksums.</param>
+  private static bool WriteEntryHead(Stream s, Node node, string name, bool inline = false) {
+    if (node.LinkLabel is { } label) {
+      s.WriteByte(Signature('m'));
+      DarPrimitives.WriteString(s, name);
+      DarPrimitives.WriteInfinint(s, label);
+      if (!node.LinkFirst) {
+        s.WriteByte((byte)'X');
+        return false;
+      }
+      s.WriteByte((byte)'>');
+    }
     s.WriteByte(Signature(node.Kind switch { ItemKind.Directory => 'd', ItemKind.Symlink => 'l', _ => 'f' }));
     DarPrimitives.WriteString(s, name);
+    if (node.Item?.Kept is { InodeHead: { } head } kept) {
+      s.Write(head);
+      if (kept.Ea is { } ea) {
+        DarPrimitives.WriteInfinint(s, ea.Size);
+        if (!inline) {
+          DarPrimitives.WriteInfinint(s, node.EaOffset);
+          DarPrimitives.WriteChecksum(s, ea.Checksum);
+        }
+      }
+      if (kept.FsaFamilies is { } families)
+        DarPrimitives.WriteInfinint(s, families);
+      if (kept.Fsa is { } fsa) {
+        DarPrimitives.WriteInfinint(s, fsa.Size);
+        if (!inline) {
+          DarPrimitives.WriteInfinint(s, node.FsaOffset);
+          DarPrimitives.WriteChecksum(s, fsa.Checksum);
+        }
+      }
+      return true;
+    }
+    if ((node.Item?.Kept?.RawInode ?? node.RootInode) is { } raw) {
+      s.Write(raw);
+      return true;
+    }
     s.WriteByte(0x03); // EA none, FSA none
     DarPrimitives.WriteInfinint(s, node.Uid);
     DarPrimitives.WriteInfinint(s, node.Gid);
@@ -424,6 +664,7 @@ internal static class DarWriter {
     WriteDate(s, node.Accessed);
     WriteDate(s, node.Modified);
     WriteDate(s, node.Changed);
+    return true;
   }
 
   // Saved status 3 ("saved") in the top three bits, the type letter's low five bits below.
@@ -509,6 +750,12 @@ internal static class DarWriter {
     public ulong Offset { get; set; }
     public ulong StorageSize { get; set; }
     public char Algorithm { get; set; } = 'n';
+    public byte DataFlags { get; set; }
     public byte[]? Checksum { get; set; }
+    public byte[]? RootInode { get; set; }
+    public ulong EaOffset { get; set; }
+    public ulong FsaOffset { get; set; }
+    public ulong? LinkLabel { get; set; }
+    public bool LinkFirst { get; set; }
   }
 }

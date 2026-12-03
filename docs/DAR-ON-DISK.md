@@ -38,7 +38,7 @@ accepted bytes we wrote that depend on it.
 ## 1. Layers
 
 From outside in [doc]: **slices** split the archive into files. Inside them is an optional
-**encryption** layer (refused here), an optional **escape** layer (tape marks), a **compression**
+**encryption** layer (section 12), an optional **escape** layer (tape marks), a **compression**
 layer, and an optional **sparse** layer per file. Glue the slice payloads together and you get the
 *archive level*:
 
@@ -194,8 +194,15 @@ copy of the entry and a 2-byte checksum of that copy:
   entries, and the end of the directory is one more `F` whose copy is the single byte `7A`
   (checksum `80 00000002 7A 00`). The root's end is not written; `C` follows the last entry.
 - A symlink's copy ends in its target string; a pipe's ends after the inode.
-- With FSA, a mark `S`, the FSA block and `s` with its checksum follow the entry; with EA, `E`
-  and `r`.
+- An inode's EA and FSA fields appear in the copy without offsets and checksums: the EA size
+  (EA full), the FSA families (FSA not none), the FSA size (FSA full) [measured].
+- Saved EAs follow the entry as mark `E`, the EA block (section 9.2) and mark `r` with the EA
+  checksum; saved FSAs then as `S`, the FSA block and `s` with its checksum. For a file they come
+  after the data's `R`; for a directory right after its copy, before its children [measured:
+  dar 2.7.13 on an ext4 tree with user EAs, `chattr +d` and hard links].
+- A hard-linked inode (section 9.3): its first name is copied as the whole `m … >` entry with the
+  inner entry's copy, then its data and attributes as for a file; each further name is the copy
+  `m`, name, label, `X` alone.
 
 The marks and copies are never compressed; each file's data in between is a compression unit as
 in section 7. The 2-byte checksum covers the copy from its signature byte [measured: `63 86` for
@@ -258,7 +265,7 @@ permissions 0 and its own `z`.
 | `l` symlink | name, inode, target (string, only when saved) |
 | `c`/`b` device | name, inode, major u16 BE, minor u16 BE (only when saved) |
 | `p` pipe, `s` socket | name, inode |
-| `m` hard link | name, infinint label, `>` + a full entry (name empty) the first time; `X` for later names |
+| `m` hard link | name, infinint label, `>` + a full entry the first time; `X` for later names (section 9.3) |
 | `x` removed since the reference | name, the type letter it had, a date |
 
 `i`/`j` entries (ignored) exist in memory but are never written [src].
@@ -285,6 +292,47 @@ If the data flags carry `04`, delta-signature metadata follows: a base checksum 
 11.2 only), an infinint signature size, its offset when the size is non-zero, and the
 result checksum.
 
+### 9.1 Where the EA and FSA blocks are
+
+The offsets point into the archive level (the escaped stream with tape marks, the clear stream of
+a block cipher), like file data offsets [measured]. Neither *size* is the stored length: the EA
+size is the sum of the attribute names' and values' lengths (`user.dir` = `d` gives 9, the block
+is 20 bytes), and the FSA size is likewise dar's own measure (61 for a 67-byte block of 13
+attributes). The catalogue records no stored length at all [measured: dar 2.7.13]. A block ends:
+
+- with tape marks, at the next mark (`r` after an EA block, `s` after an FSA block);
+- otherwise where the next thing the catalogue points at begins — file data, another EA or FSA
+  block, or the catalogue. dar writes them back to back: a file's data, its EA block, its FSA
+  block; a directory's EA and FSA blocks before its children's [measured].
+
+The **EA block passes through the compression layer** as its own unit, like a file's data, under
+the archive's algorithm and block size, even when it grows (20 bytes became a 25-byte zlib
+stream); the **FSA block never does**. Both checksums cover the clear (uncompressed, unescaped)
+block: the EA checksum of `user.dir` = `d` is `81 5B 96 68` in a stored and in a gzip archive
+alike. dar writes them 4 bytes wide [measured].
+
+### 9.2 EA and FSA block contents
+
+Read for this document but carried by the editor as opaque bytes [measured: dar 2.6.16
+(format 10.1, EAs) and 2.7.13 (11.3, EAs and FSAs) on the same tree]:
+
+- **EA block**: an infinint count, then per attribute its full name as a string (`user.color`)
+  and its value as an infinint length and the bytes. An empty value is length 0.
+- **FSA block**: an infinint count, then per attribute a family letter (`l` Linux ext2/3/4), a
+  two-letter nature and a value. On ext4 dar 2.7.13 writes 13: `aa` (the birth time, a date
+  as in section 2.4) and `ba` to `bl`, the twelve `chattr` flags, each `T` or `F` (`bc` is
+  `chattr +d`, no dump). The families infinint of the inode was 2 on every ext4 inode.
+
+### 9.3 Hard links
+
+All names of one inode share an infinint **label**, numbered from 0 in the order dar meets them
+[measured]. The first name in catalogue order is written `m` (saved status 3: `6D`), the name,
+the label, `>`, and then a complete entry of the inode — signature (`66` for a file), the same
+name again, the inode with its EA and FSA fields, the file part. Every further name is `6D`, the
+name, the label and `X`, nothing else. The data, EA and FSA blocks exist once, written where the
+first name is. A label may only be referred to (`X`) after its `>` entry [measured: `h3`, `h1`,
+`h2` of one inode written `m h3 0 > f h3 …`, `m h1 0 X`, `m h2 0 X` by dar 2.7.13].
+
 ## 10. What this writer emits
 
 Format 11.3, in one slice or a slice set, with or without tape marks:
@@ -305,6 +353,8 @@ Format 11.3, in one slice or a slice set, with or without tape marks:
   ends in `N`. The descriptor puts slice `n` beside the first, which must be named
   `basename.1.dar`.
 - **Tape marks** (`TapeMarks`): the layout of section 6, data escaped on the way out.
+- **Encryption** (a password): section 12, with every cipher and key derivation dar offers;
+  argon2 with 10 000 iterations by default, as dar 2.7.13 writes.
 - **Streaming**: file data goes from its source to the slices as it is read, so memory does not
   grow with file size; only the catalogue is held. Files up to 4 MiB are compressed in memory
   first and stored as they are when compression would not shrink them, as dar does. Larger files
@@ -335,20 +385,133 @@ accepted. A 5 GiB file, stored and sliced or gzip-compressed with tape marks, pa
 
 ## 11. Refused, unverified and open
 
-- **Refused**: encrypted archives (flags 0x20, 0x04 or 0x0400), formats before 8 or after 11.3,
-  unknown compression letters and unknown header flags. `List()` then returns the raw slice and a
-  `metadata.ini` that names the reason, and does not throw. dar's ciphers (blowfish, AES-256,
-  twofish, serpent, camellia) sit under a key derivation dar alone defines; nothing here derives
-  that layer, so encryption stays refused in both directions.
+- **Refused**: block-cipher archives without recorded key-derivation
+  parameters (formats before 10), formats before 8 or after 11.3, unknown compression letters and
+  unknown header flags. `List()` then returns the raw slice and a `metadata.ini` that names the
+  reason, and does not throw. A missing or wrong password is reported as such instead.
+- **Crypto block size**: dar's `-#` is not recorded in the archive; the reader infers it
+  (section 12) and an edit keeps it.
 - **Delta patches** (saved status 1) are listed, but extraction is refused because the data is a
   binary diff against another archive. Not-saved and inode-only entries are listed and have no
   data to extract.
-- **Listed, not materialised**: symlinks, devices, pipes, sockets. EAs and FSAs are skipped
-  using their recorded offsets and sizes.
+- **Listed, not materialised**: symlinks, devices, pipes, sockets. EAs and FSAs are not
+  extracted; edits carry them over (section 13).
 - **Memory when reading**: members stream to disk in constant memory, except xz in streaming
   mode: the xz decoder holds one whole .xz stream, which is the whole file when dar wrote it.
-- **Not written**: hard links, devices, pipes, sockets, EAs and FSAs; the archive input model
-  carries none of them.
+- **Not written for new files**: hard links, devices, pipes, sockets, EAs and FSAs; the archive
+  input model carries none of them. Edits keep those of the entries they carry over.
+
+## 12. Encryption
+
+dar encrypts with a password (`-K [algo:]pass`) by scrambling or with one of five block ciphers,
+or for GnuPG recipients [doc]. Everything below was read from libdar's source [src] and checked
+against dar 2.7.13 (libgcrypt and libargon2 build) both ways [measured].
+
+**Header fields.** Flag 0x20 marks an encrypted archive; from format 9 it is followed, after the
+initial offset, by the cipher letter: `s` scrambling, `b` Blowfish, `a` AES-256, `t` Twofish-256,
+`p` Serpent-256, `c` Camellia-256. Flag 0x04 adds the GnuPG-encrypted key (infinint size, bytes),
+then the reference slicing, then flag 0x0400's key derivation: an infinint salt size, the salt, an
+infinint iteration count and a hash letter, `a` argon2, `5` SHA-512, `1` SHA-1, `m` MD5 — then the
+block size of 0x0800. dar 2.7.13 writes header flags `05 20` (0x0420) with a 32-byte salt
+(16 for Blowfish), 10 000 iterations and `a`; the trailer adds 0x08 and the initial offset
+[measured].
+
+**Key.** PBKDF2-HMAC over the password bytes with the salt and count, or argon2id with
+t = count, m = 100 KiB, p = 1. The key is 56 bytes for Blowfish and 32 for the others [src]. A
+Blowfish key that leaves a value twice in one S-box is rejected by libgcrypt as weak; dar then
+draws a new salt [src], and so does the writer here.
+
+**Zones.** The version header stays clear. The encrypted zone runs from the initial offset to the
+version trailer; the trailer and the second terminator stay clear after it [src][measured]. Its
+clear content is: an elastic buffer of 1–51 200 bytes, the escape/compression layers (file data,
+catalogue), the first terminator, and a final elastic buffer. For a block cipher every offset in
+the catalogue and the first terminator counts in this clear stream from 0 at its start; for
+scrambling it stays an archive-level offset [src][measured].
+
+**Elastic buffer.** One byte: `X`. Two: `FF FE`. More: random filler, `FF`, the length in base
+254 least significant digit first, `FE`, filler; the filler never holds `X`, `FE` or `FF`. It is
+read backwards from its end: the last `X` or `FE`, then digits up to `FF` [src][measured].
+
+**Block ciphers** (CBC). The clear stream is cut into blocks of 10 240 bytes (`-#`). Block *n*
+(from 0) is padded with an elastic buffer to the next whole cipher block *beyond* it — so a full
+block of 10 240 bytes takes 10 256 bytes under the 16-byte ciphers and 10 248 under Blowfish — and
+encrypted under the initialisation vector E_essiv(*n* as a big-endian cipher block). The ESSIV
+key is SHA-256 of the key under AES-256, or for Blowfish SHA-1 of the key under Blowfish
+[src][measured: libdar's own self-test vectors, and dar 2.7.13]. The final elastic buffer is
+sized so the last block is full: dar tells the encrypted blocks from the clear trailer by the
+short read at the end [src].
+
+**Inferring `-#`.** The archive does not record the clear block size, and dar itself must be
+given the same `-#` to read it. It can be recovered from the archive: since every encrypted
+block, the last included, is *E* bytes, *E* divides the length of the encrypted zone (initial
+offset to version trailer) [measured: `-#` 1000, 4096, 10240, 65536 under AES-256, 1000 under
+Blowfish, 333 under Twofish: zones of 60 × 1008, 10 × 4112, 5 × 10 256, 1 × 65 552, 85 × 1008 and 180 × 336 bytes]. Each
+*E* stands for the clear sizes *E* − 1 down to *E* − cipher block, all padded to the same *E*;
+the first block, decrypted as *E* bytes, ends in an elastic buffer whose length tells which. So
+the reader tries the default first, then each divisor *E* of the zone that is a whole number of
+cipher blocks (up to 64 MiB), takes the clear size the first block gives, and keeps the first
+that yields a catalogue passing its checksum; the key is derived once. A wrong password fails
+every candidate and is reported as before.
+
+**Scrambling.** Each byte of the zone plus the password byte at its archive-level position
+modulo the password length; no key derivation [src][measured].
+
+**GnuPG recipients** (`-K gnupg:[cipher]:recipient,…`). The header flags are `34` (0x20, 0x10,
+0x04; `24` with `-at`): the cipher letter, then under 0x04 an infinint length and an OpenPGP
+message, and no key-derivation fields; the trailer repeats them after the initial offset
+[measured: dar 2.7.13]. The message is what gpg makes for the recipients: one PKESK v3 per
+recipient and, with gpg 2.4 and its default keys, a version 1 AEAD packet (tag 20, AES-256, OCB)
+holding a ZLIB-compressed literal. Its literal data is a random key used **as the cipher key as
+it is** — 56 bytes for Blowfish, 32 for the other ciphers — with the same ESSIV, blocks and
+elastic buffers as above; decrypting a dar archive's first block with it showed the file data
+and the elastic buffer where they belong [measured]. Scrambling is not offered with GnuPG.
+
+The reader opens the message with an exported secret key (`gpg --export-secret-keys`, its
+passphrase if it has one), which the password parameter names as `path|passphrase`; the OpenPGP
+layer (RSA, cv25519, SEIPD, AEAD OCB/EAX) is `Compression.Core.Crypto.OpenPgp`. The writer makes
+a new random key and a PKESK v3 + SEIPD v1 message to the recipients' exported public keys; an
+edit keeps the key and the message, so the same recipients open the edited archive. dar 2.7.13
+with the recipients' keys in its keyring tests (also sequentially) and restores our archives and
+our edits of its own, to cv25519 and RSA keys under AES-256, Blowfish, Twofish, Serpent and
+Camellia; we read its archives byte for byte (`DarGnuPgOracleTests`) [measured]. Signed archives
+(flag 0x0200) are not produced; their signature is not checked.
+
+## 13. Editing in place
+
+An edit rewrites the archive with its own settings: format 11.3, the compression letter and block
+size, tape marks, the slice sizes of slice 1's header, and the encryption (cipher, KDF hash and
+count, a new salt). Kept entries go across unchanged — their inode bytes, and for files the stored
+(compressed, unescaped) data, compression letter, data flags (holes included) and checksum — after
+each kept file has passed its checksum; added files are written as by the writer. The new archive
+is written to temporary files first; only then does it replace the old slices, and slices it no
+longer needs are deleted.
+
+**EAs, FSAs and hard links** travel too. Each EA and FSA block is read where section 9.1 says it
+ends, checked against its checksum and written again after its entry's data (a directory's
+before its children), the EA block recompressed as its own unit under the archive's settings,
+the FSA block as it is; the inode keeps its flag, ids, permissions, dates, sizes, families and
+checksums, with the new offsets. With tape marks the blocks go between `E`/`r` and `S`/`s` and
+the inline copies carry the fields of section 6. A hard-linked file keeps one inode: its names
+are numbered again from label 0, the first name the edited catalogue meets carries the inode
+(`>`), the others refer to it (`X`), and a group an edit leaves with one name becomes a plain
+file. Removing the name dar had written the inode under is fine; the inode moves to the next.
+
+Refused, with the archive untouched: entries whose data is not in the archive (differential
+archives), devices, pipes and sockets, hard-linked entries other than files, EA blocks of formats
+before 10.1 and FSA records of formats before 11.3 (layouts not measured there), a root directory
+with saved attributes (dar never writes one), delta signatures, formats before 9, lzo as the
+archive's compression, and an edit through a slice the edited set would no longer have.
+
+dar 2.7.13 tests (`dar -t`, sequentially too with tape marks) and restores byte for byte what an
+edit leaves of its own archives — default, `-at -zgzip`, block mode, xz, slice sets, AES-256,
+scrambled slice sets, sparse files carried over — and of ours [measured]. For archives dar made
+from an ext4 tree with user EAs on files and a directory, `chattr +d` on a file and a directory,
+a file with three names, a symlink, an empty file and an empty directory — default, `-at`, gzip,
+bzip2 without tape marks, zstd block mode, xz, an lz4 slice set and AES-256 — an edit that
+replaces a file, adds one, removes one and removes the name dar wrote the hard-linked inode under passes
+`dar -t` (and `--sequential-read` with tape marks), and `dar -x` restores a tree whose contents,
+modes, file times, `getfattr` EAs, `lsattr` flags and hard-link groups equal the source edited the
+same way (`DarEditAttributesOracleTests`) [measured].
 
 ## Sources
 
@@ -357,5 +520,8 @@ accepted. A 5 GiB file, stored and sliced or gzip-compressed with tape marks, pa
 - libdar 2.8.6 source (GPL), read to derive sections 2–9 and not copied: `real_infinint`,
   `limitint`, `crc`, `datetime`, `header`, `header_version`, `header_flags`, `archive_version`,
   `terminateur`, `escape`, `sparse_file`, `compressor`, `block_compressor`,
-  `compress_block_header`, `catalogue`, `cat_*`. [src]
-- dar 2.7.13 and 2.8.6 binaries as oracles. [measured]
+  `compress_block_header`, `catalogue`, `cat_*`; libdar 2.7.13 (GPL), read the same way for
+  sections 12 and 13: `crypto_sym`, `tronconneuse`, `elastic`, `scrambler`, `header_version`,
+  `macro_tools`, `archive_options`, `crypto`, `archive_aux`. [src]
+- dar 2.7.13 and 2.8.6 binaries as oracles; for encryption the 2.7.13 package, the 2.8.6 build
+  having no libgcrypt. [measured]

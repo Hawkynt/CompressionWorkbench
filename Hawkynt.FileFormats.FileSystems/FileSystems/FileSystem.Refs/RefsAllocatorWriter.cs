@@ -28,6 +28,15 @@ internal sealed class RefsAllocatorWriter {
   private readonly RefsAllocatorTier _tier;
   private readonly int _rootIndex;
   private readonly bool _physicalAddressing;
+
+  /// <summary>
+  /// The row layout measured on volumes Windows Server 2022/2025 formatted: a partial row's
+  /// free count (+0x10) is the range length minus the bitmap's population, while +0x16 holds a
+  /// value that is not the used count and that Windows leaves unchanged when it frees clusters;
+  /// it is kept as found. Changes that would turn a row compact (all free or all allocated) or
+  /// touch a compact row are refused, since how Windows rewrites those has not been measured.
+  /// </summary>
+  private readonly bool _windowsLayout;
   private readonly List<RowState> _rows = [];
 
   private sealed record RowState(ulong Start, ulong Length, RefsBTreeRow Row);
@@ -35,7 +44,8 @@ internal sealed class RefsAllocatorWriter {
   public RefsAllocatorWriter(
       RefsMetadataReader metadata,
       RefsMetadataGraph graph,
-      RefsAllocatorTier tier = RefsAllocatorTier.Medium) {
+      RefsAllocatorTier tier = RefsAllocatorTier.Medium,
+      bool? physicalAddressing = null) {
     this._metadata = metadata;
     this._graph = graph;
     this._tier = tier;
@@ -45,7 +55,10 @@ internal sealed class RefsAllocatorWriter {
       RefsAllocatorTier.Small => 12,
       _ => throw new ArgumentOutOfRangeException(nameof(tier)),
     };
-    this._physicalAddressing = tier == RefsAllocatorTier.Small;
+    // Volumes Windows Server 2022/2025 format key the Medium Allocator by physical LCN (its rows
+    // cover exactly the volume's clusters); a caller that has established that passes it.
+    this._physicalAddressing = physicalAddressing ?? tier == RefsAllocatorTier.Small;
+    this._windowsLayout = physicalAddressing == true && tier == RefsAllocatorTier.Medium;
     this.ReloadRows();
   }
 
@@ -54,6 +67,31 @@ internal sealed class RefsAllocatorWriter {
   public bool CoversPhysical(ulong physicalLcn) {
     if (!this.TryToAllocatorLcn(physicalLcn, out var allocatorLcn)) return false;
     return this.Find(allocatorLcn) != null;
+  }
+
+  /// <summary>
+  /// The Medium Allocator of a volume Windows formatted: keyed by physical LCN, its rows lying
+  /// within the volume's clusters, and showing every one of <paramref name="allocatedClusters"/>
+  /// allocated. Null when the volume's allocator is not of that shape.
+  /// </summary>
+  public static RefsAllocatorWriter? WindowsMedium(RefsMetadataReader metadata, RefsMetadataGraph graph, IReadOnlyCollection<ulong> allocatedClusters) {
+    try {
+      var writer = new RefsAllocatorWriter(metadata, graph, RefsAllocatorTier.Medium, physicalAddressing: true);
+      if (writer._rows.Count == 0 || writer.CoverageEnd > metadata.Header.TotalClusters) return null;
+      if (!allocatedClusters.All(writer.CoversPhysical) || !writer.AreAllocated(allocatedClusters, expectedAllocated: true)) return null;
+      return writer;
+    } catch (Exception e) when (e is InvalidOperationException or InvalidDataException) {
+      return null;
+    }
+  }
+
+  /// <summary>One past the highest allocator LCN any row covers.</summary>
+  public ulong CoverageEnd => this._rows.Count == 0 ? 0 : this._rows.Max(static r => r.Start + r.Length);
+
+  /// <summary>The physical range of the row that covers <paramref name="physicalLcn"/>, for a physically addressed allocator; null otherwise.</summary>
+  public (ulong Start, ulong Length)? RangeOfPhysical(ulong physicalLcn) {
+    if (!this._physicalAddressing) return null;
+    return this.Find(physicalLcn) is { } state ? (state.Start, state.Length) : null;
   }
 
   public bool AreAllocated(IEnumerable<ulong> physicalLcns, bool expectedAllocated) {
@@ -173,20 +211,65 @@ internal sealed class RefsAllocatorWriter {
     if (requests.Count == 0) return;
 
     var replacements = new List<(RefsBTreeRow Row, byte[] Value)>();
+    var flipped = 0L;
     foreach (var (row, indices) in requests) {
       var state = this._rows.First(r => ReferenceEquals(r.Row, row));
+      flipped += indices.Count(i => this.ReadAllocated(row.Value, state.Length, i) != allocated);
       var value = this.BuildValue(row.Value, state.Length, indices, allocated);
       if (!RefsPageEditor.CanReplaceValue(this._graph, row, value.Length))
         throw new InvalidOperationException(
           $"ReFS {this._tier} Allocator row expansion needs a B+ page split before this allocation can be committed.");
       replacements.Add((row, value));
     }
+    var summary = this._windowsLayout ? this.FreeSummary() : null;
+    var freeDelta = allocated ? -flipped : flipped;
+    if (summary is { } s && ((long)s.Free + freeDelta < 0 || (long)s.Free + freeDelta > (long)s.Total))
+      throw new InvalidOperationException($"ReFS {this._tier} Allocator's free-cluster count would leave its range.");
 
     var changed = new HashSet<ulong>();
     foreach (var (row, value) in replacements)
       changed.Add(RefsPageEditor.ReplaceValue(this._graph, row, value));
+    if (summary is { } root && freeDelta != 0) {
+      var page = this._graph.ReadPage(root.Page);
+      BinaryPrimitives.WriteUInt64LittleEndian(page.AsSpan(0x88, 8), (ulong)((long)root.Free + freeDelta));
+      this._graph.WritePage(root.Page, page);
+      changed.Add(root.Page);
+    }
     this._graph.RefreshChecksumPaths(changed);
     this.ReloadRows();
+  }
+
+  /// <summary>The root header's free count and the free clusters its rows show (partial rows by their count, compact rows whole), or null without that header.</summary>
+  internal (ulong Header, ulong Rows)? FreeCounts() {
+    if (this.FreeSummary() is not { } summary) return null;
+    ulong rows = 0;
+    foreach (var state in this._rows) {
+      var flags = BinaryPrimitives.ReadUInt16LittleEndian(state.Row.Value.AsSpan(0x12, 2));
+      rows += flags switch {
+        PartialFlag => BinaryPrimitives.ReadUInt16LittleEndian(state.Row.Value.AsSpan(0x10, 2)),
+        FullyFreeFlag or FullyFreeAlternativeFlag => state.Length,
+        _ => 0,
+      };
+    }
+    return (summary.Free, rows);
+  }
+
+  /// <summary>
+  /// The Medium Allocator's root page keeps the clusters its rows cover (u64 at 0x80, the
+  /// volume's cluster count) and how many of them are free (u64 at 0x88) right after its table
+  /// descriptor; Windows moves the free count with every allocation and release (measured: +4
+  /// after it removed a 4-cluster file, +1 for one 64 KiB cluster), and this writer does the
+  /// same. Null when the root page does not hold that header.
+  /// </summary>
+  private (ulong Page, ulong Total, ulong Free)? FreeSummary() {
+    var reference = this._metadata.Roots[this._rootIndex];
+    if (reference.Lcns.Count == 0) return null;
+    var head = this._metadata.TranslateVirtualLcn(reference.Lcns[0]);
+    var page = this._graph.ReadPage(head);
+    if (page.Length < 0x90 || BinaryPrimitives.ReadUInt16LittleEndian(page.AsSpan(0x54, 2)) != 0x28) return null;
+    var total = BinaryPrimitives.ReadUInt64LittleEndian(page.AsSpan(0x80, 8));
+    var free = BinaryPrimitives.ReadUInt64LittleEndian(page.AsSpan(0x88, 8));
+    return total == this._metadata.Header.TotalClusters && free <= total ? (head, total, free) : null;
   }
 
   private void ReloadRows() {
@@ -196,7 +279,7 @@ internal sealed class RefsAllocatorWriter {
       var start = BinaryPrimitives.ReadUInt64LittleEndian(row.Value.AsSpan(0, 8));
       var length = BinaryPrimitives.ReadUInt64LittleEndian(row.Value.AsSpan(8, 8));
       if (length == 0 || length > BitmapBytes * 8UL) continue;
-      if (!IsValidRow(row.Value, length)) continue;
+      if (!(this._windowsLayout ? IsValidWindowsRow(row.Value, length) : IsValidRow(row.Value, length))) continue;
       this._rows.Add(new RowState(start, length, row));
     }
     this._rows.Sort((a, b) => a.Start.CompareTo(b.Start));
@@ -242,7 +325,7 @@ internal sealed class RefsAllocatorWriter {
     if (index >= rangeLength) throw new InvalidDataException("ReFS allocator index lies outside its row range.");
     var flags = BinaryPrimitives.ReadUInt16LittleEndian(value.AsSpan(0x12, 2));
     return flags switch {
-      PartialFlag when value.Length >= BitmapOffset + BitmapBytes
+      PartialFlag when value.Length >= BitmapOffset + (int)((rangeLength + 7) / 8)
         => (value[BitmapOffset + checked((int)(index >> 3))] & (1 << checked((int)(index & 7)))) != 0,
       CompactAllocatedFlag => true,
       FullyFreeFlag or FullyFreeAlternativeFlag => false,
@@ -262,8 +345,8 @@ internal sealed class RefsAllocatorWriter {
     var bitmap = new byte[BitmapBytes];
     var flags = BinaryPrimitives.ReadUInt16LittleEndian(original.AsSpan(0x12, 2));
     switch (flags) {
-      case PartialFlag when original.Length >= BitmapOffset + BitmapBytes:
-        original.AsSpan(BitmapOffset, BitmapBytes).CopyTo(bitmap);
+      case PartialFlag when original.Length >= BitmapOffset + (int)((rangeLength + 7) / 8):
+        original.AsSpan(BitmapOffset, Math.Min(BitmapBytes, original.Length - BitmapOffset)).CopyTo(bitmap);
         break;
       case CompactAllocatedFlag:
         bitmap.AsSpan().Fill(0xFF);
@@ -287,6 +370,15 @@ internal sealed class RefsAllocatorWriter {
     for (ulong i = 0; i < rangeLength; ++i)
       if ((bitmap[(int)(i >> 3)] & (1 << (int)(i & 7))) != 0) ++used;
     var free = checked((int)rangeLength - used);
+
+    if (this._windowsLayout) {
+      if (flags != PartialFlag || used == 0 || free == 0)
+        throw new InvalidOperationException("ReFS allocator row would change between compact and bitmap form; that rewrite is not made.");
+      var row = original.ToArray();
+      BinaryPrimitives.WriteUInt16LittleEndian(row.AsSpan(0x10, 2), checked((ushort)free));
+      bitmap.AsSpan(0, row.Length - BitmapOffset).CopyTo(row.AsSpan(BitmapOffset));
+      return row;
+    }
     if (used > ushort.MaxValue || free > ushort.MaxValue)
       throw new InvalidOperationException("ReFS allocator counts exceed their on-disk fields.");
 
@@ -308,6 +400,22 @@ internal sealed class RefsAllocatorWriter {
     BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(0x16, 2), checked((ushort)used));
     bitmap.CopyTo(result, BitmapOffset);
     return result;
+  }
+
+  private static bool IsValidWindowsRow(byte[] value, ulong rangeLength) {
+    if (value.Length < 24) return false;
+    var free = BinaryPrimitives.ReadUInt16LittleEndian(value.AsSpan(0x10, 2));
+    var flags = BinaryPrimitives.ReadUInt16LittleEndian(value.AsSpan(0x12, 2));
+    if (flags == PartialFlag) {
+      if (value.Length < BitmapOffset + (int)((rangeLength + 7) / 8)) return false;
+      var popcount = 0UL;
+      for (ulong i = 0; i < rangeLength; ++i)
+        if ((value[BitmapOffset + (int)(i >> 3)] & (1 << (int)(i & 7))) != 0) ++popcount;
+      return free == rangeLength - popcount;
+    }
+    // Compact rows: all allocated (free 0) or all free (free = length); kept readable so
+    // AreAllocated can answer, never rewritten in this layout.
+    return flags == CompactAllocatedFlag ? free == 0 : flags is FullyFreeFlag or FullyFreeAlternativeFlag && free == rangeLength;
   }
 
   private static bool IsValidRow(byte[] value, ulong rangeLength) {
