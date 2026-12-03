@@ -10256,6 +10256,7 @@ Constants for the ARC archive format.
 | `MethodCrunched6` | `const byte MethodCrunched6` | Method 6: Crunched — LZW 9-12 bits, no RLE (not supported). |
 | `MethodCrunched7` | `const byte MethodCrunched7` | Method 7: Crunched — LZW 9-12 bits, new hash (not supported). |
 | `MethodCrunched8` | `const byte MethodCrunched8` | Method 8: Crunched — LZW 9-13 bits, dynamic reset. |
+| `MethodCrushed` | `const byte MethodCrushed` | Method 10: Crushed — PAK 1.x/2.x LZW with a recycled 8192-entry table (read only). |
 | `MethodDistilled` | `const byte MethodDistilled` | Method 11: Distilled — PAK 2.x LZSS + Huffman (see `ArcDistillBuildingBlock`). |
 | `MethodEndOfArchive` | `const byte MethodEndOfArchive` | Method code that marks the end of the archive. |
 | `MethodPacked` | `const byte MethodPacked` | Method 3: Packed — ARC run-length encoding (RLE) using 0x90 as the repeat marker. |
@@ -12761,6 +12762,45 @@ BSC (libbsc) file-stream framing around `BscBlockCodec`.
 | `Compress` | `static void Compress(Stream input, Stream output)` | Encodes using libbsc's default 25 MiB block size, following contexts and QLFC-static coder. |
 | `Decompress` | `static void Decompress(Stream input, Stream output)` | Decodes a bsc1 stream. |
 
+### Namespace `FileFormat.Btoa`
+
+[`BtoaCodec`](#btoacodec) · [`BtoaFormatDescriptor`](#btoaformatdescriptor)
+
+#### `BtoaCodec`
+
+The btoa 4.0 text encoding (Paul Rutter, Joe Orost): the input is taken four bytes at a time as a big-endian 32-bit word and written as five base-85 digits from `'!'` upward, a zero word as the single letter `z`, between an `xbtoa Begin` line and an `xbtoa End` trailer that carries the byte count and three running checksums.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `BeginLine` | `const string BeginLine` | The line that opens the encoded data. |
+| `LineLength` | `const int LineLength` | Characters per encoded line. |
+| `Decode` | `static byte[] Decode(ReadOnlySpan<byte> text)` | Decodes btoa 4.0 text. Anything before the `xbtoa Begin` line (a mail header, say) is skipped; a character outside the alphabet, a misplaced `z`, a group that does not fit 32 bits, a malformed trailer or a checksum that does not match throws `InvalidDataException` and nothing is returned. |
+| `Encode` | `static void Encode(ReadOnlySpan<byte> data, Stream output)` | Encodes `data` into btoa 4.0 text. |
+
+#### `BtoaFormatDescriptor`
+
+btoa 4.0 (Paul Rutter, Joe Orost): the base-85 text encoding that later became Adobe's ASCII85, framed by `xbtoa Begin` and an `xbtoa End` trailer with the byte count and three checksums. Decoding checks every checksum and refuses on a mismatch; encoding writes byte-for-byte what btoa 4.0 writes. See `BtoaCodec`.
+
+Implements `IFormatDescriptor`, `IStreamFormatOperations`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `BtoaFormatDescriptor` | `BtoaFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` | Gets the capabilities. |
+| `Category` | `FormatCategory Category { get; }` | Gets the category. |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` | Gets the compound extensions. |
+| `DefaultExtension` | `string DefaultExtension { get; }` | Gets the default extension. |
+| `Description` | `string Description { get; }` | Gets the description. |
+| `DisplayName` | `string DisplayName { get; }` | Gets the display name. |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` | Gets the extensions. |
+| `Family` | `AlgorithmFamily Family { get; }` | Gets the family. |
+| `Id` | `string Id { get; }` | Gets the id. |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures: the `xbtoa Begin` line at the start of the file. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
+| `Compress` | `void Compress(Stream input, Stream output)` | Encodes the input as btoa 4.0 text. |
+| `Decompress` | `void Decompress(Stream input, Stream output)` | Decodes btoa text, checking the trailer's count and checksums. |
+
 ### Namespace `FileFormat.Bwav`
 
 [`BwavFormatDescriptor`](#bwavformatdescriptor) · [`BwavReader`](#bwavreader) · [`BwavReader.ChannelInfo`](#bwavreaderchannelinfo) · [`BwavReader.ParsedBwav`](#bwavreaderparsedbwav) · [`BwavWriter`](#bwavwriter)
@@ -14129,7 +14169,7 @@ What a catalogue entry describes (the low five bits of its signature byte).
 
 #### `DarFormatDescriptor`
 
-DAR (Disk ARchive), the archive format of `dar`/libdar. Every slice file starts with a slice header (`DarSliceHeader`) and ends with a one-byte trailer; the bytes between, glued across all slices, hold a version header, the file data, the catalogue and, at the end, two terminators that lead back to the version trailer and the catalogue (`DarArchive`). Reading: archive formats 8.1 to 11.3, single or multi-slice (the sibling `basename.N.dar` files are picked up from the slice's directory), with or without tape marks, uncompressed or gzip, bzip2, xz, zstd, lz4 or lzo compressed in streaming or block mode, sparse files expanded, hard links resolved, every data and catalogue checksum checked, members of any size streamed to disk. Directories and regular files are extracted; symlinks, devices, pipes and sockets are listed but not materialised. Password-encrypted archives (scrambling, Blowfish, AES-256, Twofish-256, Serpent-256, Camellia-256 under argon2 or PBKDF2) are read with their password; GnuPG-encrypted archives, unknown compression and newer formats are refused: listing then falls back to the raw slice (`FULL.dar`) and a `metadata.ini` naming the reason, and never throws.Writing: format 11.3, stored or compressed with gzip, bzip2, xz, zstd or lz4, in one slice or cut at `SliceSizeOption` / `FirstSliceSizeOption` (dar's `-s` / `-S`), with or without `TapeMarksOption`, encrypted with a password like dar's `-K`; file data is streamed, symlinks and uid/gid/permissions/times are kept. dar 2.7.13 and 2.8.6 accept it (`dar -t`, also sequentially) and restore the input byte for byte (see `Compression.Tests/Dar/DarExternalConformanceTests.cs` and `DarEncryptionOracleTests.cs`).Editing: files are added, replaced and removed in place, kept entries carried over byte for byte under the archive's own settings (`DarEditor`); dar tests and restores the result (`DarEditOracleTests.cs`).Layout derived from dar's documentation and from archives written by dar 2.4.24 to 2.8.6: `docs/DAR-ON-DISK.md`.
+DAR (Disk ARchive), the archive format of `dar`/libdar. Every slice file starts with a slice header (`DarSliceHeader`) and ends with a one-byte trailer; the bytes between, glued across all slices, hold a version header, the file data, the catalogue and, at the end, two terminators that lead back to the version trailer and the catalogue (`DarArchive`). Reading: archive formats 8.1 to 11.3, single or multi-slice (the sibling `basename.N.dar` files are picked up from the slice's directory), with or without tape marks, uncompressed or gzip, bzip2, xz, zstd, lz4 or lzo compressed in streaming or block mode, sparse files expanded, hard links resolved, every data and catalogue checksum checked, members of any size streamed to disk. Directories and regular files are extracted; symlinks, devices, pipes and sockets are listed but not materialised. Password-encrypted archives (scrambling, Blowfish, AES-256, Twofish-256, Serpent-256, Camellia-256 under argon2 or PBKDF2) are read with their password, archives encrypted for GnuPG recipients with an exported secret key (see `GnuPgRecipientsOption`); unknown compression and newer formats are refused: listing then falls back to the raw slice (`FULL.dar`) and a `metadata.ini` naming the reason, and never throws.Writing: format 11.3, stored or compressed with gzip, bzip2, xz, zstd or lz4, in one slice or cut at `SliceSizeOption` / `FirstSliceSizeOption` (dar's `-s` / `-S`), with or without `TapeMarksOption`, encrypted with a password like dar's `-K`; file data is streamed, symlinks and uid/gid/permissions/times are kept. dar 2.7.13 and 2.8.6 accept it (`dar -t`, also sequentially) and restore the input byte for byte (see `Compression.Tests/Dar/DarExternalConformanceTests.cs` and `DarEncryptionOracleTests.cs`).Editing: files are added, replaced and removed in place, kept entries carried over byte for byte under the archive's own settings (`DarEditor`); dar tests and restores the result (`DarEditOracleTests.cs`).Layout derived from dar's documentation and from archives written by dar 2.4.24 to 2.8.6: `docs/DAR-ON-DISK.md`.
 
 Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IFormatDescriptor`, `IFormatOptionsSchema`.
 
@@ -14138,6 +14178,7 @@ Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveModifiable`
 | `DarFormatDescriptor` | `DarFormatDescriptor()` |  |
 | `CompressionBlockSizeOption` | `const string CompressionBlockSizeOption` | Option key: dar's block-mode compression block size (`-z algo:level:size`). |
 | `FirstSliceSizeOption` | `const string FirstSliceSizeOption` | Option key: size of the first slice when it differs (dar's `-S`). |
+| `GnuPgRecipientsOption` | `const string GnuPgRecipientsOption` | Option key: encrypt for GnuPG recipients (dar's `-K gnupg:cipher:recipient`): paths of exported OpenPGP keys (`gpg --export`, binary or armored) separated by `;`. The archive key is random and needs no password; the cipher is `EncryptionMethod` (aes256 by default). |
 | `KdfHashOption` | `const string KdfHashOption` | Option key: the key-derivation hash for the block ciphers (dar's `--kdf-param :hash`): argon2 (the default), sha512, sha1 or md5. |
 | `KdfIterationsOption` | `const string KdfIterationsOption` | Option key: the key-derivation iteration count (dar's `--kdf-param count`); 10 000 for argon2 and 200 000 for the others by default, as dar. |
 | `SliceSizeOption` | `const string SliceSizeOption` | Option key: size of every slice file in bytes (dar's `-s`); `k`, `M`, `G` and `T` suffixes count in 1024s. Empty or 0 writes one slice. |
@@ -16002,7 +16043,7 @@ Implements `IEquatable<ParsedEsps>`.
 
 ### Namespace `FileFormat.ExePackers`
 
-[`AlienyzeExecutablePackerHandler`](#alienyzeexecutablepackerhandler) · [`AmberExecutablePackerHandler`](#amberexecutablepackerhandler) · [`ApackFormatDescriptor`](#apackformatdescriptor) · [`ApackUnpacker`](#apackunpacker) · [`AplibSectionPackerHandler`](#aplibsectionpackerhandler) · [`AplibSectionPackerHandler.Decoded`](#aplibsectionpackerhandlerdecoded) · [`AsPackExecutablePackerHandler`](#aspackexecutablepackerhandler) · [`AsPackFormatDescriptor`](#aspackformatdescriptor) · [`AsProtectFormatDescriptor`](#asprotectformatdescriptor) · [`AxeFormatDescriptor`](#axeformatdescriptor) · [`AxeUnpacker`](#axeunpacker) · [`BeRoExecutablePackerHandler`](#beroexecutablepackerhandler) · [`BzexeExecutablePackerHandler`](#bzexeexecutablepackerhandler) · [`BzexeFormatDescriptor`](#bzexeformatdescriptor) · [`CrinklerFormatDescriptor`](#crinklerformatdescriptor) · [`DescriptorExecutablePackerHandler`](#descriptorexecutablepackerhandler) · [`DietFormatDescriptor`](#dietformatdescriptor) · [`DietUnpacker`](#dietunpacker) · [`DosExePackerHandler`](#dosexepackerhandler) · [`DosPackedExeDescriptor`](#dospackedexedescriptor) · [`DosTraceUnpacker`](#dostraceunpacker) · [`DosUnpacked`](#dosunpacked) · [`EnigmaVirtualBoxExecutablePackerHandler`](#enigmavirtualboxexecutablepackerhandler) · [`EronanaExecutablePackerHandler`](#eronanaexecutablepackerhandler) · [`Exe32packExecutablePackerHandler`](#exe32packexecutablepackerhandler) · [`ExeLiteFormatDescriptor`](#exeliteformatdescriptor) · [`ExeLiteUnpacker`](#exeliteunpacker) · [`ExePackFormatDescriptor`](#exepackformatdescriptor) · [`ExePackUnpacker`](#exepackunpacker) · [`ExpressorExecutablePackerHandler`](#expressorexecutablepackerhandler) · [`EzuriExecutablePackerHandler`](#ezuriexecutablepackerhandler) · [`FsgExecutablePackerHandler`](#fsgexecutablepackerhandler) · [`FsgFallbackExecutablePackerHandler`](#fsgfallbackexecutablepackerhandler) · [`FsgFormatDescriptor`](#fsgformatdescriptor) · [`GenericAplibPackedPeHandler`](#genericaplibpackedpehandler) · [`GenericNrvPackedPeHandler`](#genericnrvpackedpehandler) · [`GoPackerExecutablePackerHandler`](#gopackerexecutablepackerhandler) · [`GoPackerFormatDescriptor`](#gopackerformatdescriptor) · [`GzexeExecutablePackerHandler`](#gzexeexecutablepackerhandler) · [`GzexeFormatDescriptor`](#gzexeformatdescriptor) · [`HuanExecutablePackerHandler`](#huanexecutablepackerhandler) · [`HuanFormatDescriptor`](#huanformatdescriptor) · [`HxorExecutablePackerHandler`](#hxorexecutablepackerhandler) · [`IDosExeUnpacker`](#idosexeunpacker) · [`JdpackExecutablePackerHandler`](#jdpackexecutablepackerhandler) · [`KkrunchyFormatDescriptor`](#kkrunchyformatdescriptor) · [`LzExeFormatDescriptor`](#lzexeformatdescriptor) · [`LzExeUnpacker`](#lzexeunpacker) · [`M0dernP4ckerExecutablePackerHandler`](#m0dernp4ckerexecutablepackerhandler) · [`MPressExecutablePackerHandler`](#mpressexecutablepackerhandler) · [`MPressFormatDescriptor`](#mpressformatdescriptor) · [`MewExecutablePackerHandler`](#mewexecutablepackerhandler) · [`MewFormatDescriptor`](#mewformatdescriptor) · [`MidgetPackExecutablePackerHandler`](#midgetpackexecutablepackerhandler) · [`MinorExecutablePackerHandlerBase`](#minorexecutablepackerhandlerbase) · [`MoleboxBox`](#moleboxbox) · [`MoleboxBoxEntry`](#moleboxboxentry) · [`MoleboxExecutablePackerHandler`](#moleboxexecutablepackerhandler) · [`MoleboxFormatDescriptor`](#moleboxformatdescriptor) · [`MoleboxIdea`](#moleboxidea) · [`NeoliteExecutablePackerHandler`](#neoliteexecutablepackerhandler) · [`NsPackExecutablePackerHandler`](#nspackexecutablepackerhandler) · [`NsPackFormatDescriptor`](#nspackformatdescriptor) · [`OrigamiExecutablePackerHandler`](#origamiexecutablepackerhandler) · [`OrigamiFormatDescriptor`](#origamiformatdescriptor) · [`PackmanExecutablePackerHandler`](#packmanexecutablepackerhandler) · [`PakkeroExecutablePackerHandler`](#pakkeroexecutablepackerhandler) · [`PapawExecutablePackerHandler`](#papawexecutablepackerhandler) · [`PapawFormatDescriptor`](#papawformatdescriptor) · [`PeCompactExecutablePackerHandler`](#pecompactexecutablepackerhandler) · [`PePackerExecutablePackerHandler`](#pepackerexecutablepackerhandler) · [`PeToyExecutablePackerHandler`](#petoyexecutablepackerhandler) · [`PetiteExecutablePackerHandler`](#petiteexecutablepackerhandler) · [`PetiteFormatDescriptor`](#petiteformatdescriptor) · [`PetiteInflate`](#petiteinflate) · [`PetiteUnpacker`](#petiteunpacker) · [`PetiteUnpacker.PetiteBlock`](#petiteunpackerpetiteblock) · [`PetiteUnpacker.PetiteImage`](#petiteunpackerpetiteimage) · [`PgmpakFormatDescriptor`](#pgmpakformatdescriptor) · [`PgmpakUnpacker`](#pgmpakunpacker) · [`PkLiteFormatDescriptor`](#pkliteformatdescriptor) · [`PkLiteUnpacker`](#pkliteunpacker) · [`ProtectorExecutablePackerHandlerBase`](#protectorexecutablepackerhandlerbase) · [`PyPePackerExecutablePackerHandler`](#pypepackerexecutablepackerhandler) · [`RlPackExecutablePackerHandler`](#rlpackexecutablepackerhandler) · [`ShrinklerFormatDescriptor`](#shrinklerformatdescriptor) · [`SilentPackerExecutablePackerHandler`](#silentpackerexecutablepackerhandler) · [`SilentPackerFormatDescriptor`](#silentpackerformatdescriptor) · [`SimpleDpackExecutablePackerHandler`](#simpledpackexecutablepackerhandler) · [`SquishyExecutablePackerHandler`](#squishyexecutablepackerhandler) · [`TelockExecutablePackerHandler`](#telockexecutablepackerhandler) · [`ThemidaExecutablePackerHandler`](#themidaexecutablepackerhandler) · [`ThemidaFormatDescriptor`](#themidaformatdescriptor) · [`TinyProgFormatDescriptor`](#tinyprogformatdescriptor) · [`TinyProgUnpacker`](#tinyprogunpacker) · [`VmProtectFormatDescriptor`](#vmprotectformatdescriptor) · [`WardExecutablePackerHandler`](#wardexecutablepackerhandler) · [`WinUpackExecutablePackerHandler`](#winupackexecutablepackerhandler) · [`WinUpackFallbackExecutablePackerHandler`](#winupackfallbackexecutablepackerhandler) · [`WwpackFormatDescriptor`](#wwpackformatdescriptor) · [`WwpackUnpacker`](#wwpackunpacker) · [`XorPackerExecutablePackerHandler`](#xorpackerexecutablepackerhandler) · [`YodaByteOp`](#yodabyteop) · [`YodaByteOpKind`](#yodabyteopkind) · [`YodaCrypterExecutablePackerHandler`](#yodacrypterexecutablepackerhandler) · [`YodaCrypterFormatDescriptor`](#yodacrypterformatdescriptor) · [`YodaCrypterStub`](#yodacrypterstub) · [`YodaCrypterStubInfo`](#yodacrypterstubinfo) · [`YodaProtectorExecutablePackerHandler`](#yodaprotectorexecutablepackerhandler)
+[`AlienyzeExecutablePackerHandler`](#alienyzeexecutablepackerhandler) · [`AmberExecutablePackerHandler`](#amberexecutablepackerhandler) · [`ApackFormatDescriptor`](#apackformatdescriptor) · [`ApackUnpacker`](#apackunpacker) · [`AplibSectionPackerHandler`](#aplibsectionpackerhandler) · [`AplibSectionPackerHandler.Decoded`](#aplibsectionpackerhandlerdecoded) · [`AsPackExecutablePackerHandler`](#aspackexecutablepackerhandler) · [`AsPackFormatDescriptor`](#aspackformatdescriptor) · [`AsProtectFormatDescriptor`](#asprotectformatdescriptor) · [`AxeFormatDescriptor`](#axeformatdescriptor) · [`AxeUnpacker`](#axeunpacker) · [`BeRoExecutablePackerHandler`](#beroexecutablepackerhandler) · [`BzexeExecutablePackerHandler`](#bzexeexecutablepackerhandler) · [`BzexeFormatDescriptor`](#bzexeformatdescriptor) · [`CrinklerFormatDescriptor`](#crinklerformatdescriptor) · [`DescriptorExecutablePackerHandler`](#descriptorexecutablepackerhandler) · [`DietDataCodec`](#dietdatacodec) · [`DietDataFormatDescriptor`](#dietdataformatdescriptor) · [`DietFormatDescriptor`](#dietformatdescriptor) · [`DietUnpacker`](#dietunpacker) · [`DosExePackerHandler`](#dosexepackerhandler) · [`DosPackedExeDescriptor`](#dospackedexedescriptor) · [`DosTraceUnpacker`](#dostraceunpacker) · [`DosUnpacked`](#dosunpacked) · [`EnigmaVirtualBoxExecutablePackerHandler`](#enigmavirtualboxexecutablepackerhandler) · [`EronanaExecutablePackerHandler`](#eronanaexecutablepackerhandler) · [`Exe32packExecutablePackerHandler`](#exe32packexecutablepackerhandler) · [`ExeLiteFormatDescriptor`](#exeliteformatdescriptor) · [`ExeLiteUnpacker`](#exeliteunpacker) · [`ExePackFormatDescriptor`](#exepackformatdescriptor) · [`ExePackUnpacker`](#exepackunpacker) · [`ExpressorExecutablePackerHandler`](#expressorexecutablepackerhandler) · [`EzuriExecutablePackerHandler`](#ezuriexecutablepackerhandler) · [`FsgExecutablePackerHandler`](#fsgexecutablepackerhandler) · [`FsgFallbackExecutablePackerHandler`](#fsgfallbackexecutablepackerhandler) · [`FsgFormatDescriptor`](#fsgformatdescriptor) · [`GenericAplibPackedPeHandler`](#genericaplibpackedpehandler) · [`GenericNrvPackedPeHandler`](#genericnrvpackedpehandler) · [`GoPackerExecutablePackerHandler`](#gopackerexecutablepackerhandler) · [`GoPackerFormatDescriptor`](#gopackerformatdescriptor) · [`GzexeExecutablePackerHandler`](#gzexeexecutablepackerhandler) · [`GzexeFormatDescriptor`](#gzexeformatdescriptor) · [`HuanExecutablePackerHandler`](#huanexecutablepackerhandler) · [`HuanFormatDescriptor`](#huanformatdescriptor) · [`HxorExecutablePackerHandler`](#hxorexecutablepackerhandler) · [`IDosExeUnpacker`](#idosexeunpacker) · [`JdpackExecutablePackerHandler`](#jdpackexecutablepackerhandler) · [`KkrunchyFormatDescriptor`](#kkrunchyformatdescriptor) · [`LzExeFormatDescriptor`](#lzexeformatdescriptor) · [`LzExeUnpacker`](#lzexeunpacker) · [`M0dernP4ckerExecutablePackerHandler`](#m0dernp4ckerexecutablepackerhandler) · [`MPressExecutablePackerHandler`](#mpressexecutablepackerhandler) · [`MPressFormatDescriptor`](#mpressformatdescriptor) · [`MewExecutablePackerHandler`](#mewexecutablepackerhandler) · [`MewFormatDescriptor`](#mewformatdescriptor) · [`MidgetPackExecutablePackerHandler`](#midgetpackexecutablepackerhandler) · [`MinorExecutablePackerHandlerBase`](#minorexecutablepackerhandlerbase) · [`MoleboxBox`](#moleboxbox) · [`MoleboxBoxEntry`](#moleboxboxentry) · [`MoleboxExecutablePackerHandler`](#moleboxexecutablepackerhandler) · [`MoleboxFormatDescriptor`](#moleboxformatdescriptor) · [`MoleboxIdea`](#moleboxidea) · [`NeoliteExecutablePackerHandler`](#neoliteexecutablepackerhandler) · [`NsPackExecutablePackerHandler`](#nspackexecutablepackerhandler) · [`NsPackFormatDescriptor`](#nspackformatdescriptor) · [`OrigamiExecutablePackerHandler`](#origamiexecutablepackerhandler) · [`OrigamiFormatDescriptor`](#origamiformatdescriptor) · [`PackmanExecutablePackerHandler`](#packmanexecutablepackerhandler) · [`PakkeroExecutablePackerHandler`](#pakkeroexecutablepackerhandler) · [`PapawExecutablePackerHandler`](#papawexecutablepackerhandler) · [`PapawFormatDescriptor`](#papawformatdescriptor) · [`PeCompactExecutablePackerHandler`](#pecompactexecutablepackerhandler) · [`PePackerExecutablePackerHandler`](#pepackerexecutablepackerhandler) · [`PeToyExecutablePackerHandler`](#petoyexecutablepackerhandler) · [`PetiteExecutablePackerHandler`](#petiteexecutablepackerhandler) · [`PetiteFormatDescriptor`](#petiteformatdescriptor) · [`PetiteInflate`](#petiteinflate) · [`PetiteUnpacker`](#petiteunpacker) · [`PetiteUnpacker.PetiteBlock`](#petiteunpackerpetiteblock) · [`PetiteUnpacker.PetiteImage`](#petiteunpackerpetiteimage) · [`PgmpakFormatDescriptor`](#pgmpakformatdescriptor) · [`PgmpakUnpacker`](#pgmpakunpacker) · [`PkLiteFormatDescriptor`](#pkliteformatdescriptor) · [`PkLiteUnpacker`](#pkliteunpacker) · [`ProtectorExecutablePackerHandlerBase`](#protectorexecutablepackerhandlerbase) · [`PyPePackerExecutablePackerHandler`](#pypepackerexecutablepackerhandler) · [`RlPackExecutablePackerHandler`](#rlpackexecutablepackerhandler) · [`ShrinklerFormatDescriptor`](#shrinklerformatdescriptor) · [`SilentPackerExecutablePackerHandler`](#silentpackerexecutablepackerhandler) · [`SilentPackerFormatDescriptor`](#silentpackerformatdescriptor) · [`SimpleDpackExecutablePackerHandler`](#simpledpackexecutablepackerhandler) · [`SquishyExecutablePackerHandler`](#squishyexecutablepackerhandler) · [`TelockExecutablePackerHandler`](#telockexecutablepackerhandler) · [`ThemidaExecutablePackerHandler`](#themidaexecutablepackerhandler) · [`ThemidaFormatDescriptor`](#themidaformatdescriptor) · [`TinyProgFormatDescriptor`](#tinyprogformatdescriptor) · [`TinyProgUnpacker`](#tinyprogunpacker) · [`VmProtectFormatDescriptor`](#vmprotectformatdescriptor) · [`WardExecutablePackerHandler`](#wardexecutablepackerhandler) · [`WinUpackExecutablePackerHandler`](#winupackexecutablepackerhandler) · [`WinUpackFallbackExecutablePackerHandler`](#winupackfallbackexecutablepackerhandler) · [`WwpackFormatDescriptor`](#wwpackformatdescriptor) · [`WwpackUnpacker`](#wwpackunpacker) · [`XorPackerExecutablePackerHandler`](#xorpackerexecutablepackerhandler) · [`YodaByteOp`](#yodabyteop) · [`YodaByteOpKind`](#yodabyteopkind) · [`YodaCrypterExecutablePackerHandler`](#yodacrypterexecutablepackerhandler) · [`YodaCrypterFormatDescriptor`](#yodacrypterformatdescriptor) · [`YodaCrypterStub`](#yodacrypterstub) · [`YodaCrypterStubInfo`](#yodacrypterstubinfo) · [`YodaProtectorExecutablePackerHandler`](#yodaprotectorexecutablepackerhandler)
 
 #### `AlienyzeExecutablePackerHandler`
 
@@ -16280,6 +16321,42 @@ Implements `IExecutablePackerHandler`.
 | `Detect` | `DetectionResult Detect(ReadOnlySpan<byte> image)` | Performs the detect operation. |
 | `Parse` | `PackedExecutable Parse(ReadOnlySpan<byte> image, DetectionResult detection)` | Parses the value from the supplied data. |
 | `Unpack` | `UnpackResult Unpack(PackedExecutable packed, UnpackOptions options)` | Performs the unpack operation. |
+
+#### `DietDataCodec`
+
+DIET-compressed data files (Teddy Matsumoto's DIET, non-executable files). Three layouts exist; all carry the same LZ77 stream `DietUnpacker` decodes: 1.44-1.45f: `B4 4C CD 21 9D 89`, then the 11-byte `dlz` header, data at 17;1.02b-1.20: `9D 89`, then the `dlz` header, data at 13;1.00: `B4 4C CD 21 9D 89`, a CRC-16 of the compressed data, data at 8 to the end. The `dlz` header holds the flags and compressed length (4 + 16 bits), the CRC-16/ARC of the compressed bytes and the original length (6 + 16 bits). `Encode` writes the 1.44-1.45f layout, which DIET 1.45f restores with `DIET -R`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `MaximumCompressedLength` | `const int MaximumCompressedLength` | Largest compressed length the 20-bit field can carry. |
+| `MaximumOriginalLength` | `const int MaximumOriginalLength` | Largest original length the 22-bit field can carry. |
+| `Decode` | `static byte[] Decode(ReadOnlySpan<byte> file)` | Restores a DIET data file. The compressed length, the CRC-16 of the compressed bytes and, from 1.02 on, the original length are checked; any mismatch throws `InvalidDataException`. |
+| `Encode` | `static byte[] Encode(ReadOnlySpan<byte> data)` | Compresses `data` into a DIET 1.44-1.45f data file. |
+| `Identify` | `static string Identify(ReadOnlySpan<byte> file)` | Which layout `file` has, or `null`. |
+
+#### `DietDataFormatDescriptor`
+
+DIET-compressed data files: what Teddy Matsumoto's DIET makes of a file that is not an executable (it keeps the name and compresses in place). Read in all three layouts (1.00, 1.02-1.20, 1.44-1.45f); written in the 1.44-1.45f layout, which DIET 1.45f restores with `DIET -R`. See `DietDataCodec`.
+
+Implements `IFormatDescriptor`, `IStreamFormatOperations`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `DietDataFormatDescriptor` | `DietDataFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` | Gets the capabilities. |
+| `Category` | `FormatCategory Category { get; }` | Gets the category. |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` | Gets the compound extensions. |
+| `DefaultExtension` | `string DefaultExtension { get; }` | Gets the default extension; DIET keeps the original name, so there is none of its own. |
+| `Description` | `string Description { get; }` | Gets the description. |
+| `DisplayName` | `string DisplayName { get; }` | Gets the display name. |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` | Gets the extensions. |
+| `Family` | `AlgorithmFamily Family { get; }` | Gets the family. |
+| `Id` | `string Id { get; }` | Gets the id. |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures of the 1.44-1.45f, 1.02-1.20 and 1.00 layouts. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
+| `Compress` | `void Compress(Stream input, Stream output)` | Compresses into a DIET 1.44-1.45f data file. |
+| `Decompress` | `void Decompress(Stream input, Stream output)` | Restores the original file. |
 
 #### `DietFormatDescriptor`
 
@@ -17200,17 +17277,19 @@ Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
 
 #### `PeCompactExecutablePackerHandler`
 
-Real unpack handler for PECompact 2 (Bitsum) — an aPLib-capable Win32 PE compressor whose stub carries a `"PEC2"` marker and typically renames sections to `.pec1`/`.pec2`. The shared base attempts an aPLib decode of the packed section (PECompact also supports other codecs via plug-ins, in which case the handler reports the payload as located but not aPLib-decodable).
+Unpack handler for PECompact 2 (Bitsum) executables packed with its LZMA codec — the layout every sample of the public `chesvectain/PackingData` PECompact corpus uses. The original image's sections come back at their original RVAs with the x86 call/jump filter reversed.
 
-Inherits `AplibSectionPackerHandler`. Implements `IExecutablePackerHandler`.
+Implements `IExecutablePackerHandler`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `PeCompactExecutablePackerHandler` | `PeCompactExecutablePackerHandler()` |  |
-| `DisplayName` | `override string DisplayName { get; }` | Gets the display name. |
-| `Id` | `override string Id { get; }` | Gets the id. |
-| `PackerLabel` | `protected override string PackerLabel { get; }` | Gets the packer label. |
-| `DetectPe` | `protected override ValueTuple<bool, double, string> DetectPe(ReadOnlySpan<byte> image)` | Performs the detect pe operation. |
+| `Capabilities` | `ExecutableUnpackCapabilities Capabilities { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `Detect` | `DetectionResult Detect(ReadOnlySpan<byte> image)` |  |
+| `Parse` | `PackedExecutable Parse(ReadOnlySpan<byte> image, DetectionResult detection)` |  |
+| `Unpack` | `UnpackResult Unpack(PackedExecutable packed, UnpackOptions options)` |  |
 
 #### `PePackerExecutablePackerHandler`
 
@@ -29372,7 +29451,7 @@ Checks and repairs RAR archives from their recovery records, the counterpart of 
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `RepairInPlace` | `static RarRecoveryReport RepairInPlace(Stream archive)` | Repairs a readable, writable, seekable archive stream in place. |
+| `RepairInPlace` | `static RarRecoveryReport RepairInPlace(Stream archive)` | Repairs a readable, writable, seekable archive stream in place. Bytes changed in place are rebuilt where they are; when bytes were inserted or lost, the protected units are found again at their new offsets and the archive is rebuilt to its original layout, as `rar r` does. |
 | `Repair` | `static RarRecoveryReport Repair(Stream source, Stream destination)` | Copies `source` to `destination` and repairs the copy from its recovery record. `destination` must be readable, writable and seekable. |
 | `Repair` | `static RarRecoveryReport Repair(string sourcePath, string destinationPath)` | Repairs `sourcePath` into `destinationPath` from its recovery record. |
 | `Verify` | `static RarRecoveryReport Verify(Stream archive)` | Checks a seekable archive stream against its recovery record. |
@@ -31236,7 +31315,7 @@ Random-access in-place modifier for shell-archive (.shar) files. Shar is a plain
 
 #### `SharReader`
 
-Reads a shell archive (shar) file. Supports the common 'cat > file << delimiter' and 'sed ... > file << delimiter' patterns. Also decodes uuencoded binary entries.
+Reads a shell archive (shar): a `/bin/sh` script whose here-documents carry the files.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
@@ -31245,7 +31324,7 @@ Reads a shell archive (shar) file. Supports the common 'cat > file << delimiter'
 
 #### `SharWriter`
 
-Creates a shell archive (shar) file. Text files use heredoc (cat), binary files use uuencode.
+Creates a shell archive (shar) file that `/bin/sh` extracts. Text files use a here-document through `sed`, everything else uuencode.
 
 | Member | Signature | Summary |
 | --- | --- | --- |

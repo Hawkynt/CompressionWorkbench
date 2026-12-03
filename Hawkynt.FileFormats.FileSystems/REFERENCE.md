@@ -8358,6 +8358,7 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | Gets the options schema. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
 | `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | True in-place add/replace. Unchanged file extents are not copied or relocated; new bytes go to free buckets and only bcachefs metadata is committed afterwards. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs, ArchiveMutationOptions options)` | Adds or replaces files in a volume that may be encrypted: `Password` unwraps its key (a key stored in the clear needs none); new data is enciphered under fresh key versions. |
 | `AnalyzeLayout` | `LayoutAnalysis AnalyzeLayout(Stream image)` | bcachefs' allocation unit is fixed for this profile, so optimize means choosing a better extent placement; there is no fictional smaller bucket size to propose. |
 | `CanAccept` | `bool CanAccept(ArchiveInputInfo input, out string reason)` | Performs the can accept operation. |
 | `CreateFromStreams` | `void CreateFromStreams(Stream output, IEnumerable<StreamingArchiveInput> inputs, FormatCreateOptions options)` | Performs the create from streams operation. |
@@ -8372,6 +8373,7 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `PatchInPlace` | `void PatchInPlace(Stream image, LayoutPatch patch)` | Performs the patch in place operation. |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` | Structural optimize contract. When source and target are the same stream the operation is genuinely in-place. A distinct target necessarily receives one copy first, then the exact same in-place optimizer runs on that target. |
 | `Remove` | `void Remove(Stream archive, string[] entryNames)` | True in-place remove/purge. Metadata keys are removed in the metadata zone and the old user extents are overwritten with zeroes after the new roots are live. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames, ArchiveMutationOptions options)` | Removes entries from a volume that may be encrypted (see the Add overload for the password). |
 | `Shrink` | `void Shrink(Stream input, Stream output)` | Rebuilds the volume tightly around its content. The generic default writes the derived entries back as ordinary files, so the rebuilt volume lists more than the original did and the round-trip guard refuses it — leaving an oversized image at its original size. |
 | `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Wipe/clean support: zero every unused byte plus optional final-extent slack, while preserving every live file and the image size. |
 
@@ -17879,7 +17881,7 @@ Enumerates the active ReFS byte layout. Free space is fail-closed: a gap is free
 
 Microsoft ReFS (Resilient File System) volume descriptor. Read/list/extract follows metadata reachable from the active checkpoint. Offline layout writes are coordinated by the ReFS placement manager, which can relocate file data, live MSB+ metadata and checkpoint pages while preserving the format-fixed VBR/SUPB bootstrap anchors.
 
-Implements `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IFilesystemDriverProvider`, `IFilesystemDriverReadinessProvider`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ILayoutOptimizable`, `IWipeEmpty`.
+Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IFilesystemDriverProvider`, `IFilesystemDriverReadinessProvider`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ILayoutOptimizable`, `IWipeEmpty`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
@@ -17898,6 +17900,7 @@ Implements `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
 | `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Replaces or adds files in place: a same-length overwrite of any number of files (`RefsInPlaceOverwrite`), or one length-changing replacement (`RefsInPlaceResize`), or one new file (`RefsInPlaceAdd`). A new directory is created by `RefsInPlaceMkdir`. |
 | `AnalyzeLayout` | `LayoutAnalysis AnalyzeLayout(Stream image)` | Performs the analyze layout operation. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Writes a new ReFS 3.7 volume (`Geometry` bytes) holding `inputs`: every directory (a file's parents included) is made first, parents before children, then every file is added. Empty files are refused, as adding one is; files must fit the volume. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
 | `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Performs the defragment operation. |
 | `DescribeFilesystemDriverReadiness` | `FilesystemDriverReadinessReport DescribeFilesystemDriverReadiness(Stream image, FilesystemDriverTarget target)` | Describes how ready the filesystem driver is for the requested access. |
@@ -18145,6 +18148,7 @@ Creator for a Reiser4 filesystem image that starts from what `mkfs.reiser4 -fffy
 | `FileBody` | `Reiser4FileBody FileBody { get; set; }` | How regular files are stored. `Profile` follows the captured mkfs profile, whose root names cryptcompress for new files. |
 | `Label` | `string Label { get; set; }` | Customisable label written to the master SB (NUL-padded to 16 bytes; longer strings are truncated; null = empty/zero). |
 | `MkfsId` | `uint? MkfsId { get; set; }` | Optional 32-bit mkfs identifier. When null, a random value is drawn from `Shared`. |
+| `ShortKeys` | `bool ShortKeys { get; set; }` | Writes three-word ("short") keys instead of the default four-word ones, as `mkfs.reiser4 -o key=key_short` would. Only a kernel compiled with `REISER4_LARGE_KEY=0` mounts such a volume, and a reiser4progs 1.2.2 `mkfs.reiser4` cannot make one without a fix (`docs/REISER4-NATIVE-PROFILE.md`, "Short keys"). |
 | `Uuid` | `byte[] Uuid { get; set; }` | Optional 16-byte UUID. When null, a random Guid is used. |
 | `VolumeBlockSize` | `int VolumeBlockSize { get; set; }` | The block size of the volume to write: 512, 1024, 2048, 4096 (the default) or 8192, the sizes `mkfs.reiser4 -b` accepts. The fixed blocks are the 4096-byte captures cut to this size with the block size field patched in, which is what `mkfs.reiser4 -b` writes at each of them; the tree is laid out in nodes of this size. |
 | `AddDirectory` | `void AddDirectory(string name, FileMetadata metadata = null)` | Retains an explicit directory, including an empty directory. |
