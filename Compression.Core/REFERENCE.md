@@ -532,7 +532,7 @@ The Twofish block cipher (Bruce Schneier, John Kelsey, Doug Whiting, David Wagne
 
 #### `X25519`
 
-The X25519 Diffie-Hellman function of RFC 7748 (section 5): the Montgomery ladder over Curve25519 with the u-coordinate only, scalars and coordinates as 32-byte little-endian strings.
+The X25519 Diffie-Hellman function of RFC 7748 (section 5): the Montgomery ladder over Curve25519 with the u-coordinate only, scalars and coordinates as 32-byte little-endian strings. The ladder runs the same field operations for every scalar: its conditional swaps are masked, and `Field25519` neither branches nor looks up tables on its operands.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
