@@ -76,8 +76,13 @@ internal static class BcacheFsSuperblockEditor {
   /// a clean shutdown leaves, and every superblock copy gets a clean section naming
   /// <paramref name="published" />'s roots and totals, and the next sequence number.
   /// </summary>
-  internal static void PublishClean(Stream image, BcacheFsMetadataCommit.Published published)
-    => PublishClean(BcacheFsDevices.Single(image), published);
+  /// <param name="image">The volume.</param>
+  /// <param name="published">The generation to name.</param>
+  /// <param name="crypt">The key used to encrypt and authenticate the journal.</param>
+  /// <param name="keyVersion">The key-version counter carried by the clean section and journal.</param>
+  internal static void PublishClean(Stream image, BcacheFsMetadataCommit.Published published,
+      BcacheFsCrypt? crypt = null, ulong keyVersion = 0)
+    => PublishClean(BcacheFsDevices.Single(image), published, crypt, keyVersion);
 
   /// <summary>
   /// Publishes a new metadata generation on every member of <paramref name="devices" />: each
@@ -85,10 +90,14 @@ internal static class BcacheFsSuperblockEditor {
   /// copy on it gets the replicas entries the generation names, a clean section with its roots
   /// and totals, and the next sequence number, the same on every member.
   /// </summary>
-  internal static void PublishClean(BcacheFsDevices devices, BcacheFsMetadataCommit.Published published) {
+  internal static void PublishClean(BcacheFsDevices devices, BcacheFsMetadataCommit.Published published,
+      BcacheFsCrypt? crypt = null, ulong keyVersion = 0) {
     ArgumentNullException.ThrowIfNull(devices);
     ArgumentNullException.ThrowIfNull(published);
     foreach (var stream in devices.Streams.Values) EnsureWritable(stream);
+    if (crypt != null && devices.Streams.Count != 1)
+      throw new NotSupportedException("bcachefs: encrypted metadata is published on a single member.");
+    var journalSequence = crypt == null ? BcacheFsBucketGeometry.JournalSeq : NextJournalSequence(devices[0], crypt);
 
     var primaries = devices.Indices.ToDictionary(d => d, d => ReadSuperblock(devices[d], PrimarySbSector));
     var seq = primaries.Values.Max(sb => BinaryPrimitives.ReadUInt64LittleEndian(sb.AsSpan(112))) + 1;
@@ -104,12 +113,12 @@ internal static class BcacheFsSuperblockEditor {
       primaries.Values.SelectMany(BcacheFsSuperblockComposer.ReadReplicas), published.Usage);
 
     foreach (var device in journaled)
-      WriteJournal(devices[device], devices.Geometry[device], magic, published, replicas);
+      WriteJournal(devices[device], devices.Geometry[device], magic, published, replicas, crypt, keyVersion, journalSequence);
     foreach (var device in devices.Indices) {
       var image = devices[device];
       foreach (var slot in devices.Geometry[device].SuperblockSectors) {
         var sb = BcacheFsSuperblockComposer.ReplaceClean(ReadSuperblock(image, slot),
-          published.Roots, published.Usage, published.Inodes, replicas);
+          published.Roots, published.Usage, published.Inodes, replicas, keyVersion, journalSequence);
         BinaryPrimitives.WriteUInt64LittleEndian(sb.AsSpan(104), (ulong)slot);
         BinaryPrimitives.WriteUInt64LittleEndian(sb.AsSpan(112), seq);
         StampMemberSequences(sb, seq);
@@ -120,6 +129,22 @@ internal static class BcacheFsSuperblockEditor {
       }
     }
     devices.Flush();
+  }
+
+  /// <summary>
+  /// The sequence the next journal entry of an encrypted volume takes: one past every sequence
+  /// the volume has used (its clean section's and every journal set still on disk). The
+  /// sequence is the journal entry's nonce, so an entry is never enciphered under one twice.
+  /// </summary>
+  internal static ulong NextJournalSequence(Stream image, BcacheFsCrypt crypt) {
+    image.Position = 0;
+    var record = BcacheFsDeviceSuperblocks.Read(image).Current
+      ?? throw new InvalidDataException("bcachefs: the superblock did not read back.");
+    var highest = BcacheFsCheckpoint.Read(record)?.JournalSequence ?? CleanJournalSeq;
+    foreach (var replica in BcacheFsJournalReader.ReadDevice(image, record, crypt).Replicas)
+      highest = Math.Max(highest, replica.Sequence);
+    image.Position = 0;
+    return checked(highest + 1);
   }
 
   /// <summary>
@@ -181,12 +206,16 @@ internal static class BcacheFsSuperblockEditor {
 
   /// <summary>Empties a member's journal and writes the one entry a clean shutdown leaves in its first bucket.</summary>
   internal static void WriteJournal(Stream image, BcacheFsAllocationBuilder.Geometry geometry, ulong magic,
-      BcacheFsMetadataCommit.Published published, IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet> replicas) {
+      BcacheFsMetadataCommit.Published published, IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet> replicas,
+      BcacheFsCrypt? crypt, ulong keyVersion, ulong journalSequence) {
     if (geometry.JournalBuckets.Count == 0)
       throw new InvalidDataException("bcachefs: the superblock names no journal buckets.");
     foreach (var (start, count) in geometry.JournalBuckets)
       BcacheFsMetadataCommit.ZeroRange(image, start * BucketBytes, count * BucketBytes);
-    var entry = BcacheFsSuperblockComposer.JournalEntry(magic, published.Roots, published.Usage, published.Inodes, replicas);
+    var entry = BcacheFsSuperblockComposer.JournalEntry(magic, published.Roots, published.Usage, published.Inodes, replicas,
+      crypt == null && keyVersion == 0 && journalSequence == CleanJournalSeq
+        ? null
+        : new BcacheFsSuperblockComposer.Encryption([], false, keyVersion, crypt, journalSequence));
     image.Position = geometry.JournalBuckets[0].Start * BucketBytes;
     image.Write(entry);
   }

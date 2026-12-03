@@ -7,16 +7,20 @@ namespace FileSystem.Refs;
 /// Offline editor for one live MSB+ leaf page. ReFS rows are variable sized and
 /// the sorted key-index grows downward from its fixed end. Mutations therefore
 /// repack only rows named by the live key-index array, preserve their row
-/// metadata, and rebuild the index with the ReFS v3 0xFFFF upper-word marker.
-/// Stale row bodies outside the live index are never resurrected.
+/// metadata, and rebuild the index keeping each row's upper index word as found
+/// (0xFFFF on most tables; on ReFS 3.14 allocator pages, node flags 0x0E00, the
+/// row's start LCN — measured on Windows-written volumes). A row whose key lies
+/// inside its value (key and value offsets equal, as allocator rows are stored)
+/// keeps that form. Stale row bodies outside the live index are never resurrected.
 /// </summary>
 internal static class RefsPageEditor {
-  private sealed record LiveRow(
+  internal sealed record LiveRow(
     uint EncodedIndex,
     ushort Flags,
     ushort Reserved,
     byte[] Key,
-    byte[] Value);
+    byte[] Value,
+    bool KeyInValue = false);
 
   private sealed record LeafState(
     byte[] Page,
@@ -85,13 +89,14 @@ internal static class RefsPageEditor {
       ReadOnlySpan<byte> key,
       ReadOnlySpan<byte> value,
       ushort flags = 0,
-      ushort reserved = 0) {
+      ushort reserved = 0,
+      bool keyInValue = false) {
     var state = ReadLeaf(graph, physicalPageLcn);
     if ((uint)sortedIndex > (uint)state.Rows.Count)
       throw new ArgumentOutOfRangeException(nameof(sortedIndex));
 
     var rows = state.Rows.ToList();
-    rows.Insert(sortedIndex, new LiveRow(0xFFFF0000U, flags, reserved, key.ToArray(), value.ToArray()));
+    rows.Insert(sortedIndex, new LiveRow(0xFFFF0000U, flags, reserved, key.ToArray(), value.ToArray(), keyInValue));
     graph.WritePage(physicalPageLcn, Repack(state, rows, dryRun: false));
     return physicalPageLcn;
   }
@@ -109,8 +114,25 @@ internal static class RefsPageEditor {
     return target.PhysicalPageLcn;
   }
 
-  private static LeafState ReadLeaf(RefsMetadataGraph graph, ulong physicalPageLcn) {
-    var page = graph.ReadPage(physicalPageLcn);
+  /// <summary>The live rows of a page in index order, and the bytes its node holds for rows and index.</summary>
+  public static (IReadOnlyList<LiveRow> Rows, int Capacity) ReadRows(byte[] page, bool allowInner = false) {
+    var state = ReadLeaf(page, allowInner);
+    return (state.Rows, state.IndexEnd - state.DataStart);
+  }
+
+  /// <summary>The bytes a row of these lengths takes in a node, its index entry included.</summary>
+  public static int RowCost(int keyLength, int valueLength) => Align8(Align8(16 + keyLength) + valueLength) + 4;
+
+  /// <summary>The bytes an existing row takes in a node in the form it is stored, its index entry included.</summary>
+  public static int RowCost(LiveRow row) => Serialize(row).Length + 4;
+
+  /// <summary><paramref name="page"/> holding exactly <paramref name="rows"/>, in that order; throws when they do not fit.</summary>
+  public static byte[] PackRows(byte[] page, IReadOnlyList<LiveRow> rows, bool allowInner = false)
+    => Repack(ReadLeaf(page, allowInner), rows, dryRun: false);
+
+  private static LeafState ReadLeaf(RefsMetadataGraph graph, ulong physicalPageLcn) => ReadLeaf(graph.ReadPage(physicalPageLcn), false);
+
+  private static LeafState ReadLeaf(byte[] page, bool allowInner) {
     if (page.Length < 0x80 || !page.AsSpan(0, 4).SequenceEqual("MSB+"u8))
       throw new InvalidDataException("ReFS row is not stored in an MSB+ page.");
 
@@ -118,7 +140,7 @@ internal static class RefsPageEditor {
     if (nodeOffset < 0x50 || nodeOffset + 40 > page.Length)
       throw new InvalidDataException("ReFS node header is malformed.");
     var nodeFlags = ReadU32(page, nodeOffset + 0x0C);
-    if ((nodeFlags & 0x100) != 0)
+    if (!allowInner && (nodeFlags & 0x100) != 0)
       throw new NotSupportedException("ReFS row mutation through the leaf editor is only valid on a B+ leaf page.");
 
     var dataStart = nodeOffset + checked((int)ReadU32(page, nodeOffset + 0x00));
@@ -150,7 +172,8 @@ internal static class RefsPageEditor {
         flags,
         reserved,
         page.AsSpan(rowOffset + keyOffset, keyLength).ToArray(),
-        page.AsSpan(rowOffset + valueOffset, valueLength).ToArray()));
+        page.AsSpan(rowOffset + valueOffset, valueLength).ToArray(),
+        KeyInValue: keyOffset == valueOffset && keyLength <= valueLength));
     }
 
     return new LeafState(page, nodeOffset, dataStart, indexStart, indexEnd, rows);
@@ -180,9 +203,7 @@ internal static class RefsPageEditor {
       var rowRelative = cursor - state.NodeOffset;
       if ((uint)rowRelative > ushort.MaxValue)
         throw new InvalidOperationException("ReFS row offset exceeds the 16-bit B+ key-index field.");
-      var upper = rows[i].EncodedIndex & 0xFFFF0000U;
-      if (upper == 0) upper = 0xFFFF0000U;
-      var encoded = upper | (uint)rowRelative;
+      var encoded = (rows[i].EncodedIndex & 0xFFFF0000U) | (uint)rowRelative;
       BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(newIndexStart + i * 4, 4), encoded);
       cursor += rowBytes.Length;
     }
@@ -191,7 +212,22 @@ internal static class RefsPageEditor {
     BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(state.NodeOffset + 0x08, 4), checked((uint)(newIndexStart - cursor)));
     BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(state.NodeOffset + 0x10, 4), checked((uint)(newIndexStart - state.NodeOffset)));
     BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(state.NodeOffset + 0x14, 4), checked((uint)rows.Count));
+    UpdateTableRowCount(page, state.Rows.Count, rows.Count);
     return page;
+  }
+
+  /// <summary>
+  /// A table whose root is a single leaf keeps its row count in the root page: the descriptor
+  /// at 0x54 (u16 0x28) holds the leaf-page count at 0x68 (0 while the root is the only leaf)
+  /// and the table's row count at 0x70 — measured on every table Windows wrote, and Windows
+  /// keeps it current on each insert and delete. It is only rewritten when it held the old
+  /// count, so a page of a larger tree is left alone.
+  /// </summary>
+  internal static void UpdateTableRowCount(Span<byte> page, int oldCount, int newCount) {
+    if (page.Length < 0x78 || BinaryPrimitives.ReadUInt16LittleEndian(page[0x54..]) != 0x28) return;
+    if (BinaryPrimitives.ReadUInt64LittleEndian(page[0x68..]) != 0) return;
+    if (BinaryPrimitives.ReadUInt64LittleEndian(page[0x70..]) != (ulong)oldCount) return;
+    BinaryPrimitives.WriteUInt64LittleEndian(page[0x70..], (ulong)newCount);
   }
 
   private static int FindRow(IReadOnlyList<LiveRow> rows, ReadOnlySpan<byte> key) {
@@ -203,7 +239,8 @@ internal static class RefsPageEditor {
   private static byte[] Serialize(LiveRow row) {
     const int headerSize = 16;
     var keyOffset = headerSize;
-    var valueOffset = Align8(keyOffset + row.Key.Length);
+    var keyInValue = row.KeyInValue && row.Key.Length <= row.Value.Length && row.Value.AsSpan(0, row.Key.Length).SequenceEqual(row.Key);
+    var valueOffset = keyInValue ? keyOffset : Align8(keyOffset + row.Key.Length);
     var rowSize = Align8(checked(valueOffset + row.Value.Length));
     if (row.Key.Length > ushort.MaxValue || row.Value.Length > ushort.MaxValue || valueOffset > ushort.MaxValue)
       throw new InvalidOperationException("ReFS row key/value exceeds the on-disk 16-bit length fields.");
@@ -216,7 +253,7 @@ internal static class RefsPageEditor {
     BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(10, 2), checked((ushort)valueOffset));
     BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(12, 2), checked((ushort)row.Value.Length));
     BinaryPrimitives.WriteUInt16LittleEndian(result.AsSpan(14, 2), row.Reserved);
-    row.Key.CopyTo(result, keyOffset);
+    if (!keyInValue) row.Key.CopyTo(result, keyOffset);
     row.Value.CopyTo(result, valueOffset);
     return result;
   }
