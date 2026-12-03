@@ -88,6 +88,33 @@ internal sealed class RefsAllocatorWriter {
   /// <summary>One past the highest allocator LCN any row covers.</summary>
   public ulong CoverageEnd => this._rows.Count == 0 ? 0 : this._rows.Max(static r => r.Start + r.Length);
 
+  /// <summary>Free physical runs confirmed by the Windows Medium Allocator's validated bitmap rows.</summary>
+  internal IEnumerable<(ulong Start, ulong Count)> ReadFreeBitmapRuns() {
+    if (!this._windowsLayout || this.FreeSummary() == null) yield break;
+
+    // Reject overlapping rows before publishing any runs. The rows have already passed the
+    // bitmap shape and population checks in ReloadRows.
+    var previousEnd = 0UL;
+    foreach (var state in this._rows) {
+      if (state.Start < previousEnd) yield break;
+      previousEnd = state.Start + state.Length;
+    }
+
+    foreach (var state in this._rows) {
+      if (BinaryPrimitives.ReadUInt16LittleEndian(state.Row.Value.AsSpan(0x12, 2)) != PartialFlag) continue;
+      var index = 0UL;
+      while (index < state.Length) {
+        if (this.ReadAllocated(state.Row.Value, state.Length, index)) {
+          ++index;
+          continue;
+        }
+        var start = index++;
+        while (index < state.Length && !this.ReadAllocated(state.Row.Value, state.Length, index)) ++index;
+        yield return (state.Start + start, index - start);
+      }
+    }
+  }
+
   /// <summary>The physical range of the row that covers <paramref name="physicalLcn"/>, for a physically addressed allocator; null otherwise.</summary>
   public (ulong Start, ulong Length)? RangeOfPhysical(ulong physicalLcn) {
     if (!this._physicalAddressing) return null;
@@ -120,6 +147,11 @@ internal sealed class RefsAllocatorWriter {
       static start => start,
       out physicalStartLcn);
   }
+
+  /// <summary>Whether <paramref name="physicalLcn"/> lies in a bitmap row this writer rewrites (not a compact or all-free row).</summary>
+  public bool InBitmapRow(ulong physicalLcn)
+    => this.TryToAllocatorLcn(physicalLcn, out var allocatorLcn) && this.Find(allocatorLcn) is { } state
+       && BinaryPrimitives.ReadUInt16LittleEndian(state.Row.Value.AsSpan(0x12, 2)) == PartialFlag;
 
   public bool TryFindFreeRun(int clusterCount, out ulong physicalStartLcn)
     => this.TryFindFreeRun(clusterCount, physicalPredicate: null, out physicalStartLcn);

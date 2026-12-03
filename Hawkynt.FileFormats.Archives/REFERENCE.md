@@ -4107,7 +4107,9 @@ Shared plumbing for audio containers surfaced as pseudo-archives. The model sepa
 | --- | --- | --- |
 | `ExtractEntry` | `static void ExtractEntry(IReadOnlyList<Entry> entries, string entryName, Stream output)` | Streams a single named entry to `output`, materialising only the requested entry. |
 | `Extract` | `static void Extract(IReadOnlyList<Entry> entries, string outputDir, string[] files)` | Writes the entries to `outputDir`, honouring an optional name filter. Only the entries actually written are materialised. |
+| `IsParseFailure` | `static bool IsParseFailure(Exception error)` | Whether `error` is a parse failure of malformed input (as opposed to an environmental failure such as running out of memory or I/O). |
 | `List` | `static List<ArchiveEntryInfo> List(IReadOnlyList<Entry> entries)` | Projects built entries into `ArchiveEntryInfo` rows for listing. Lazy entries report their `DeclaredSize` without being materialised, so listing stays fast regardless of how expensive a render would be. |
+| `Unparsed` | `static IReadOnlyList<Entry> Unparsed(string fullName, string section, byte[] blob, Exception error)` | The entries of a file whose structure could not be parsed: the whole file as `fullName` plus a `metadata.ini` recording `parse_status = partial` and the reason, so listing and extraction still succeed instead of throwing. |
 
 #### `AudioPseudoArchive.Entry`
 
@@ -14179,6 +14181,7 @@ Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveModifiable`
 | `CompressionBlockSizeOption` | `const string CompressionBlockSizeOption` | Option key: dar's block-mode compression block size (`-z algo:level:size`). |
 | `FirstSliceSizeOption` | `const string FirstSliceSizeOption` | Option key: size of the first slice when it differs (dar's `-S`). |
 | `GnuPgRecipientsOption` | `const string GnuPgRecipientsOption` | Option key: encrypt for GnuPG recipients (dar's `-K gnupg:cipher:recipient`): paths of exported OpenPGP keys (`gpg --export`, binary or armored) separated by `;`. The archive key is random and needs no password; the cipher is `EncryptionMethod` (aes256 by default). |
+| `GnuPgSignerOption` | `const string GnuPgSignerOption` | Option key: with `GnuPgRecipientsOption`, sign the archive key (dar's `--sign`): the path of an exported secret key (RSA, ECDSA or EdDSA), optionally followed by `\|` and its passphrase. |
 | `KdfHashOption` | `const string KdfHashOption` | Option key: the key-derivation hash for the block ciphers (dar's `--kdf-param :hash`): argon2 (the default), sha512, sha1 or md5. |
 | `KdfIterationsOption` | `const string KdfIterationsOption` | Option key: the key-derivation iteration count (dar's `--kdf-param count`); 10 000 for argon2 and 200 000 for the others by default, as dar. |
 | `SliceSizeOption` | `const string SliceSizeOption` | Option key: size of every slice file in bytes (dar's `-s`); `k`, `M`, `G` and `T` suffixes count in 1024s. Empty or 0 writes one slice. |

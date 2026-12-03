@@ -17,17 +17,17 @@ exists. It warns when a capability letter has drifted from the live descriptor.
 | Catalogue rows | 1029 |
 | … formats listed by at least one source | 586 |
 | … registry ids no source lists (OURS-ONLY) | 443 |
-| Source-listed rows mapped to something here | 418 / 586 (71.3 %) |
-| … of rows listed by ≥ 2 sources | 151 / 159 (95.0 %) |
+| Source-listed rows mapped to something here | 429 / 586 (73.2 %) |
+| … of rows listed by ≥ 2 sources | 152 / 159 (95.6 %) |
 | … of rows listed by ≥ 3 sources | 77 / 77 (100.0 %) |
 | … of rows listed by ≥ 4 sources | 43 / 43 (100.0 %) |
 
 | Gap type | Rows | Meaning |
 | --- | ---: | --- |
-| `MISSING` | 158 | a source lists it; no descriptor or building block covers it |
-| `READ-ONLY-BUT-SOURCES-WRITE` | 30 | we only read it; a source or the format's own tool writes it |
-| `PARTIAL` | 59 | covered, but the reader handles only part of the format (see the table below) |
-| `OK` | 339 | covered with no known gap against what the sources list |
+| `MISSING` | 157 | a source lists it; no descriptor or building block covers it |
+| `READ-ONLY-BUT-SOURCES-WRITE` | 29 | we only read it; a source or the format's own tool writes it |
+| `PARTIAL` | 58 | covered, but the reader handles only part of the format (see the table below) |
+| `OK` | 342 | covered with no known gap against what the sources list |
 | `OURS-ONLY` | 443 | in our registry, listed by none of the eight sources |
 
 ### Per source
@@ -43,8 +43,8 @@ read-only rows.
 | binwalk v3 | 79 | 56 | 70.9 | 51 |
 | Universal Extractor 2 | 124 | 104 | 83.9 | 74 |
 | PRONOM | 87 | 83 | 95.4 | 75 |
-| Wikipedia | 268 | 199 | 74.3 | 157 |
-| Wikipedia (de): list of compression programs | 124 | 79 | 63.7 | 48 |
+| Wikipedia | 268 | 200 | 74.6 | 162 |
+| Wikipedia (de): list of compression programs | 124 | 83 | 66.9 | 51 |
 
 These totals are computed from the checked-in CSV mapping, refreshed on 2026-11-20. The source inventories retain their original 2026-10-19 snapshot; the German list is revision 268525499 (2026-07-05). The detailed ranking and shell comparison below preserve that earlier audit; consult the CSV and runtime registries for current coverage.
 
@@ -92,7 +92,7 @@ rare. Ties are broken by the number of catalogue sources. The first 30 rows:
 | 3 | UPX | PARTIAL (read-only) | 3 | Writing refused: provable output needs UPX's GPL loader stubs. |
 | 4 | PECompact | MISSING | 3 | The handler decompresses the LZMA payload (125 of 127 PackingData samples; code byte-identical for 102 of 107 originals, layout in [PECOMPACT-ON-DISK](../PECOMPACT-ON-DISK.md)). Wrap it in a descriptor; the two samples with a non-aPLib data block are refused. |
 | 5 | ACE | PARTIAL | 2 | The writer lacks the ACE 2.0 SOUND/PIC modes. Oracle: unace, acefile (BSD-2). |
-| 6 | StuffIt | PARTIAL | 2 | Method 6 (fixed Huffman) is not read; method 8 (MW) is read and verified with unar on StuffIt 1.x archives; segmented sets are read and written, verified with unar on our own sets (no real sample); method 14 is read and verified with unar; classic DES and StuffIt 5 RC4 reads and writes are proven. Rung 1: XADMaster (LGPL); oracle: unar. |
+| 6 | StuffIt | PARTIAL | 2 | Every compression method reads: method 6 (fixed Huffman) passes the stored CRC-16 of a StuffIt 1.x archive and equals StuffIt-Go's output, method 8 (MW) is verified with unar on StuffIt 1.x archives; segmented sets are read and written, verified with unar on our own sets (no real sample); method 14 is read and verified with unar; classic DES and StuffIt 5 RC4 reads and writes are proven. Rung 1: XADMaster (LGPL); oracle: unar. |
 | 7 | StuffIt X | PARTIAL | 2 | Method 7 (JPEG recompression) and AES, Blowfish, DES and RC4 encryption are read: StuffIt Deluxe's own archives restore testfile.jpg byte for byte and open with their password (rung 1: KaitoKit, MIT; unar decodes neither). Neither is written. Archives with a recovery record are refused; their layout is measured in [STUFFITX-RECOVERY-ON-DISK](../STUFFITX-RECOVERY-ON-DISK.md). Every other coding is read and the writer stores or codes Deflate, Brimstone, Darkhorse, Cyanide, Blend, Obscured and Iron streams, optionally behind the English or x86 preprocessor, all verified with unar. Rung 1: XADMaster (LGPL); oracle: unar. |
 | 8 | ALZip | OK | 2 | Done: split sets read and written; obfuscated deflate (method 3) read and written (rung 1: XADMaster), our method-3 output extracted byte-exact by unar, ALZip 5.52 and Bandizip 7.38. No ALZip release we could run writes method 3, so no ALZip-made method-3 sample exists. |
 | 9 | PEA | OK | 2 | Done: volume sets, every single-cipher encryption and the TRI*/SRI*/HRI* triple cascades are read and written, single files and volume sets edited in place, all verified with pea. Rung 1: PeaZip is LGPL-3; the pea CLI is the oracle. |
@@ -216,7 +216,6 @@ Every catalogued row where a source records write support (7-Zip, libarchive, an
 | Raw disk image | `PartitionedDisk` | dd | Wikipedia |
 | SQLite database | `Sqlite` | sqlite3 | UniExtract |
 | Tahoe-LAFS | `TahoeLafs` | tahoe create-node | Wikipedia |
-| Tux3 | `Tux3` | tux3 mkfs | Wikipedia |
 | UPX-packed executable | `Upx` | upx | UniExtract |
 | Venti (Plan 9) | `Venti` | venti fmtarenas (plan9port) | Wikipedia |
 | WOZ (Apple II) | `Woz` | Applesauce | PRONOM |
@@ -235,7 +234,6 @@ running real-world samples. The file named at the end of each row is where the l
 | 7z | `SevenZip` | 7 | header data in an external stream refused, which 7-Zip never writes (SevenZipHeaderCodec.cs) |
 | ZIP | `Zip` | 7 | certificate-based and 3DES/RC2 strong encryption refused; password-based AES strong encryption is read and written (ZipStrongEncryption.cs). WavPack (97) is read only, from WavPack-produced payloads, with no WinZip-written sample (ZipMethodCodecs.cs) |
 | LHA / LZH | `Lzh` | 6 | every method and header level of lhasa's test suite reads except LHARK's lk7; lh2, lh3, lhx, pm1 and pm2 are read-only; self-extracting executables are not opened (LhaReader.cs) |
-| StuffIt (classic + 5) | `StuffIt` | 4 | method 6 (fixed Huffman) throws (StuffItReader.cs) |
 | StuffIt X | `StuffItX` | 4 | Method 7 and encryption are read but not written |
 | zoo | `Zoo` | 4 | LZH method (2) unsupported (ZooReader.cs) |
 | BCM | `Bcm` | 1 | BCM 2.x files (`BCM2`) refused: bcm 2.03 is exe-only; its framing, CRC-32C and libsais BWT are measured but its LZP and context-mixing model are not ([BCM2-ON-DISK.md](../BCM2-ON-DISK.md)); BCM 1.x reads and writes (BcmStream.cs) |
