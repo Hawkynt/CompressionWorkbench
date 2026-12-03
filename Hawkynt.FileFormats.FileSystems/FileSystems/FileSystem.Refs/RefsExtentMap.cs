@@ -120,6 +120,16 @@ public static class RefsExtentMap {
         image.Length,
         fileRun.Movable ? DefragBlockKind.Used : DefragBlockKind.MetadataReserved,
         fileRun.Movable ? fileRun.Path : $"$ReFS/pinned-stream/{fileRun.Path}");
+
+    // The generic wiper needs explicit Free blocks. Use the physically addressed Windows
+    // Medium Allocator when its geometry and allocation of known clusters match this image.
+    var occupied = fileRuns.SelectMany(static f => new[] { f.Run.Start, f.Run.End - 1 })
+      .Append(0x1EUL).Distinct().ToArray();
+    var medium = RefsAllocatorWriter.WindowsMedium(metadata, graph, occupied);
+    if (medium == null || medium.CoverageEnd != totalClusters) yield break;
+    var free = medium.ReadFreeBitmapRuns().Select(static r => new ClusterRun(r.Start, r.Count)).ToArray();
+    foreach (var run in Subtract(free, knownMerged))
+      yield return ToBlock(run, clusterSize, image.Length, DefragBlockKind.Free, "$ReFS/free");
   }
 
   private static IEnumerable<ClusterRun> TranslateExtent(

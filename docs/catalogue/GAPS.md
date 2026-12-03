@@ -17,16 +17,16 @@ exists. It warns when a capability letter has drifted from the live descriptor.
 | Catalogue rows | 1029 |
 | … formats listed by at least one source | 586 |
 | … registry ids no source lists (OURS-ONLY) | 443 |
-| Source-listed rows mapped to something here | 416 / 586 (71.0 %) |
-| … of rows listed by ≥ 2 sources | 150 / 159 (94.3 %) |
-| … of rows listed by ≥ 3 sources | 76 / 77 (98.7 %) |
+| Source-listed rows mapped to something here | 418 / 586 (71.3 %) |
+| … of rows listed by ≥ 2 sources | 151 / 159 (95.0 %) |
+| … of rows listed by ≥ 3 sources | 77 / 77 (100.0 %) |
 | … of rows listed by ≥ 4 sources | 43 / 43 (100.0 %) |
 
 | Gap type | Rows | Meaning |
 | --- | ---: | --- |
-| `MISSING` | 160 | a source lists it; no descriptor or building block covers it |
+| `MISSING` | 158 | a source lists it; no descriptor or building block covers it |
 | `READ-ONLY-BUT-SOURCES-WRITE` | 30 | we only read it; a source or the format's own tool writes it |
-| `PARTIAL` | 57 | covered, but the reader handles only part of the format (see the table below) |
+| `PARTIAL` | 59 | covered, but the reader handles only part of the format (see the table below) |
 | `OK` | 339 | covered with no known gap against what the sources list |
 | `OURS-ONLY` | 443 | in our registry, listed by none of the eight sources |
 
@@ -39,12 +39,12 @@ read-only rows.
 | --- | ---: | ---: | ---: | ---: |
 | 7-Zip (formats + codecs) | 96 | 94 | 97.9 | 89 |
 | libarchive (formats + filters) | 28 | 28 | 100.0 | 27 |
-| XADMaster / The Unarchiver | 127 | 108 | 85.0 | 94 |
+| XADMaster / The Unarchiver | 127 | 110 | 86.6 | 94 |
 | binwalk v3 | 79 | 56 | 70.9 | 51 |
 | Universal Extractor 2 | 124 | 104 | 83.9 | 74 |
 | PRONOM | 87 | 83 | 95.4 | 75 |
-| Wikipedia | 268 | 198 | 73.9 | 157 |
-| Wikipedia (de): list of compression programs | 124 | 78 | 62.9 | 48 |
+| Wikipedia | 268 | 199 | 74.3 | 157 |
+| Wikipedia (de): list of compression programs | 124 | 79 | 63.7 | 48 |
 
 These totals are computed from the checked-in CSV mapping, refreshed on 2026-11-20. The source inventories retain their original 2026-10-19 snapshot; the German list is revision 268525499 (2026-07-05). The detailed ranking and shell comparison below preserve that earlier audit; consult the CSV and runtime registries for current coverage.
 
@@ -90,16 +90,16 @@ rare. Ties are broken by the number of catalogue sources. The first 30 rows:
 | 1 | ZIP | PARTIAL | 3 | Done: WinZip JPEG (96) is read (a WinZip 21 sample) and written (unar extracts ours); WinZip MP3 (94) is read and written (a WinZip 21 sample and packMP3 output). WavPack (97) is read only, with no WinZip-written sample. Certificate, 3DES and RC2 strong encryption need SecureZIP samples. |
 | 2 | NSIS | PARTIAL | 3 | Creation uses externally supplied NSIS 3 Unicode stubs; zlib, bzip2 and LZMA, solid or not, are verified with the original stubs and 7-Zip. Uninstallers and custom scripts are not written. |
 | 3 | UPX | PARTIAL (read-only) | 3 | Writing refused: provable output needs UPX's GPL loader stubs. |
-| 4 | PECompact | MISSING | 3 | The handler locates the payload. Decode its block series (the aPLib and LZMA cores exist) against the 130 PackingData samples, then wrap it in a descriptor. |
+| 4 | PECompact | MISSING | 3 | The handler decompresses the LZMA payload (125 of 127 PackingData samples; code byte-identical for 102 of 107 originals, layout in [PECOMPACT-ON-DISK](../PECOMPACT-ON-DISK.md)). Wrap it in a descriptor; the two samples with a non-aPLib data block are refused. |
 | 5 | ACE | PARTIAL | 2 | The writer lacks the ACE 2.0 SOUND/PIC modes. Oracle: unace, acefile (BSD-2). |
-| 6 | StuffIt | PARTIAL | 2 | Method 8 (no sample); segmented sets are read and written, verified with unar on our own sets (no real sample); method 14 is read and verified with unar; classic DES and StuffIt 5 RC4 reads and writes are proven. Rung 1: XADMaster (LGPL); oracle: unar. |
+| 6 | StuffIt | PARTIAL | 2 | Method 6 (fixed Huffman) is not read; method 8 (MW) is read and verified with unar on StuffIt 1.x archives; segmented sets are read and written, verified with unar on our own sets (no real sample); method 14 is read and verified with unar; classic DES and StuffIt 5 RC4 reads and writes are proven. Rung 1: XADMaster (LGPL); oracle: unar. |
 | 7 | StuffIt X | PARTIAL | 2 | Method 7 (JPEG recompression) and AES, Blowfish, DES and RC4 encryption are read: StuffIt Deluxe's own archives restore testfile.jpg byte for byte and open with their password (rung 1: KaitoKit, MIT; unar decodes neither). Neither is written. Archives with a recovery record are refused; their layout is measured in [STUFFITX-RECOVERY-ON-DISK](../STUFFITX-RECOVERY-ON-DISK.md). Every other coding is read and the writer stores or codes Deflate, Brimstone, Darkhorse, Cyanide, Blend, Obscured and Iron streams, optionally behind the English or x86 preprocessor, all verified with unar. Rung 1: XADMaster (LGPL); oracle: unar. |
 | 8 | ALZip | OK | 2 | Done: split sets read and written; obfuscated deflate (method 3) read and written (rung 1: XADMaster), our method-3 output extracted byte-exact by unar, ALZip 5.52 and Bandizip 7.38. No ALZip release we could run writes method 3, so no ALZip-made method-3 sample exists. |
 | 9 | PEA | OK | 2 | Done: volume sets, every single-cipher encryption and the TRI*/SRI*/HRI* triple cascades are read and written, single files and volume sets edited in place, all verified with pea. Rung 1: PeaZip is LGPL-3; the pea CLI is the oracle. |
-| 10 | PAK (NoGate) | MISSING | 2 | Rung 1: XADMaster's Crushed method (BB_ArcDistill already covers Distilled). Needs a real sample; PAK 2.51 under DOSBox is the oracle. |
+| 10 | PAK (NoGate) | PARTIAL | 2 | Read by the ARC reader: Crushed (method 10, rung 1 XADMaster) and Distilled, checked on NoGate's own PAK 2.51 distribution with unar. Distilled matches reaching before the data's start are refused; .pak names route to other PAK formats (open as .arc); self-extractors are not opened; not written (PAK 2.51 under DOSBox would be the oracle). |
 | 11 | 7-Zip-zstd coders in 7z | PARTIAL | 2 | Write Zstandard, Brotli and LZ4 (the encoders exist); decode LZ5 and Lizard (BB_Lizard exists). Oracle: 7-Zip-zstd. |
 | 12 | ASPack | PARTIAL (read-only) | 2 | The read side is real; creating packed executables is not a goal. |
-| 13 | DIET | PARTIAL | 2 | EXE and COM files are restored against DIET 1.45f and UNP 4.11; compressed data files remain unsupported. |
+| 13 | DIET | OK | 2 | Done: EXE and COM files are restored against DIET 1.45f and UNP 4.11; data files are read (all three layouts) and written (DietData), DIET 1.45f restoring ours. |
 | 14 | EXECryptor | MISSING | 2 | Runtime protector: detection is the ceiling; needs samples. |
 | 15 | FSG | PARTIAL (read-only) | 2 | Remaining variants against the corpus originals. |
 | 16 | LZEXE | PARTIAL (read-only) | 2 | The read side is real. |
@@ -120,8 +120,7 @@ rare. Ties are broken by the number of catalogue sources. The first 30 rows:
 
 The other 46 are rare (weight 1). In rank order: BlakHole, GCA
 (refused), WinHKI, ICE (refused), PAQ, WinRK, SQX, UC2, YZ1, then single-source rows. Among the
-single-source rows, btoa is the cheapest new format, and Courgette has a BSD-3 source to
-convert. QUAD needs its licence checked. IMP, JAR (.j), PAE, Aladdin Private File, Central Point
+single-source rows, Courgette has a BSD-3 source to convert (btoa is now read and written). QUAD needs its licence checked. IMP, JAR (.j), PAE, Aladdin Private File, Central Point
 SFX, FLAMFILE and x-PRESS are closed. The rest are executable packers with no specification or
 sample (four of them have handlers). For the full order, sort
 [`sources/wikipedia_de.tsv`](sources/wikipedia_de.tsv) by `weight`, then by the catalogue
@@ -234,9 +233,9 @@ running real-world samples. The file named at the end of each row is where the l
 | Format | Ours | Sources | What is missing |
 | --- | --- | :---: | --- |
 | 7z | `SevenZip` | 7 | header data in an external stream refused, which 7-Zip never writes (SevenZipHeaderCodec.cs) |
-| ZIP | `Zip` | 7 | methods xz (95), JPEG (96), WavPack (97) and PKWARE strong encryption unsupported (ZipReader.cs) |
+| ZIP | `Zip` | 7 | certificate-based and 3DES/RC2 strong encryption refused; password-based AES strong encryption is read and written (ZipStrongEncryption.cs). WavPack (97) is read only, from WavPack-produced payloads, with no WinZip-written sample (ZipMethodCodecs.cs) |
 | LHA / LZH | `Lzh` | 6 | every method and header level of lhasa's test suite reads except LHARK's lk7; lh2, lh3, lhx, pm1 and pm2 are read-only; self-extracting executables are not opened (LhaReader.cs) |
-| StuffIt (classic + 5) | `StuffIt` | 4 | store and RLE only; LZW/Huffman/LZAH/Arsenic/DES methods throw (StuffItReader.cs) |
+| StuffIt (classic + 5) | `StuffIt` | 4 | method 6 (fixed Huffman) throws (StuffItReader.cs) |
 | StuffIt X | `StuffItX` | 4 | Method 7 and encryption are read but not written |
 | zoo | `Zoo` | 4 | LZH method (2) unsupported (ZooReader.cs) |
 | BCM | `Bcm` | 1 | BCM 2.x files (`BCM2`) refused: bcm 2.03 is exe-only; its framing, CRC-32C and libsais BWT are measured but its LZP and context-mixing model are not ([BCM2-ON-DISK.md](../BCM2-ON-DISK.md)); BCM 1.x reads and writes (BcmStream.cs) |
