@@ -10256,6 +10256,7 @@ Constants for the ARC archive format.
 | `MethodCrunched6` | `const byte MethodCrunched6` | Method 6: Crunched — LZW 9-12 bits, no RLE (not supported). |
 | `MethodCrunched7` | `const byte MethodCrunched7` | Method 7: Crunched — LZW 9-12 bits, new hash (not supported). |
 | `MethodCrunched8` | `const byte MethodCrunched8` | Method 8: Crunched — LZW 9-13 bits, dynamic reset. |
+| `MethodCrushed` | `const byte MethodCrushed` | Method 10: Crushed — PAK 1.x/2.x LZW with a recycled 8192-entry table (read only). |
 | `MethodDistilled` | `const byte MethodDistilled` | Method 11: Distilled — PAK 2.x LZSS + Huffman (see `ArcDistillBuildingBlock`). |
 | `MethodEndOfArchive` | `const byte MethodEndOfArchive` | Method code that marks the end of the archive. |
 | `MethodPacked` | `const byte MethodPacked` | Method 3: Packed — ARC run-length encoding (RLE) using 0x90 as the repeat marker. |
