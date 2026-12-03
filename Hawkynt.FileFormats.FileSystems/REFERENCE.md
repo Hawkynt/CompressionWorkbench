@@ -17881,7 +17881,7 @@ Enumerates the active ReFS byte layout. Free space is fail-closed: a gap is free
 
 Microsoft ReFS (Resilient File System) volume descriptor. Read/list/extract follows metadata reachable from the active checkpoint. Offline layout writes are coordinated by the ReFS placement manager, which can relocate file data, live MSB+ metadata and checkpoint pages while preserving the format-fixed VBR/SUPB bootstrap anchors.
 
-Implements `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IFilesystemDriverProvider`, `IFilesystemDriverReadinessProvider`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ILayoutOptimizable`, `IWipeEmpty`.
+Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IFilesystemDriverProvider`, `IFilesystemDriverReadinessProvider`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ILayoutOptimizable`, `IWipeEmpty`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
@@ -17900,6 +17900,7 @@ Implements `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
 | `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Replaces or adds files in place: a same-length overwrite of any number of files (`RefsInPlaceOverwrite`), or one length-changing replacement (`RefsInPlaceResize`), or one new file (`RefsInPlaceAdd`). A new directory is created by `RefsInPlaceMkdir`. |
 | `AnalyzeLayout` | `LayoutAnalysis AnalyzeLayout(Stream image)` | Performs the analyze layout operation. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Writes a new ReFS 3.7 volume (`Geometry` bytes) holding `inputs`: every directory (a file's parents included) is made first, parents before children, then every file is added. Empty files are refused, as adding one is; files must fit the volume. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
 | `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Performs the defragment operation. |
 | `DescribeFilesystemDriverReadiness` | `FilesystemDriverReadinessReport DescribeFilesystemDriverReadiness(Stream image, FilesystemDriverTarget target)` | Describes how ready the filesystem driver is for the requested access. |
