@@ -46,7 +46,8 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     FormatCapabilities.CanList | FormatCapabilities.CanExtract |
     FormatCapabilities.CanCreate | FormatCapabilities.CanModify |
     FormatCapabilities.CanTest | FormatCapabilities.SupportsOptimize |
-    FormatCapabilities.SupportsMultipleEntries | FormatCapabilities.SupportsDirectories;
+    FormatCapabilities.SupportsMultipleEntries | FormatCapabilities.SupportsDirectories |
+    FormatCapabilities.SupportsPassword;
   /// <summary>
   /// Gets the default extension.
   /// </summary>
@@ -155,14 +156,14 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
 
     try {
       if (stream.CanSeek) stream.Position = 0;
-      using var reader = new BcacheFsReader(stream);
+      using var reader = new BcacheFsReader(stream, password);
       if (reader.Valid) {
         var index = 0;
         foreach (var entry in reader.Entries) {
           // A link lists the length of the target it stores, not of what it points at.
           var size = entry.LinkTarget is { } link ? Encoding.UTF8.GetByteCount(link) : entry.Size;
           entries.Add(new ArchiveEntryInfo(index++, entry.Name, size, size,
-            "stored", false, false, null, IsSymlink: entry.LinkTarget != null, LinkTarget: entry.LinkTarget));
+            "stored", false, reader.Encrypted, null, IsSymlink: entry.LinkTarget != null, LinkTarget: entry.LinkTarget));
         }
 
         // the volume's own description travels with its files, on a readable
@@ -209,7 +210,9 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
 
     try {
       if (stream.CanSeek) stream.Position = 0;
-      using var reader = new BcacheFsReader(stream);
+      using var reader = new BcacheFsReader(stream, password);
+      if (reader.NeedsPassphrase)
+        throw new UnauthorizedAccessException(reader.Status);
       if (reader.Valid) {
         foreach (var entry in reader.Entries) {
           if (files is { Length: > 0 } && !MatchesFilter(entry.Name, files)) continue;
@@ -228,7 +231,7 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
         if (sb.Valid) WriteIfMatch(outputDir, "superblock.bin", sb.RawBytes, files);
         return;
       }
-    } catch {
+    } catch (Exception e) when (e is not UnauthorizedAccessException) {
       // Fall through to the conservative carver view.
     }
 
@@ -252,7 +255,9 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     ArgumentNullException.ThrowIfNull(entryName);
     if (archive.CanSeek) archive.Position = 0;
 
-    using var reader = new BcacheFsReader(archive);
+    using var reader = new BcacheFsReader(archive, password);
+    if (reader.NeedsPassphrase)
+      throw new UnauthorizedAccessException(reader.Status);
     if (reader.Valid) {
       var entry = reader.Entries.FirstOrDefault(e =>
         string.Equals(e.Name, entryName, StringComparison.Ordinal));
@@ -367,6 +372,25 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
   }
 
   /// <summary>
+  /// Adds or replaces files in a volume that may be encrypted: <see cref="ArchiveMutationOptions.Password"/>
+  /// unwraps its key (a key stored in the clear needs none); new data is enciphered under fresh key versions.
+  /// </summary>
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs, ArchiveMutationOptions options) {
+    ArgumentNullException.ThrowIfNull(archive);
+    ArgumentNullException.ThrowIfNull(options);
+    using (BcacheFsKeys.Remember(archive, options.Password))
+      this.Add(archive, inputs);
+  }
+
+  /// <summary>Removes entries from a volume that may be encrypted (see the Add overload for the password).</summary>
+  public void Remove(Stream archive, string[] entryNames, ArchiveMutationOptions options) {
+    ArgumentNullException.ThrowIfNull(archive);
+    ArgumentNullException.ThrowIfNull(options);
+    using (BcacheFsKeys.Remember(archive, options.Password))
+      this.Remove(archive, entryNames);
+  }
+
+  /// <summary>
   /// Opens a volume spread over several member <paramref name="devices" /> (every image
   /// <c>bcachefs format</c> was given, in any order) for reading.
   /// </summary>
@@ -411,17 +435,29 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
   public void Shrink(Stream input, Stream output) {
     ArgumentNullException.ThrowIfNull(input);
     ArgumentNullException.ThrowIfNull(output);
+    input.Position = 0;
+    var superblock = BcacheFsDeviceSuperblocks.Read(input).Current;
+    input.Position = 0;
 
     // a file, not a MemoryStream: a rebuilt volume can outgrow what a byte[] holds
     using var rebuilt = new FileStream(
       Path.Combine(Path.GetTempPath(), "cwb_bch_shrink_" + Guid.NewGuid().ToString("N") + ".tmp"),
       FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024, FileOptions.DeleteOnClose);
     var useRebuilt = false;
-    try {
-      RebuildVerb.RebuildToStream(input, rebuilt, this, this, null, SyntheticNames);
-      useRebuilt = rebuilt.Length > 0 && rebuilt.Length < input.Length;
-    } catch {
-      useRebuilt = false;
+    if (superblock != null && (BcacheFsCrypt.IsEncrypted(superblock) || HasCompressedExtents(input))) {
+      // An encrypted volume is rebuilt encrypted under its own master key, crypt field and
+      // UUIDs (so the passphrase still opens it; one whose key is wrapped needs its passphrase
+      // remembered for the stream, as a shrink takes no password), and compressed extents are
+      // copied as stored, so the rebuild keeps them compressed.
+      RebuildPreserving(input, superblock, rebuilt);
+      useRebuilt = rebuilt.Length < input.Length;
+    } else {
+      try {
+        RebuildVerb.RebuildToStream(input, rebuilt, this, this, null, SyntheticNames);
+        useRebuilt = rebuilt.Length > 0 && rebuilt.Length < input.Length;
+      } catch {
+        useRebuilt = false;
+      }
     }
 
     input.Position = 0;
@@ -432,6 +468,82 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
       rebuilt.CopyTo(output);
     } else
       input.CopyTo(output);
+  }
+
+  /// <summary>
+  /// Writes every file, link, directory and attribute of an encrypted volume into a fresh volume
+  /// of the smallest size, encrypted under the same master key and crypt field with the same
+  /// UUIDs and label; the reader verifies every MAC on the way.
+  /// </summary>
+  /// <summary>Whether any file of the volume has a compressed extent (which a generic rebuild would store decompressed).</summary>
+  private static bool HasCompressedExtents(Stream input) {
+    try {
+      input.Position = 0;
+      using var reader = new BcacheFsReader(input, leaveOpen: true);
+      return reader.Valid && reader.Entries.Any(e => e.Extents.Any(x => x.Stored?.Crc?.Compressed == true));
+    } finally {
+      input.Position = 0;
+    }
+  }
+
+  /// <summary>
+  /// Rebuilds a volume into a fresh one of the smallest size, keeping what a decode-and-write
+  /// rebuild would lose: every file whose extents all point at regions is copied as stored
+  /// (compressed, checksummed and encrypted regions unchanged, holes kept), the rest written
+  /// from their decoded bytes; an encrypted volume keeps its master key, crypt field and UUIDs
+  /// and continues its key-version and journal counters, so no nonce meets new data twice.
+  /// </summary>
+  private static void RebuildPreserving(Stream input, BcacheFsSuperblockRecord superblock, Stream output) {
+    var crypt = BcacheFsKeys.For(input, superblock);
+    input.Position = 0;
+    using var reader = new BcacheFsReader(input, leaveOpen: true);
+    if (!reader.Valid) throw new InvalidDataException(reader.Status);
+
+    var writer = new BcacheFsWriter();
+    writer.SetLabel(reader.Label);
+    writer.SetInternalUuid(new Guid(superblock.InternalUuidBytes));
+    writer.SetUserUuid(new Guid(superblock.UserUuidBytes));
+    if (crypt != null)
+      writer.SetEncryptionKey(crypt.MasterKey.ToArray(), superblock.FieldsOf(BcacheFsSuperblockFieldType.Crypt).First().RawBytes,
+        (superblock.Flags[1] & (1UL << 9)) != 0,
+        // New extents continue the source's key-version counter: the same key must not meet the same nonce twice.
+        BcacheFsInPlaceModifier.CurrentKeyVersion(input, []).KeyVersion,
+        // And its journal sequences, the journal entry's nonce.
+        BcacheFsSuperblockEditor.NextJournalSequence(input, crypt));
+    var sizes = new List<long>();
+    foreach (var directory in reader.Directories.Where(d => d != "lost+found"))
+      writer.AddDirectory(directory);
+    foreach (var entry in reader.Entries) {
+      if (entry.LinkTarget is { } target) {
+        writer.AddSymlink(entry.Name, target);
+        continue;
+      }
+      if (entry.Extents.Count != 0 && entry.Extents.All(x => x.RawValue != null)) {
+        var copied = new List<BcacheFsWriter.EncodedExtent>();
+        foreach (var x in entry.Extents) {
+          var at = BcacheFsAllocationBuilder.Footprint(new BcacheFsFormat.Key(BcacheFsFormat.KeyExtent, default, (uint)x.Sectors, x.RawValue!))
+            ?? throw new InvalidDataException($"bcachefs: '{entry.Name}' has an extent without a pointer.");
+          var region = new byte[at.RegionSectors * BcacheFsFormat.SectorSize];
+          input.Position = at.Sector * BcacheFsFormat.SectorSize;
+          input.ReadExactly(region);
+          copied.Add(new BcacheFsWriter.EncodedExtent(x.FileOffset / BcacheFsFormat.SectorSize, (uint)x.Sectors, at.Sector,
+            region, x.RawValue!, x.Version));
+        }
+        sizes.Add(copied.DistinctBy(c => c.RegionSector).Count() * (long)BcacheFsFormat.BucketBytes);
+        writer.AddEncodedFile(entry.Name, entry.Size, entry.Metadata, copied);
+        continue;
+      }
+      var data = reader.Read(entry);
+      sizes.Add(data.LongLength);
+      writer.AddFile(entry.Name, data, entry.Metadata);
+    }
+    foreach (var (path, attributes) in reader.ExtendedAttributes)
+      foreach (var (name, value) in attributes)
+        writer.AddExtendedAttribute(path, name, value);
+    writer.SetImageSize(BcacheFsWriter.EstimateSize(sizes));
+    output.Position = 0;
+    output.SetLength(0);
+    writer.WriteTo(output);
   }
 
   /// <summary>
@@ -656,6 +768,8 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     var writer = new BcacheFsWriter();
     var label = options?.GetOption("VolumeLabel", "") ?? "";
     if (!string.IsNullOrEmpty(label)) writer.SetLabel(label);
+    // A password makes an encrypted volume whose key it wraps, as `bcachefs format --encrypted` does.
+    if (options?.Password is { Length: > 0 } password) writer.SetEncryption(password);
     return writer;
   }
 

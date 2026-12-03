@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using System.Buffers.Binary;
 using static FileSystem.BcacheFs.BcacheFsFormat;
 
 namespace FileSystem.BcacheFs;
@@ -63,9 +64,9 @@ internal static class BcacheFsTreeLayout {
       int btree,
       IReadOnlyList<Key> keys,
       IEnumerator<long> targetBuckets,
-      Func<long, byte>? generationOf = null)
+      Func<long, byte>? generationOf = null, BcacheFsCrypt? crypt = null)
     => Write(BcacheFsDevices.Single(image, new BcacheFsAllocationBuilder.Geometry(image.Length / SectorSize, [], [])),
-      magic, btree, keys, targetBuckets, generationOf);
+      magic, btree, keys, targetBuckets, generationOf, crypt);
 
   /// <summary>
   /// Writes <paramref name="keys" /> as a tree into the node slots <paramref name="targetBuckets" />
@@ -80,7 +81,7 @@ internal static class BcacheFsTreeLayout {
       int btree,
       IReadOnlyList<Key> keys,
       IEnumerator<long> targetBuckets,
-      Func<long, byte>? generationOf = null) {
+      Func<long, byte>? generationOf = null, BcacheFsCrypt? crypt = null) {
     ArgumentNullException.ThrowIfNull(devices);
     var image = devices;
     ArgumentNullException.ThrowIfNull(keys);
@@ -94,7 +95,7 @@ internal static class BcacheFsTreeLayout {
     for (var i = 0; i < leaves.Count; ++i) {
       var min = i == 0 ? Bpos.Min : Successor(leaves[i - 1][^1].Position);
       var max = i == leaves.Count - 1 ? Bpos.Max : leaves[i][^1].Position;
-      current.Add(WriteNode(image, magic, btree, 0, min, max, leaves[i], targetBuckets, written, generationOf));
+      current.Add(WriteNode(image, magic, btree, 0, min, max, leaves[i], targetBuckets, written, generationOf, crypt));
     }
 
     var level = 0;
@@ -114,7 +115,7 @@ internal static class BcacheFsTreeLayout {
         if (group.Count == 0) throw new NotSupportedException("bcachefs interior pointer does not fit in a node.");
         next.Add(WriteNode(image, magic, btree, level,
           group[0].MinKey, group[^1].MaxKey,
-          group.Select(n => n.Pointer).ToArray(), targetBuckets, written, generationOf));
+          group.Select(n => n.Pointer).ToArray(), targetBuckets, written, generationOf, crypt));
       }
       current = next;
     }
@@ -134,7 +135,7 @@ internal static class BcacheFsTreeLayout {
       IReadOnlyList<Key> keys,
       IEnumerator<long> targetBuckets,
       List<BcacheFsWrittenNode> written,
-      Func<long, byte>? generationOf) {
+      Func<long, byte>? generationOf, BcacheFsCrypt? crypt) {
     var copies = new List<(byte Device, long Sector, long Bucket)>();
     for (var copy = 0; copy < image.MetadataReplicas; ++copy) {
       if (!targetBuckets.MoveNext())
@@ -150,8 +151,10 @@ internal static class BcacheFsTreeLayout {
 
     var builder = new BcacheFsNodeBuilder {
       BtreeId = btree,
-      Seq = NextSequence(),
+      // An encrypted node's sequence is part of its nonce: random, so no rewrite under the same key repeats one.
+      Seq = crypt != null ? RandomSequence() : NextSequence(),
       SuperblockMagic = magic,
+      Crypt = crypt,
       Level = level,
       MinKey = min,
       MaxKey = max,
@@ -188,6 +191,9 @@ internal static class BcacheFsTreeLayout {
   }
 
   private static long _sequence = DateTime.UtcNow.Ticks;
+  private static ulong RandomSequence()
+    => BinaryPrimitives.ReadUInt64LittleEndian(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)) | 1;
+
   private static ulong NextSequence()
     => unchecked((ulong)Interlocked.Increment(ref _sequence) * 0x9E3779B97F4A7C15UL);
 
