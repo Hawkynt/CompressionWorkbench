@@ -50,7 +50,7 @@ internal static class BcacheFsSuperblockComposer {
     sections.AddRange([
       ReplicasV0Section(WriterReplicas),
       JournalSection(description.JournalBuckets),
-      CleanSection(roots, usage, inodes, WriterReplicas, encryption?.KeyVersion ?? 0, encryption?.JournalSequence ?? CleanJournalSeq),
+      CleanSection(roots, usage, inodes, WriterReplicas, encryption?.KeyVersion ?? 0, encryption?.JournalSequence ?? BcacheFsBucketGeometry.JournalSeq),
       ErrorsSection(),
     ]);
 
@@ -129,8 +129,10 @@ internal static class BcacheFsSuperblockComposer {
   internal static List<BcacheFsAllocationBuilder.ReplicaSet> MergeReplicas(
       IEnumerable<BcacheFsAllocationBuilder.ReplicaSet> declared, BcacheFsAllocationBuilder.VolumeUsage usage) {
     var result = declared.Distinct().ToList();
+    // From 1.36 (no_sb_user_data_replicas) the superblock declares the b-tree's sets only;
+    // the accounting tree carries the rest.
     foreach (var set in usage.Replicas.Keys.OrderBy(s => s.DataType).ThenBy(s => string.Join(",", s.Devices)))
-      if (!result.Contains(set)) result.Add(set);
+      if (!result.Contains(set) && (!BcacheFsBucketGeometry.Accounting || set.DataType == DataBtree)) result.Add(set);
     return result;
   }
 
@@ -315,6 +317,23 @@ internal static class BcacheFsSuperblockComposer {
       return e;
     }
 
+    // From 1.39 the totals live in the accounting tree: a clean shutdown leaves the key
+    // version, the clocks and the roots.
+    if (BcacheFsBucketGeometry.Accounting) {
+      entries.Add(FsUsage(FsUsageKeyVersion, 0, 0));
+      for (byte clock = 0; clock < 2; ++clock) {
+        var e = Entry(2, JsetClock);
+        e[8] = clock;
+        entries.Add(e);
+      }
+      foreach (var root in roots) {
+        var e = Entry(root.Pointer.Bytes / 8, JsetBtreeRoot, (byte)root.Btree, (byte)root.Level);
+        WriteKey(e.AsSpan(8), root.Pointer);
+        entries.Add(e);
+      }
+      return entries;
+    }
+
     entries.Add(FsUsage(FsUsageInodes, 0, inodes));
     entries.Add(FsUsage(FsUsageKeyVersion, 0, keyVersion));
     for (byte copies = 0; copies < 4; ++copies)
@@ -395,13 +414,13 @@ internal static class BcacheFsSuperblockComposer {
       BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes, IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet>? replicas = null,
       Encryption? encryption = null) {
     var entries = ShutdownEntries(roots, usage, inodes, replicas ?? WriterReplicas, encryption?.KeyVersion ?? 0);
-    var sequence = encryption?.JournalSequence ?? CleanJournalSeq;
+    var sequence = encryption?.JournalSequence ?? BcacheFsBucketGeometry.JournalSeq;
     var payload = entries.Sum(e => e.Length);
     const int header = 56;
     var jset = new byte[BcacheFsBucketGeometry.RoundUpSectors(header + payload) * SectorSize];
     BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(16), superblockMagic ^ JsetMagic);
     BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(24), sequence);
-    BinaryPrimitives.WriteUInt32LittleEndian(jset.AsSpan(32), BcacheFsFormat.Version);
+    BinaryPrimitives.WriteUInt32LittleEndian(jset.AsSpan(32), BcacheFsBucketGeometry.Version);
     BinaryPrimitives.WriteUInt32LittleEndian(jset.AsSpan(36), CsumTypeCrc32CNonzero);  // flags: checksum type, a flush
     BinaryPrimitives.WriteUInt32LittleEndian(jset.AsSpan(40), (uint)(payload / 8));
     BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(48), sequence);       // last_seq

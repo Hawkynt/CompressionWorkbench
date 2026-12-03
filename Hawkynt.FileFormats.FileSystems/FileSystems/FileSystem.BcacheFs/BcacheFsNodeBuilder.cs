@@ -134,7 +134,7 @@ internal sealed class BcacheFsNodeBuilder {
     BinaryPrimitives.WriteUInt64LittleEndian(bset[8..], 0);        // journal_seq
     BinaryPrimitives.WriteUInt32LittleEndian(bset[16..],
       this.Crypt == null ? CsumTypeCrc32CNonzero : (uint)BcacheFsChecksumType.ChaCha20Poly1305_128);
-    BinaryPrimitives.WriteUInt16LittleEndian(bset[20..], BcacheFsFormat.Version);
+    BinaryPrimitives.WriteUInt16LittleEndian(bset[20..], BcacheFsBucketGeometry.Version);
     BinaryPrimitives.WriteUInt16LittleEndian(bset[22..], (ushort)(keyBytes / 8));
 
     if (this.Crypt is { } crypt) {
