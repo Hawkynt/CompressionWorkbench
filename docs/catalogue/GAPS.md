@@ -17,17 +17,17 @@ exists. It warns when a capability letter has drifted from the live descriptor.
 | Catalogue rows | 1029 |
 | … formats listed by at least one source | 586 |
 | … registry ids no source lists (OURS-ONLY) | 443 |
-| Source-listed rows mapped to something here | 418 / 586 (71.3 %) |
-| … of rows listed by ≥ 2 sources | 151 / 159 (95.0 %) |
+| Source-listed rows mapped to something here | 429 / 586 (73.2 %) |
+| … of rows listed by ≥ 2 sources | 152 / 159 (95.6 %) |
 | … of rows listed by ≥ 3 sources | 77 / 77 (100.0 %) |
 | … of rows listed by ≥ 4 sources | 43 / 43 (100.0 %) |
 
 | Gap type | Rows | Meaning |
 | --- | ---: | --- |
-| `MISSING` | 158 | a source lists it; no descriptor or building block covers it |
-| `READ-ONLY-BUT-SOURCES-WRITE` | 30 | we only read it; a source or the format's own tool writes it |
-| `PARTIAL` | 59 | covered, but the reader handles only part of the format (see the table below) |
-| `OK` | 339 | covered with no known gap against what the sources list |
+| `MISSING` | 157 | a source lists it; no descriptor or building block covers it |
+| `READ-ONLY-BUT-SOURCES-WRITE` | 29 | we only read it; a source or the format's own tool writes it |
+| `PARTIAL` | 58 | covered, but the reader handles only part of the format (see the table below) |
+| `OK` | 342 | covered with no known gap against what the sources list |
 | `OURS-ONLY` | 443 | in our registry, listed by none of the eight sources |
 
 ### Per source
@@ -43,8 +43,8 @@ read-only rows.
 | binwalk v3 | 79 | 56 | 70.9 | 51 |
 | Universal Extractor 2 | 124 | 104 | 83.9 | 74 |
 | PRONOM | 87 | 83 | 95.4 | 75 |
-| Wikipedia | 268 | 199 | 74.3 | 157 |
-| Wikipedia (de): list of compression programs | 124 | 79 | 63.7 | 48 |
+| Wikipedia | 268 | 200 | 74.6 | 162 |
+| Wikipedia (de): list of compression programs | 124 | 83 | 66.9 | 51 |
 
 These totals are computed from the checked-in CSV mapping, refreshed on 2026-11-20. The source inventories retain their original 2026-10-19 snapshot; the German list is revision 268525499 (2026-07-05). The detailed ranking and shell comparison below preserve that earlier audit; consult the CSV and runtime registries for current coverage.
 
@@ -216,7 +216,6 @@ Every catalogued row where a source records write support (7-Zip, libarchive, an
 | Raw disk image | `PartitionedDisk` | dd | Wikipedia |
 | SQLite database | `Sqlite` | sqlite3 | UniExtract |
 | Tahoe-LAFS | `TahoeLafs` | tahoe create-node | Wikipedia |
-| Tux3 | `Tux3` | tux3 mkfs | Wikipedia |
 | UPX-packed executable | `Upx` | upx | UniExtract |
 | Venti (Plan 9) | `Venti` | venti fmtarenas (plan9port) | Wikipedia |
 | WOZ (Apple II) | `Woz` | Applesauce | PRONOM |

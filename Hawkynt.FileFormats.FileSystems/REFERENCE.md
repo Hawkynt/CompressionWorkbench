@@ -20074,7 +20074,7 @@ Implements `IDisposable`.
 
 ### Namespace `FileSystem.Tux3`
 
-[`Tux3BlockRun`](#tux3blockrun) · [`Tux3Entry`](#tux3entry) · [`Tux3FormatDescriptor`](#tux3formatdescriptor) · [`Tux3JournalRecord`](#tux3journalrecord) · [`Tux3JournalRecordType`](#tux3journalrecordtype) · [`Tux3Node`](#tux3node) · [`Tux3Reader`](#tux3reader)
+[`Tux3BlockRun`](#tux3blockrun) · [`Tux3Entry`](#tux3entry) · [`Tux3FormatDescriptor`](#tux3formatdescriptor) · [`Tux3JournalRecord`](#tux3journalrecord) · [`Tux3JournalRecordType`](#tux3journalrecordtype) · [`Tux3Node`](#tux3node) · [`Tux3Reader`](#tux3reader) · [`Tux3Writer`](#tux3writer) · [`Tux3Writer.Metadata`](#tux3writermetadata)
 
 #### `Tux3BlockRun`
 
@@ -20107,7 +20107,7 @@ Represents a tux 3 entry.
 
 Native metadata descriptor for the linux-tux3 research filesystem.
 
-Implements `IArchiveFormatOperations`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ISyntheticEntryNames`, `IWipeEmpty`.
+Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ISyntheticEntryNames`, `IWipeEmpty`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
@@ -20125,6 +20125,7 @@ Implements `IArchiveFormatOperations`, `IArchiveShrinkable`, `IFilesystemExtentM
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
 | `SyntheticEntryNames` | `IReadOnlySet<string> SyntheticEntryNames { get; }` |  |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` |  |
 | `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Enumerates only byte ranges proven by native metadata. When the allocation bitmap and active allocation-only journal records are trustworthy, allocated runs stay metadata-reserved and unallocated runs are exposed as Free. Otherwise the declared volume remains reserved wholesale. Bytes physically appended beyond the declared TUX3 volume are always outside the filesystem. Invalid, unrepresentable, or truncated volume metadata reserves the complete physical image. |
 | `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
@@ -20181,6 +20182,7 @@ Implements `IEquatable<Tux3Node>`.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Tux3Node` | `Tux3Node(string Path, ulong Inum, int Mode, uint Uid, uint Gid, long Size, uint Links, long ModifiedNanoseconds, string LinkTarget)` | One file, directory or symlink of a Tux3 volume (revision 2015-06-01). |
+| `Device` | `ulong Device { get; init; }` | The device number of a character or block device, as `major << 20 \| minor`; 0 otherwise. |
 | `Gid` | `uint Gid { get; init; }` |  |
 | `Inum` | `ulong Inum { get; init; }` |  |
 | `IsDirectory` | `bool IsDirectory { get; }` |  |
@@ -20233,6 +20235,39 @@ Implements `IDisposable`.
 | `Dispose` | `void Dispose()` |  |
 | `ExtractTo` | `long ExtractTo(Tux3Entry entry, Stream destination)` | Streams an entry to `destination`. |
 | `Extract` | `byte[] Extract(Tux3Entry entry)` | Returns an entry as a byte array when it fits the CLR array limit. |
+
+#### `Tux3Writer`
+
+Creates a Tux3 volume of revision 2015-06-01 laid out the way the linux-tux3 kernel lays out what it writes (`docs/TUX3-ON-DISK.md`, "Writing"): every file in one contiguous run of blocks named by a direct data-tree root, directories in ext2-style entry blocks, the inode attributes in inode-tree leaves under one index node, and the block allocation recorded as the log records the kernel replays at mount, as `tux3 mkfs` leaves it.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Tux3Writer` | `Tux3Writer()` | An empty volume: the root directory alone. |
+| `BlockSize` | `const int BlockSize` | The only block size written: 4 KiB, as `tux3 mkfs` makes. |
+| `MinBlockCount` | `const ulong MinBlockCount` | The smallest volume written, 16 MiB. |
+| `BlockCount` | `ulong BlockCount { get; set; }` | Total volume size in 4 KiB blocks; raised to what the content needs and to `MinBlockCount`. |
+| `TimeNanoseconds` | `long? TimeNanoseconds { get; set; }` | The volume's creation time in nanoseconds since 1970 (ctime of every object); null for now. |
+| `AddDirectory` | `void AddDirectory(string path, Metadata metadata = null)` | Adds a directory (and any missing parents). |
+| `AddFile` | `void AddFile(string path, byte[] data, Metadata metadata = null)` | Adds a regular file. |
+| `AddHardLink` | `void AddHardLink(string path, string existing)` | Adds `path` as a further name of the non-directory at `existing`. |
+| `AddSpecialFile` | `void AddSpecialFile(string path, int mode, ulong device = 0, Metadata metadata = null)` | Adds a FIFO, socket or device node; `mode` carries the file type bits. |
+| `AddSymlink` | `void AddSymlink(string path, string target, Metadata metadata = null)` | Adds a symbolic link whose target is `target`. |
+| `Build` | `byte[] Build()` | Builds the volume in memory. |
+| `Write` | `void Write(Stream output)` | Writes the volume to `output`. |
+
+#### `Tux3Writer.Metadata`
+
+Owner, permissions and modification time of a new object.
+
+Implements `IEquatable<Metadata>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Metadata` | `Metadata(int? Permissions = null, uint Uid = 0, uint Gid = 0, long? ModifiedNanoseconds = null)` | Owner, permissions and modification time of a new object. |
+| `Gid` | `uint Gid { get; init; }` |  |
+| `ModifiedNanoseconds` | `long? ModifiedNanoseconds { get; init; }` | Modification time in nanoseconds since 1970; null for the volume's time. |
+| `Permissions` | `int? Permissions { get; init; }` | The low twelve mode bits; null for 0644 (files) or 0755 (directories). |
+| `Uid` | `uint Uid { get; init; }` |  |
 
 ### Namespace `FileSystem.Ubifs`
 
