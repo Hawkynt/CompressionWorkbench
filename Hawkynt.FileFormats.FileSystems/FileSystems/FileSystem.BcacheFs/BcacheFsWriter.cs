@@ -255,7 +255,7 @@ public sealed class BcacheFsWriter {
 
     // The last journal entry a clean shutdown leaves: no keys, the same roots and totals.
     output.Position = JournalFirstBucket * (long)BucketBytes;
-    output.Write(BcacheFsSuperblockComposer.JournalEntry(magic, published.Roots, published.Usage, published.Inodes, encryption));
+    output.Write(BcacheFsSuperblockComposer.JournalEntry(magic, published.Roots, published.Usage, published.Inodes, encryption: encryption));
 
     // The layout is repeated on its own, in the sector before the first superblock.
     output.Position = LayoutSector * SectorSize;

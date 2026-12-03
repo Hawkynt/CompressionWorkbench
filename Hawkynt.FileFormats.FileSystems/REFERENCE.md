@@ -8359,6 +8359,7 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `MinTotalArchiveSize` | `long? MinTotalArchiveSize { get; }` | Gets the min total archive size. |
 | `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | Gets the options schema. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
+| `AddToVolume` | `void AddToVolume(IReadOnlyList<Stream> devices, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds or replaces files in place in a volume spread over `devices`, every member in any order, as `Add` does for one: data and nodes get as many copies, on different members, as the volume's replicas settings ask for. |
 | `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | True in-place add/replace. Unchanged file extents are not copied or relocated; new bytes go to free buckets and only bcachefs metadata is committed afterwards. |
 | `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs, ArchiveMutationOptions options)` | Adds or replaces files in a volume that may be encrypted: `Password` unwraps its key (a key stored in the clear needs none); new data is enciphered under fresh key versions. |
 | `AnalyzeLayout` | `LayoutAnalysis AnalyzeLayout(Stream image)` | bcachefs' allocation unit is fixed for this profile, so optimize means choosing a better extent placement; there is no fictional smaller bucket size to propose. |
@@ -8372,8 +8373,10 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Performs the open entry operation. |
+| `OpenVolume` | `BcacheFsReader OpenVolume(IReadOnlyList<Stream> devices)` | Opens a volume spread over several member `devices` (every image `bcachefs format` was given, in any order) for reading. |
 | `PatchInPlace` | `void PatchInPlace(Stream image, LayoutPatch patch)` | Performs the patch in place operation. |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` | Structural optimize contract. When source and target are the same stream the operation is genuinely in-place. A distinct target necessarily receives one copy first, then the exact same in-place optimizer runs on that target. |
+| `RemoveFromVolume` | `void RemoveFromVolume(IReadOnlyList<Stream> devices, string[] entryNames)` | Removes files and directories in place from a volume spread over `devices`. |
 | `Remove` | `void Remove(Stream archive, string[] entryNames)` | True in-place remove/purge. Metadata keys are removed in the metadata zone and the old user extents are overwritten with zeroes after the new roots are live. |
 | `Remove` | `void Remove(Stream archive, string[] entryNames, ArchiveMutationOptions options)` | Removes entries from a volume that may be encrypted (see the Add overload for the password). |
 | `Shrink` | `void Shrink(Stream input, Stream output)` | Rebuilds the volume tightly around its content. The generic default writes the derived entries back as ordinary files, so the rebuilt volume lists more than the original did and the round-trip guard refuses it — leaving an oversized image at its original size. |
@@ -8387,6 +8390,7 @@ Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
+| `BcacheFsReader` | `BcacheFsReader(IReadOnlyList<Stream> devices, bool leaveOpen = true)` | Opens a volume spread over several member `devices`, in any order: each says which member it is. A file's bytes are read from the first member holding a copy that was supplied. |
 | `BcacheFsReader` | `BcacheFsReader(Stream stream, bool leaveOpen = true)` | Initializes a new instance of `BcacheFsReader`. |
 | `BcacheFsReader` | `BcacheFsReader(Stream stream, string passphrase, bool leaveOpen = true)` | Initializes a new instance of `BcacheFsReader` for a volume that may be encrypted: `passphrase` unwraps its key when the key is wrapped (a volume formatted without a passphrase needs none). |
 | `Directories` | `IReadOnlyList<string> Directories { get; }` | Directories the volume holds, by full path. |
@@ -8429,6 +8433,7 @@ Implements `IEquatable<Extent>`.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Extent` | `Extent(long FirstSector, int Sectors, long FileOffset)` | One run of sectors belonging to a file. |
+| `Device` | `byte Device { get; init; }` | The member device the bytes are read from: the first one holding a copy. |
 | `FileOffset` | `long FileOffset { get; init; }` | Which byte of the file it begins at. |
 | `FirstSector` | `long FirstSector { get; init; }` | Where its live data starts on the device. |
 | `Sectors` | `int Sectors { get; init; }` | How long it is. |
