@@ -30,18 +30,29 @@ internal static class BcacheFsSuperblockComposer {
   /// <summary>A b-tree root as the clean section records it.</summary>
   internal readonly record struct Root(int Btree, int Level, Key Pointer);
 
+  /// <summary>
+  /// An encrypted volume's superblock parts: the crypt field (the master key, in the clear or
+  /// wrapped), whether data MACs are the full 128 bits, the highest key version handed out,
+  /// and the cipher the journal entry is written under.
+  /// </summary>
+  internal sealed record Encryption(byte[] CryptField, bool WideMacs, ulong KeyVersion, BcacheFsCrypt? Crypt,
+    ulong JournalSequence = CleanJournalSeq);
+
   /// <summary>Builds a whole superblock; the caller stamps the slot offset and the checksum.</summary>
   internal static byte[] Build(Description description, IReadOnlyList<Root> roots,
-      BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes) {
+      BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes, Encryption? encryption = null) {
     ArgumentNullException.ThrowIfNull(description);
     var sections = new List<byte[]> {
       MembersV2Section(description),
       MembersV1Section(description),
+    };
+    if (encryption != null) sections.Add(encryption.CryptField);
+    sections.AddRange([
       ReplicasV0Section(WriterReplicas),
       JournalSection(description.JournalBuckets),
-      CleanSection(roots, usage, inodes, WriterReplicas),
+      CleanSection(roots, usage, inodes, WriterReplicas, encryption?.KeyVersion ?? 0, encryption?.JournalSequence ?? CleanJournalSeq),
       ErrorsSection(),
-    };
+    ]);
 
     var variable = sections.Sum(s => s.Length);
     var sb = new byte[SbFixedBytes + variable];
@@ -64,6 +75,12 @@ internal static class BcacheFsSuperblockComposer {
     BinaryPrimitives.WriteUInt32LittleEndian(span[140..], TimePrecisionNanoseconds);
 
     WriteFlags(span[144..208]);
+    if (encryption != null) {
+      // flags[1]: 128-bit MACs (bit 9), encryption type 1 (bits 10-13).
+      var flags1 = BinaryPrimitives.ReadUInt64LittleEndian(span[152..]);
+      flags1 |= (encryption.WideMacs ? 1UL << 9 : 0) | (1UL << 10);
+      BinaryPrimitives.WriteUInt64LittleEndian(span[152..], flags1);
+    }
     BinaryPrimitives.WriteUInt64LittleEndian(span[208..], Features);
     BinaryPrimitives.WriteUInt64LittleEndian(span[224..], CompatFeatures);
 
@@ -123,8 +140,9 @@ internal static class BcacheFsSuperblockComposer {
   /// with <paramref name="replicas" />.
   /// </summary>
   internal static byte[] ReplaceClean(byte[] superblock, IReadOnlyList<Root> roots,
-      BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes, IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet> replicas) {
-    var clean = CleanSection(roots, usage, inodes, replicas);
+      BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes, IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet> replicas,
+      ulong keyVersion = 0, ulong journalSequence = CleanJournalSeq) {
+    var clean = CleanSection(roots, usage, inodes, replicas, keyVersion, journalSequence);
     var replicasSection = ReplicasV0Section(replicas);
     var before = new List<byte[]>();
     var offset = SbFixedBytes;
@@ -288,7 +306,7 @@ internal static class BcacheFsSuperblockComposer {
   /// volume carries; a checker compares the two root by root, byte for byte.
   /// </remarks>
   private static List<byte[]> ShutdownEntries(IReadOnlyList<Root> roots, BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes,
-      IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet> replicas) {
+      IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet> replicas, ulong keyVersion) {
     var entries = new List<byte[]>();
 
     byte[] FsUsage(byte kind, byte level, ulong v) {
@@ -298,7 +316,7 @@ internal static class BcacheFsSuperblockComposer {
     }
 
     entries.Add(FsUsage(FsUsageInodes, 0, inodes));
-    entries.Add(FsUsage(FsUsageKeyVersion, 0, 0));
+    entries.Add(FsUsage(FsUsageKeyVersion, 0, keyVersion));
     for (byte copies = 0; copies < 4; ++copies)
       entries.Add(FsUsage(FsUsageReserved, copies, 0));
 
@@ -343,13 +361,13 @@ internal static class BcacheFsSuperblockComposer {
   }
 
   private static byte[] CleanSection(IReadOnlyList<Root> roots, BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes,
-      IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet> replicas) {
-    var entries = ShutdownEntries(roots, usage, inodes, replicas);
+      IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet> replicas, ulong keyVersion, ulong journalSequence) {
+    var entries = ShutdownEntries(roots, usage, inodes, replicas, keyVersion);
 
     // flags, the two retired clock fields, and the journal sequence come first.
     var payload = 16 + entries.Sum(e => e.Length);
     var section = Section(FieldClean, payload);
-    BinaryPrimitives.WriteUInt64LittleEndian(section.AsSpan(16), CleanJournalSeq);
+    BinaryPrimitives.WriteUInt64LittleEndian(section.AsSpan(16), journalSequence);
     var cursor = 24;
     foreach (var e in entries) {
       e.CopyTo(section, cursor);
@@ -374,21 +392,33 @@ internal static class BcacheFsSuperblockComposer {
   /// The checksum covers everything from the magic on.</para>
   /// </remarks>
   internal static byte[] JournalEntry(ulong superblockMagic, IReadOnlyList<Root> roots,
-      BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes, IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet>? replicas = null) {
-    var entries = ShutdownEntries(roots, usage, inodes, replicas ?? WriterReplicas);
+      BcacheFsAllocationBuilder.VolumeUsage usage, ulong inodes, IReadOnlyList<BcacheFsAllocationBuilder.ReplicaSet>? replicas = null,
+      Encryption? encryption = null) {
+    var entries = ShutdownEntries(roots, usage, inodes, replicas ?? WriterReplicas, encryption?.KeyVersion ?? 0);
+    var sequence = encryption?.JournalSequence ?? CleanJournalSeq;
     var payload = entries.Sum(e => e.Length);
     const int header = 56;
     var jset = new byte[BcacheFsBucketGeometry.RoundUpSectors(header + payload) * SectorSize];
     BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(16), superblockMagic ^ JsetMagic);
-    BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(24), CleanJournalSeq);
+    BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(24), sequence);
     BinaryPrimitives.WriteUInt32LittleEndian(jset.AsSpan(32), BcacheFsFormat.Version);
     BinaryPrimitives.WriteUInt32LittleEndian(jset.AsSpan(36), CsumTypeCrc32CNonzero);  // flags: checksum type, a flush
     BinaryPrimitives.WriteUInt32LittleEndian(jset.AsSpan(40), (uint)(payload / 8));
-    BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(48), CleanJournalSeq);         // last_seq
+    BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(48), sequence);       // last_seq
     var cursor = header;
     foreach (var e in entries) {
       e.CopyTo(jset, cursor);
       cursor += e.Length;
+    }
+    if (encryption?.Crypt is { } journalCrypt) {
+      // Enciphered from encrypted_start, then MAC'd as stored (BCACHEFS-ON-DISK.md, "Encryption").
+      BinaryPrimitives.WriteUInt32LittleEndian(jset.AsSpan(36), (uint)BcacheFsChecksumType.ChaCha20Poly1305_128);
+      var nonce = BcacheFsNonce.ForJournal(sequence);
+      journalCrypt.Apply(nonce, jset.AsSpan(BcacheFsJournalFormat.EncryptedStart, header - BcacheFsJournalFormat.EncryptedStart + payload));
+      var mac = journalCrypt.Mac(BcacheFsChecksumType.ChaCha20Poly1305_128, nonce, jset.AsSpan(16, header - 16 + payload));
+      BinaryPrimitives.WriteUInt64LittleEndian(jset, mac.Lo);
+      BinaryPrimitives.WriteUInt64LittleEndian(jset.AsSpan(8), mac.Hi);
+      return jset;
     }
     BinaryPrimitives.WriteUInt64LittleEndian(jset, MetadataChecksum(jset.AsSpan(16, header - 16 + payload)));
     return jset;

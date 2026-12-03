@@ -120,7 +120,7 @@ format,Cbz,CBZ,Archive,,.cbz,Y,Y,Y,Y
 format,Cdi,CDI,Archive,,.cdi,Y,Y,Y,Y
 format,CdXa,CD-ROM XA (RIFF CDXA),Archive,,,Y,Y,Y,Y
 format,CephFs,CephFS / RADOS pool export,Archive,Y,.rados;.ceph,Y,Y,Y,Y
-format,Chfs,CHFS (NetBSD Chip File System),Archive,Y,.chfs,Y,Y,,
+format,Chfs,CHFS (NetBSD Chip File System),Archive,Y,.chfs,Y,Y,Y,Y
 format,Chm,CHM,Archive,,.chm,Y,Y,Y,Y
 format,ChromiumPak,Chromium resource pack,Archive,,.pak,Y,Y,Y,Y
 format,ClickteamInstaller,Clickteam Install Creator,Archive,,,Y,Y,,
@@ -152,7 +152,7 @@ format,D64,D64,Archive,Y,.d64,Y,Y,Y,Y
 format,D71,D71,Archive,Y,.d71,Y,Y,Y,Y
 format,D81,D81,Archive,Y,.d81,Y,Y,Y,Y
 format,Daa,DAA (PowerISO),Archive,,.daa,Y,Y,Y,Y
-format,Dar,Disk ARchive (DAR),Archive,,.dar,Y,Y,Y,
+format,Dar,Disk ARchive (DAR),Archive,,.dar,Y,Y,Y,Y
 format,Dbm,DBM (DigiBooster Pro),Audio,,.dbm,Y,Y,,
 format,Dbx,Outlook Express DBX,Archive,,.dbx,Y,Y,,
 format,Dcx,DCX (multi-image PCX),Archive,,.dcx,Y,Y,,
@@ -630,7 +630,7 @@ format,Tta,True Audio (TTA),Audio,,.tta,Y,Y,Y,
 format,Ttc,TTC (TrueType collection),Archive,,.ttc,Y,Y,Y,
 format,Ttf,TTF (TrueType font — glyphs),Archive,,.ttf,Y,Y,,
 format,Tux2,TUX2,Archive,Y,.tux2,Y,Y,Y,Y
-format,Tux3,TUX3,Archive,Y,.tux3,Y,Y,,
+format,Tux3,TUX3,Archive,Y,.tux3,Y,Y,Y,
 format,Txw,TXW (Yamaha TX16W),Audio,,.txw,Y,Y,Y,
 format,U8,Nintendo U8,Archive,,.u8;.arc,Y,Y,Y,Y
 format,Ubifs,UBIFS,Archive,Y,.ubifs;.ubi;.img,Y,Y,Y,Y
@@ -639,7 +639,7 @@ format,Udf,UDF,Archive,Y,.udf,Y,Y,Y,Y
 format,UefiFv,UEFI Firmware Volume,Archive,,.fv;.fd,Y,Y,Y,Y
 format,Ufs,UFS,Archive,Y,.ufs,Y,Y,Y,Y
 format,Uharc,UHARC,Archive,,.uha,Y,Y,Y,Y
-format,Uif,MagicISO UIF,Archive,,.uif,Y,Y,,
+format,Uif,MagicISO UIF,Archive,,.uif,Y,Y,Y,
 format,UImage,U-Boot uImage,Archive,,,Y,Y,Y,Y
 format,Ult,UltraTracker,Audio,,.ult,Y,Y,,
 format,Um3,Bruns UM3,Stream,,.um3,,Y,Y,
@@ -658,6 +658,7 @@ format,Vag,Sony VAG (PS1/PS2 SPU-ADPCM),Audio,,.vag,Y,Y,Y,
 format,Vdfs,VDFS,Archive,Y,.vdf,Y,Y,Y,Y
 format,Vdi,VDI,Archive,,.vdi,Y,Y,Y,Y
 format,Veeam,Veeam Backup & Replication,Archive,,.vbk;.vib;.vrb,Y,Y,,
+format,Venti,Venti arena partition (Plan 9),Archive,Y,.arenas,Y,Y,,
 format,VeraCrypt,VeraCrypt / TrueCrypt,Archive,,.hc;.tc,Y,Y,Y,
 format,Vgm,Video Game Music Log,Audio,,.vgm;.vgz,Y,Y,,
 format,Vhd,VHD,Archive,,.vhd,Y,Y,Y,Y
