@@ -59,17 +59,22 @@ public sealed class BinHexReader {
     throw new InvalidDataException("BinHex end marker ':' not found.");
   }
 
+  /// <summary>
+  /// The 6-bit value of an encoded character, or 0xFF (rejected by the callers) for anything
+  /// outside the 7-bit alphabet, including the non-ASCII characters a text reader can produce.
+  /// </summary>
+  private static byte Sextet(char c) => c < BinHexConstants.DecodeTable.Length ? BinHexConstants.DecodeTable[c] : (byte)0xFF;
+
   private static byte[] DecodeBase64(string encoded) {
-    var decode = BinHexConstants.DecodeTable;
     var result = new List<byte>(encoded.Length * 3 / 4);
     var i = 0;
     var len = encoded.Length;
 
     while (i + 4 <= len) {
-      var a = decode[encoded[i++]];
-      var b = decode[encoded[i++]];
-      var c = decode[encoded[i++]];
-      var d = decode[encoded[i++]];
+      var a = Sextet(encoded[i++]);
+      var b = Sextet(encoded[i++]);
+      var c = Sextet(encoded[i++]);
+      var d = Sextet(encoded[i++]);
 
       if (a == 0xFF || b == 0xFF || c == 0xFF || d == 0xFF)
         throw new InvalidDataException("Invalid character in BinHex data.");
@@ -82,16 +87,16 @@ public sealed class BinHexReader {
 
     var remaining = len - i;
     if (remaining == 2) {
-      var a = decode[encoded[i++]];
-      var b = decode[encoded[i]];
+      var a = Sextet(encoded[i++]);
+      var b = Sextet(encoded[i]);
       if (a == 0xFF || b == 0xFF)
         throw new InvalidDataException("Invalid character in BinHex data.");
       var bits = (a << 6) | b;
       result.Add((byte)(bits >> 4));
     } else if (remaining == 3) {
-      var a = decode[encoded[i++]];
-      var b = decode[encoded[i++]];
-      var c = decode[encoded[i]];
+      var a = Sextet(encoded[i++]);
+      var b = Sextet(encoded[i++]);
+      var c = Sextet(encoded[i]);
       if (a == 0xFF || b == 0xFF || c == 0xFF)
         throw new InvalidDataException("Invalid character in BinHex data.");
       var bits = (a << 12) | (b << 6) | c;
@@ -170,13 +175,13 @@ public sealed class BinHexReader {
     // Data fork length (4 bytes, big-endian)
     if (pos + 4 > data.Length)
       throw new InvalidDataException("BinHex data truncated at data fork length.");
-    var dataForkLen = ReadBigEndianInt32(data, pos);
+    var dataForkLen = ReadBigEndianUInt32(data, pos);
     pos += 4;
 
     // Resource fork length (4 bytes, big-endian)
     if (pos + 4 > data.Length)
       throw new InvalidDataException("BinHex data truncated at resource fork length.");
-    var resForkLen = ReadBigEndianInt32(data, pos);
+    var resForkLen = ReadBigEndianUInt32(data, pos);
     pos += 4;
 
     // Header CRC (2 bytes)
@@ -189,11 +194,10 @@ public sealed class BinHexReader {
     pos += 2;
 
     // Data fork
-    if (pos + dataForkLen > data.Length)
+    if ((ulong)pos + dataForkLen > (ulong)data.Length)
       throw new InvalidDataException("BinHex data truncated at data fork.");
-    var dataFork = new byte[dataForkLen];
-    Array.Copy(data, pos, dataFork, 0, dataForkLen);
-    pos += dataForkLen;
+    var dataFork = data.AsSpan(pos, (int)dataForkLen).ToArray();
+    pos += (int)dataForkLen;
 
     // Data fork CRC (2 bytes)
     if (pos + 2 > data.Length)
@@ -205,11 +209,10 @@ public sealed class BinHexReader {
     pos += 2;
 
     // Resource fork
-    if (pos + resForkLen > data.Length)
+    if ((ulong)pos + resForkLen > (ulong)data.Length)
       throw new InvalidDataException("BinHex data truncated at resource fork.");
-    var resourceFork = new byte[resForkLen];
-    Array.Copy(data, pos, resourceFork, 0, resForkLen);
-    pos += resForkLen;
+    var resourceFork = data.AsSpan(pos, (int)resForkLen).ToArray();
+    pos += (int)resForkLen;
 
     // Resource fork CRC (2 bytes)
     if (pos + 2 > data.Length)
@@ -222,8 +225,10 @@ public sealed class BinHexReader {
     return (fileName, dataFork, resourceFork, fileType, fileCreator);
   }
 
-  private static int ReadBigEndianInt32(byte[] data, int offset) =>
-    (data[offset] << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3];
+  // Fork lengths are unsigned 32-bit: read as int, a length of 2 GiB or more went negative and
+  // slipped past the bounds check.
+  private static uint ReadBigEndianUInt32(byte[] data, int offset) =>
+    System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(offset));
 
   private static ushort ReadBigEndianUInt16(byte[] data, int offset) =>
     (ushort)((data[offset] << 8) | data[offset + 1]);
