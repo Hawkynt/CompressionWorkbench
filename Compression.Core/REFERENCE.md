@@ -182,7 +182,7 @@ Implements `IBuildingBlock`.
 
 ### Namespace `Compression.Core.Crypto`
 
-[`AesBlockCipher`](#aesblockcipher) · [`AesCryptor`](#aescryptor) · [`AntiForensicSplitter`](#antiforensicsplitter) · [`Argon2`](#argon2) · [`Argon2.Variant`](#argon2variant) · [`BlockEncryptor128`](#blockencryptor128) · [`Blowfish`](#blowfish) · [`Camellia`](#camellia) · [`Cast5`](#cast5) · [`Eax`](#eax) · [`Eax.SpanAction`](#eaxspanaction) · [`KeyDerivation`](#keyderivation) · [`Kuznyechik`](#kuznyechik) · [`Luks1Header`](#luks1header) · [`Luks1KeySlot`](#luks1keyslot) · [`Luks1SectorCipher`](#luks1sectorcipher) · [`ManagedAes`](#managedaes) · [`Rar15Cipher`](#rar15cipher) · [`Rar20Cipher`](#rar20cipher) · [`Rc4`](#rc4) · [`Scrypt`](#scrypt) · [`Serpent`](#serpent) · [`TripleDes`](#tripledes) · [`Twofish`](#twofish)
+[`AesBlockCipher`](#aesblockcipher) · [`AesCryptor`](#aescryptor) · [`AesKeyWrap`](#aeskeywrap) · [`AntiForensicSplitter`](#antiforensicsplitter) · [`Argon2`](#argon2) · [`Argon2.Variant`](#argon2variant) · [`BlockEncryptor128`](#blockencryptor128) · [`Blowfish`](#blowfish) · [`Camellia`](#camellia) · [`Cast5`](#cast5) · [`ChaCha20`](#chacha20) · [`Eax`](#eax) · [`Eax.SpanAction`](#eaxspanaction) · [`Ed25519`](#ed25519) · [`KeyDerivation`](#keyderivation) · [`Kuznyechik`](#kuznyechik) · [`Luks1Header`](#luks1header) · [`Luks1KeySlot`](#luks1keyslot) · [`Luks1SectorCipher`](#luks1sectorcipher) · [`ManagedAes`](#managedaes) · [`Ocb`](#ocb) · [`Poly1305`](#poly1305) · [`Rar15Cipher`](#rar15cipher) · [`Rar20Cipher`](#rar20cipher) · [`Rc4`](#rc4) · [`Scrypt`](#scrypt) · [`Serpent`](#serpent) · [`TripleDes`](#tripledes) · [`Twofish`](#twofish) · [`X25519`](#x25519)
 
 #### `AesBlockCipher`
 
@@ -216,6 +216,15 @@ AES-256 encryption and decryption wrapper supporting CBC and CTR modes. Runs on 
 | `EncryptCbcNoPadding` | `static byte[] EncryptCbcNoPadding(ReadOnlySpan<byte> data, ReadOnlySpan<byte> key, ReadOnlySpan<byte> iv)` | Encrypts data using AES-256-CBC with no padding. Input length must be a multiple of 16 bytes. |
 | `EncryptCbc` | `static byte[] EncryptCbc(ReadOnlySpan<byte> data, ReadOnlySpan<byte> key, ReadOnlySpan<byte> iv)` | Encrypts data using AES-256-CBC with PKCS7 padding. |
 | `TransformCtr` | `static byte[] TransformCtr(ReadOnlySpan<byte> data, ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce)` | Encrypts or decrypts data using AES-256-CTR mode. CTR mode is symmetric — the same operation encrypts and decrypts. |
+
+#### `AesKeyWrap`
+
+The AES key wrap algorithm of RFC 3394 (section 2.2, index-based form) with its default initial value `A6A6A6A6A6A6A6A6`: key data of 8n bytes (n ≥ 2) becomes 8(n + 1) bytes.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Unwrap` | `static byte[] Unwrap(ReadOnlySpan<byte> kek, ReadOnlySpan<byte> wrapped)` | Unwraps `wrapped` under `kek`. |
+| `Wrap` | `static byte[] Wrap(ReadOnlySpan<byte> kek, ReadOnlySpan<byte> keyData)` | Wraps `keyData` under the 16-, 24- or 32-byte `kek`. |
 
 #### `AntiForensicSplitter`
 
@@ -257,6 +266,7 @@ Blowfish symmetric block cipher. 64-bit block size, 1–56 byte key, 16-round Fe
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Blowfish` | `Blowfish(ReadOnlySpan<byte> key)` | Initializes a new `Blowfish` instance with the given key. |
+| `HasWeakKey` | `bool HasWeakKey { get; }` | Whether the key schedule left a value twice in one S-box — what libgcrypt rejects as a weak Blowfish key, so software built on it cannot use such a key. |
 | `DecryptCbc` | `byte[] DecryptCbc(ReadOnlySpan<byte> data, ReadOnlySpan<byte> iv)` | Decrypts data using Blowfish-CBC with PKCS7 unpadding. |
 | `Decrypt` | `void Decrypt(Span<byte> block)` | Decrypts an 8-byte block in-place (big-endian). |
 | `EncryptCbc` | `byte[] EncryptCbc(ReadOnlySpan<byte> data, ReadOnlySpan<byte> iv)` | Encrypts data using Blowfish-CBC with PKCS7 padding. |
@@ -286,6 +296,19 @@ The CAST-128 (CAST5) block cipher (Carlisle Adams), 64-bit blocks and keys of 40
 | `Decrypt` | `void Decrypt(Span<byte> block)` | Decrypts one 8-byte block in place. |
 | `Encrypt` | `void Encrypt(Span<byte> block)` | Encrypts one 8-byte block in place. |
 
+#### `ChaCha20`
+
+The ChaCha20 stream cipher of RFC 8439 §2.1–2.4: a 256-bit key, a 32-bit block counter and a 96-bit nonce make a 16-word state; twenty rounds (ten column/diagonal double rounds) plus the input state give a 64-byte keystream block, XOR-ed onto the data. Encryption and decryption are the same operation.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `BlockSize` | `const int BlockSize` | Keystream block length in bytes. |
+| `KeySize` | `const int KeySize` | Key length in bytes. |
+| `NonceSize` | `const int NonceSize` | Nonce length in bytes (RFC 8439's 96-bit nonce). |
+| `Block` | `static void Block(ReadOnlySpan<byte> key, uint counter, ReadOnlySpan<byte> nonce, Span<byte> output)` | Computes one 64-byte keystream block (the RFC's `chacha20_block`). |
+| `Transform` | `static void Transform(ReadOnlySpan<byte> key, ReadOnlySpan<byte> iv, Span<byte> data)` | XORs the keystream onto `data`, taking the 16-byte initial block of `iv` as "counter (little-endian word) ‖ 96-bit nonce". |
+| `Transform` | `static void Transform(ReadOnlySpan<byte> key, uint counter, ReadOnlySpan<byte> nonce, Span<byte> data)` | XORs the keystream that starts at block `counter` onto `data` in place (the RFC's `chacha20_encrypt`). |
+
 #### `Eax`
 
 EAX authenticated encryption (Bellare, Rogaway and Wagner, "The EAX Mode of Operation", FSE 2004) over any 128-bit block cipher: CTR encryption started at the OMAC of the nonce, and a 16-byte tag that is the XOR of the OMACs of nonce, header and ciphertext. Data may arrive in pieces of any length; the result equals one call over their concatenation.
@@ -309,6 +332,18 @@ Encrypts one block in place.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `SpanAction` | `void Eax.SpanAction(Span<byte> block)` | Encrypts one block in place. |
+
+#### `Ed25519`
+
+Ed25519 signatures (RFC 8032 section 5.1): key generation from a 32-byte seed, signing and verification over twisted Edwards points in extended coordinates. Signing touches the secret scalar only through constant-time code: a double-and-add-always point multiplication with masked selection on `Field25519`, and scalar arithmetic modulo L by masked conditional subtraction.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `KeySize` | `const int KeySize` | Seed, public key and half-signature length. |
+| `SignatureSize` | `const int SignatureSize` | Signature length (R ‖ S). |
+| `PublicKey` | `static byte[] PublicKey(ReadOnlySpan<byte> seed)` | The public key A of a 32-byte `seed`. |
+| `Sign` | `static byte[] Sign(ReadOnlySpan<byte> seed, ReadOnlySpan<byte> message)` | Signs `message` with the key of `seed` (RFC 8032 section 5.1.6). |
+| `Verify` | `static bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)` | Verifies `signature` on `message` under `publicKey` (RFC 8032 section 5.1.7). |
 
 #### `KeyDerivation`
 
@@ -410,6 +445,31 @@ Inherits `Aes`. Implements `IDisposable`.
 | `TryEncryptCfbCore` | `protected override bool TryEncryptCfbCore(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> iv, Span<byte> destination, PaddingMode paddingMode, int feedbackSizeInBits, out int bytesWritten)` |  |
 | `TryEncryptEcbCore` | `protected override bool TryEncryptEcbCore(ReadOnlySpan<byte> plaintext, Span<byte> destination, PaddingMode paddingMode, out int bytesWritten)` |  |
 
+#### `Ocb`
+
+OCB authenticated encryption (RFC 7253, OCB3) over a 128-bit block cipher with 128-bit tags and nonces of 1 to 15 bytes: ciphertext and plaintext have the same length; the tag is returned or checked separately.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Ocb` | `Ocb(Action<Span<byte>> encrypt, Action<Span<byte>> decrypt)` | OCB over a cipher that encrypts and decrypts one 16-byte block in place. |
+| `BlockSize` | `const int BlockSize` | Block and tag size in bytes. |
+| `Decrypt` | `void Decrypt(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> associated, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, Span<byte> plaintext)` | Decrypts `ciphertext` into `plaintext` and checks `tag`. |
+| `Encrypt` | `void Encrypt(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> associated, ReadOnlySpan<byte> plaintext, Span<byte> ciphertext, Span<byte> tag)` | Encrypts `plaintext` into `ciphertext` (same length) and writes the 16-byte tag. |
+| `WithAes` | `static Ocb WithAes(ReadOnlySpan<byte> key)` | OCB with AES under a 16-, 24- or 32-byte key. |
+
+#### `Poly1305`
+
+The Poly1305 one-time authenticator of RFC 8439 §2.5: the message, cut into 16-byte blocks each with a 1 bit appended, is evaluated as a polynomial in the clamped half `r` of the 32-byte key modulo 2¹³⁰−5, and the other half `s` is added modulo 2¹²⁸ to give a 16-byte tag.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Poly1305` | `Poly1305(ReadOnlySpan<byte> key)` | Keys an authenticator; `key` is `r ‖ s`, 32 bytes. |
+| `KeySize` | `const int KeySize` | Key length in bytes. |
+| `TagSize` | `const int TagSize` | Tag length in bytes. |
+| `ComputeTag` | `static byte[] ComputeTag(ReadOnlySpan<byte> key, ReadOnlySpan<byte> message)` | The tag of `message` under `key`. |
+| `Final` | `void Final(Span<byte> tag)` | Finishes the message and writes the 16-byte tag. |
+| `Update` | `void Update(ReadOnlySpan<byte> data)` | Feeds more of the message. |
+
 #### `Rar15Cipher`
 
 The stream ciphers of RAR 1.3/1.4 and RAR 1.5 (archives with unpack version 13 and 15): byte-wise keystreams derived from the password. Both are weak; they are read only.
@@ -481,6 +541,137 @@ The Twofish block cipher (Bruce Schneier, John Kelsey, Doug Whiting, David Wagne
 | `BlockSize` | `const int BlockSize` | The block size in bytes. |
 | `Decrypt` | `void Decrypt(Span<byte> block)` | Decrypts one 16-byte block in place. |
 | `Encrypt` | `void Encrypt(Span<byte> block)` | Encrypts one 16-byte block in place. |
+
+#### `X25519`
+
+The X25519 Diffie-Hellman function of RFC 7748 (section 5): the Montgomery ladder over Curve25519 with the u-coordinate only, scalars and coordinates as 32-byte little-endian strings. The ladder runs the same field operations for every scalar: its conditional swaps are masked, and `Field25519` neither branches nor looks up tables on its operands.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `KeySize` | `const int KeySize` | The length of scalars, coordinates and shared secrets. |
+| `BasePoint` | `static ReadOnlySpan<byte> BasePoint { get; }` | The base point's u-coordinate, 9. |
+| `PublicKey` | `static byte[] PublicKey(ReadOnlySpan<byte> scalar)` | The public key (u-coordinate) of `scalar`. |
+| `ScalarMultiply` | `static byte[] ScalarMultiply(ReadOnlySpan<byte> scalar, ReadOnlySpan<byte> u)` | X25519(`scalar`, `u`): the scalar is clamped, the top bit of u is ignored. |
+
+### Namespace `Compression.Core.Crypto.OpenPgp`
+
+[`OpenPgpBlockCipher`](#openpgpblockcipher) · [`OpenPgpKey`](#openpgpkey) · [`OpenPgpMessage`](#openpgpmessage) · [`OpenPgpPacket`](#openpgppacket) · [`OpenPgpPackets`](#openpgppackets) · [`OpenPgpSessionKey`](#openpgpsessionkey) · [`OpenPgpSignature`](#openpgpsignature) · [`OpenPgpSymmetric`](#openpgpsymmetric)
+
+#### `OpenPgpBlockCipher`
+
+A keyed block cipher as OpenPGP uses it: block size and in-place single-block transforms.
+
+Implements `IEquatable<OpenPgpBlockCipher>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `OpenPgpBlockCipher` | `OpenPgpBlockCipher(int BlockSize, Action<Span<byte>> Encrypt, Action<Span<byte>> Decrypt)` | A keyed block cipher as OpenPGP uses it: block size and in-place single-block transforms. |
+| `BlockSize` | `int BlockSize { get; init; }` |  |
+| `Decrypt` | `Action<Span<byte>> Decrypt { get; init; }` |  |
+| `Encrypt` | `Action<Span<byte>> Encrypt { get; init; }` |  |
+
+#### `OpenPgpKey`
+
+A version 4 OpenPGP public key or subkey (RFC 9580 section 5.5.2) that can take an encrypted session key: RSA (algorithm 1 or 2) or ECDH over Curve25519 (algorithm 18, the legacy `cv25519` key gpg makes). From a secret key packet (section 5.5.3) it also carries the secret part, protected by a passphrase or not, until `Unlock` opens it.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Algorithm` | `int Algorithm { get; }` | The public-key algorithm (1 RSA, 18 ECDH, …). |
+| `CanEncrypt` | `bool CanEncrypt { get; }` | Whether a session key can be encrypted to this key and decrypted with it. |
+| `Created` | `DateTimeOffset Created { get; }` | When the key was made. |
+| `Curve25519Oid` | `static ReadOnlySpan<byte> Curve25519Oid { get; }` | The OID of Curve25519 for ECDH (RFC 9580 section 9.2): 1.3.6.1.4.1.3029.1.5.1. |
+| `Fingerprint` | `byte[] Fingerprint { get; }` | The v4 fingerprint: SHA-1 over the public key packet. |
+| `HasSecret` | `bool HasSecret { get; }` | Whether the key came with its secret part. |
+| `IsProtected` | `bool IsProtected { get; }` | Whether the secret part needs a passphrase. |
+| `IsUnlocked` | `bool IsUnlocked { get; }` | Whether the secret part has been opened. |
+| `KeyId` | `ulong KeyId { get; }` | The key ID: the low 64 bits of the fingerprint. |
+| `PublicFields` | `IReadOnlyList<byte[]> PublicFields { get; }` | The algorithm's public fields: RSA n and e; ECDH curve OID, point and KDF parameters (with their length byte). |
+| `Version` | `int Version { get; }` | The key packet version (4). |
+| `Load` | `static List<OpenPgpKey> Load(ReadOnlySpan<byte> data)` | Every key (primary and subkeys, public or secret) in an exported key block (binary or armored). |
+| `Unlock` | `void Unlock(string passphrase)` | Opens the secret part (section 5.5.3): unprotected, or protected under S2K usage 254 (SHA-1 check) or 255 (two-byte checksum) with a simple, salted or iterated and salted S2K and CFB. |
+
+#### `OpenPgpMessage`
+
+Public-key encrypted OpenPGP messages (RFC 9580; RFC 4880 and its LibrePGP successor for the version 1 AEAD packet gpg 2.4 writes): decrypts a message of version 3 public-key encrypted session key packets (RSA, or ECDH over Curve25519) followed by a symmetrically encrypted and integrity protected data packet (tag 18, version 1: CFB with a SHA-1 modification detection code) or an AEAD encrypted data packet (tag 20, version 1: OCB or EAX), down to its literal data through any compressed data packet (uncompressed, ZIP, ZLIB, BZip2). Encrypts to one or more recipients as PKESK v3 and a tag 18 packet.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Decrypt` | `static byte[] Decrypt(ReadOnlySpan<byte> message, IEnumerable<OpenPgpKey> keys, string passphrase)` | Decrypts `message` with the first of `keys` a session key packet is addressed to (or, for a hidden recipient, that opens it), unlocking it with `passphrase`, and returns the literal data. |
+| `Decrypt` | `static byte[] Decrypt(ReadOnlySpan<byte> message, IEnumerable<OpenPgpKey> keys, string passphrase, out IReadOnlyList<OpenPgpSignature> signatures)` | `Decrypt`, and the signatures the message carries, each checked against the keys given (`Verified` stays null for a signer whose key is not among them). |
+| `Decrypt` | `static byte[] Decrypt(ReadOnlySpan<byte> message, IEnumerable<OpenPgpKey> keys, string passphrase, out IReadOnlyList<OpenPgpSignature> signatures, out OpenPgpSessionKey sessionKey)` | As `Decrypt`, and the session key with the message's session key packets, so that new data can be sent to the same recipients without their public keys (`Encrypt`). |
+| `Encrypt` | `static byte[] Encrypt(ReadOnlySpan<byte> data, IReadOnlyList<OpenPgpKey> recipients, int algorithm = 9, IReadOnlyList<OpenPgpKey> signers = null)` | Encrypts `data` as binary literal data to every recipient in `recipients` under symmetric algorithm `algorithm`: one PKESK v3 per recipient and a tag 18 version 1 packet; with `signers` (unlocked keys) the literal is wrapped in one-pass signature and signature packets. |
+| `Encrypt` | `static byte[] Encrypt(ReadOnlySpan<byte> data, OpenPgpSessionKey sessionKey, IReadOnlyList<OpenPgpKey> signers = null)` | Encrypts `data` under an existing `sessionKey`: its session key packets as they are, then a new tag 18 packet; signed by `signers` when given. |
+
+#### `OpenPgpPacket`
+
+One OpenPGP packet: its tag and its whole body (partial body lengths joined).
+
+Implements `IEquatable<OpenPgpPacket>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `OpenPgpPacket` | `OpenPgpPacket(int Tag, byte[] Body)` | One OpenPGP packet: its tag and its whole body (partial body lengths joined). |
+| `Body` | `byte[] Body { get; init; }` |  |
+| `Tag` | `int Tag { get; init; }` |  |
+
+#### `OpenPgpPackets`
+
+The OpenPGP packet framing (RFC 9580 section 4.2, RFC 4880 section 4.2): old-format headers with one-, two-, four-byte or indeterminate lengths, new-format headers with one-, two- and five-byte and partial body lengths; MPIs (section 3.2) and ASCII armor (section 6).
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Crc24` | `static uint Crc24(ReadOnlySpan<byte> data)` | The CRC-24 of RFC 9580 section 6.1.1 (init 0xB704CE, polynomial 0x864CFB). |
+| `Dearmor` | `static byte[] Dearmor(string text)` | The binary data of an ASCII-armored block; the CRC-24 line, when present, is checked. |
+| `ReadMpi` | `static byte[] ReadMpi(ReadOnlySpan<byte> body, ref int pos)` | Reads an MPI: a two-byte bit count and the big-endian magnitude. |
+| `Read` | `static List<OpenPgpPacket> Read(ReadOnlySpan<byte> data)` | Splits `data` (binary or ASCII-armored) into packets. |
+| `WriteMpi` | `static void WriteMpi(Stream output, ReadOnlySpan<byte> magnitude)` | Writes `magnitude` (big-endian, leading zeros dropped) as an MPI. |
+| `Write` | `static void Write(Stream output, int tag, ReadOnlySpan<byte> body)` | Writes a new-format packet header and body. |
+
+#### `OpenPgpSessionKey`
+
+A message's session key: its symmetric algorithm, the key, and the session key packets that carry it to the recipients.
+
+Implements `IEquatable<OpenPgpSessionKey>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `OpenPgpSessionKey` | `OpenPgpSessionKey(int Algorithm, byte[] Key, byte[] KeyPackets)` | A message's session key: its symmetric algorithm, the key, and the session key packets that carry it to the recipients. |
+| `Algorithm` | `int Algorithm { get; init; }` |  |
+| `KeyPackets` | `byte[] KeyPackets { get; init; }` |  |
+| `Key` | `byte[] Key { get; init; }` |  |
+
+#### `OpenPgpSignature`
+
+A version 4 OpenPGP signature over binary data (RFC 9580 sections 5.2.3 and 5.2.4, signature type 0x00): RSA (PKCS#1 v1.5), ECDSA over NIST P-256/384/521 and the legacy EdDSA over Ed25519 that gpg makes with its default keys. `Verified` is null until checked, then whether the key it names verifies it.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Created` | `DateTimeOffset? Created { get; }` | The signature creation time (subpacket 2). |
+| `HashAlgorithm` | `int HashAlgorithm { get; }` | The hash algorithm (8 SHA-256, 10 SHA-512, …). |
+| `HashPrefix` | `byte[] HashPrefix { get; }` | The first two bytes of the hash, stored in the clear. |
+| `IssuerFingerprint` | `byte[] IssuerFingerprint { get; }` | The issuer's v4 fingerprint (subpacket 33), when present. |
+| `IssuerKeyId` | `ulong? IssuerKeyId { get; }` | The issuer's key ID (subpacket 16, or the fingerprint's low 64 bits). |
+| `PublicKeyAlgorithm` | `int PublicKeyAlgorithm { get; }` | The public-key algorithm (1 RSA, 19 ECDSA, 22 EdDSA). |
+| `Signer` | `OpenPgpKey Signer { get; }` | The key that verified it. |
+| `Type` | `int Type { get; }` | The signature type (0x00: binary document). |
+| `Verified` | `bool? Verified { get; }` | Null until `Verify` ran with the issuer's key; then whether the signature holds. |
+| `Create` | `static ValueTuple<byte[], byte[]> Create(OpenPgpKey signer, ReadOnlySpan<byte> data, DateTimeOffset? created = null)` | A one-pass signature packet body (section 5.4) and the signature packet body of `signer` (unlocked, RSA, ECDSA or Ed25519 EdDSA) over binary `data`, with SHA-512 as gpg uses for these keys. |
+| `IsIssuedBy` | `bool IsIssuedBy(OpenPgpKey key)` | Whether `key` is the issuer this signature names. |
+| `Parse` | `static OpenPgpSignature Parse(byte[] body)` | Parses a signature packet body. |
+| `Verify` | `bool? Verify(ReadOnlySpan<byte> data, IEnumerable<OpenPgpKey> keys)` | Checks the signature over `data` with the first of `keys` it names, and records the result in `Verified` (left null when no such key is given). |
+
+#### `OpenPgpSymmetric`
+
+OpenPGP's symmetric algorithms (RFC 9580 section 9.3) and its CFB mode (section 5.7 and RFC 4880 section 13.9, without the old resynchronisation step).
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `CfbDecrypt` | `static void CfbDecrypt(OpenPgpBlockCipher cipher, ReadOnlySpan<byte> iv, Span<byte> data)` | CFB-decrypts `data` in place, starting from `iv`. |
+| `CfbEncrypt` | `static void CfbEncrypt(OpenPgpBlockCipher cipher, ReadOnlySpan<byte> iv, Span<byte> data)` | CFB-encrypts `data` in place, starting from `iv`. |
+| `Create` | `static OpenPgpBlockCipher Create(int algorithm, ReadOnlySpan<byte> key)` | The block cipher `algorithm` keyed with `key`. |
+| `Hash` | `static IncrementalHash Hash(int algorithm)` | The hash of OpenPGP hash algorithm `algorithm` (section 9.5). |
+| `KeyLength` | `static int KeyLength(int algorithm)` | The key length of symmetric algorithm `algorithm`. |
+| `StringToKey` | `static byte[] StringToKey(int type, int hash, ReadOnlySpan<byte> salt, int countByte, ReadOnlySpan<byte> passphrase, int keyLength)` | The string-to-key derivation (section 3.7): simple (0), salted (1) or iterated and salted (3), as many hash contexts as the key needs, each preloaded with one more zero byte. |
 
 ### Namespace `Compression.Core.DataStructures`
 
@@ -7821,7 +8012,9 @@ Shared plumbing for audio containers surfaced as pseudo-archives. The model sepa
 | --- | --- | --- |
 | `ExtractEntry` | `static void ExtractEntry(IReadOnlyList<Entry> entries, string entryName, Stream output)` | Streams a single named entry to `output`, materialising only the requested entry. |
 | `Extract` | `static void Extract(IReadOnlyList<Entry> entries, string outputDir, string[] files)` | Writes the entries to `outputDir`, honouring an optional name filter. Only the entries actually written are materialised. |
+| `IsParseFailure` | `static bool IsParseFailure(Exception error)` | Whether `error` is a parse failure of malformed input (as opposed to an environmental failure such as running out of memory or I/O). |
 | `List` | `static List<ArchiveEntryInfo> List(IReadOnlyList<Entry> entries)` | Projects built entries into `ArchiveEntryInfo` rows for listing. Lazy entries report their `DeclaredSize` without being materialised, so listing stays fast regardless of how expensive a render would be. |
+| `Unparsed` | `static IReadOnlyList<Entry> Unparsed(string fullName, string section, byte[] blob, Exception error)` | The entries of a file whose structure could not be parsed: the whole file as `fullName` plus a `metadata.ini` recording `parse_status = partial` and the reason, so listing and extraction still succeed instead of throwing. |
 
 #### `AudioPseudoArchive.Entry`
 

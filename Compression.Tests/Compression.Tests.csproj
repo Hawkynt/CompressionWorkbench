@@ -12,6 +12,14 @@
     <EmbeddedResource Include="NowCompress/ReferenceVectors/*.now;NowCompress/ReferenceVectors/*.json;NowCompress/ReferenceVectors/*.txt">
       <LogicalName>NowCompressVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- btoa 4.0 output for known inputs; see Btoa/Vectors/README.md. -->
+    <EmbeddedResource Include="Btoa/Vectors/*.bin;Btoa/Vectors/*.btoa">
+      <LogicalName>BtoaVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <!-- DIET 1.45f data files and their originals; see ExePackers/DietDataVectors/README.md. -->
+    <EmbeddedResource Include="ExePackers/DietDataVectors/*.diet;ExePackers/DietDataVectors/*.bin">
+      <LogicalName>DietDataVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Real DOS packer output and UNP 4.11 restorations; see ExePackers/DosVectors/README.md. -->
     <EmbeddedResource Include="ExePackers/DosVectors/*.EXE;ExePackers/DosVectors/*.COM">
       <LogicalName>DosPackerVectors.%(Filename)%(Extension)</LogicalName>
@@ -25,6 +33,10 @@
     <!-- TrueCrypt 4.3a legacy-mode sector vectors; see VeraCrypt/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="VeraCrypt/ReferenceVectors/truecrypt43-legacy-sectors.txt">
       <LogicalName>VeraCrypt.truecrypt43-legacy-sectors.txt</LogicalName>
+    </EmbeddedResource>
+    <!-- NoGate's PAK 2.51 distribution (a PAK self-extractor); see Arc/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Arc/ReferenceVectors/pak251.exe">
+      <LogicalName>ArcVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- ARC crawl fixtures; see IaArc/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="IaArc/ReferenceVectors/*.arc;IaArc/ReferenceVectors/*.arc.gz;IaArc/ReferenceVectors/warcio-listing.txt">
@@ -168,6 +180,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="LiveMaker\ReferenceVectors\*.dat;LiveMaker\ReferenceVectors\*.txt">
       <LogicalName>LiveMakerVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="LiveMaker\ReferenceVectors\Split\*" Exclude="LiveMaker\ReferenceVectors\Split\.gitattributes">
+      <LogicalName>LiveMakerSplit.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <EmbeddedResource Include="Pcap\ReferenceVectors\*.pcap;Pcap\ReferenceVectors\*.pcapng;Pcap\ReferenceVectors\*.bin">
       <LogicalName>PcapVectors.%(Filename)%(Extension)</LogicalName>
@@ -321,11 +336,17 @@
     </EmbeddedResource>
     <!-- Volumes a Reiser4 kernel wrote under mkfs.reiser4 plugin profiles, with the kernel's read-back;
          see Reiser4/ReferenceVectors/README.md. -->
+    <!-- An OCFS2 volume the Linux kernel filled with indexed directories; see Ocfs2/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Ocfs2\ReferenceVectors\*.gz">
+      <LogicalName>Ocfs2Vectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Reiser4\ReferenceVectors\*.gz;Reiser4\ReferenceVectors\*.manifest">
       <LogicalName>Reiser4Vectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- The QEMU harness that lets a Reiser4 kernel judge what the writer produces. -->
     <None Include="Reiser4\KernelOracle\*.sh" CopyToOutputDirectory="PreserveNewest" LinkBase="Reiser4\KernelOracle" />
+    <!-- kernel-run.sh sources ../../Support/cwb-rmtree.sh relative to itself, so it travels along. -->
+    <None Include="Support\cwb-rmtree.sh" CopyToOutputDirectory="PreserveNewest" LinkBase="Support" />
     <!-- Drives a NetBSD live image under qemu for the NetBSD-only file systems (CHFS, LFS). -->
     <None Include="Support\NetBsdGuest\netbsd-guest.py" CopyToOutputDirectory="PreserveNewest" />
     <!-- CHFS images NetBSD 11.1's makefs built; see Chfs/ReferenceVectors/README.md. -->
@@ -564,8 +585,16 @@
       <LogicalName>SqxRecovery.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- keramics' HFS+ volume written on macOS (decmpfs files); see HfsPlus/ReferenceVectors/README.md. -->
+    <!-- What Windows hashed on the ReFS volumes it formatted; see Refs/WindowsOracle/README.md. -->
+    <EmbeddedResource Include="Refs\WindowsOracle\*.json">
+      <LogicalName>RefsWindowsOracle.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="HfsPlus\ReferenceVectors\*.gz">
       <LogicalName>HfsPlusVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <!-- go-apfs-v3's journaled volumes macOS 26 left mid-transaction; see HfsPlus/ReferenceVectors/journal/README.md. -->
+    <EmbeddedResource Include="HfsPlus\ReferenceVectors\journal\*.gz">
+      <LogicalName>HfsPlusJournalVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- Rock Ridge images xorriso wrote; see Iso/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Iso\ReferenceVectors\*.gz;Iso\ReferenceVectors\manifest-*.txt">
@@ -588,7 +617,7 @@
       <LogicalName>SevenZipVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- QCOW2 images qemu-img / qemu-io wrote, with the raw hashes qemu-img converted them to; see Qcow2/ReferenceVectors/README.md. -->
-    <EmbeddedResource Include="Qcow2\ReferenceVectors\*.qcow2;Qcow2\ReferenceVectors\*.qcow2.gz;Qcow2\ReferenceVectors\*.raw;Qcow2\ReferenceVectors\*.sha256">
+    <EmbeddedResource Include="Qcow2\ReferenceVectors\*.qcow2;Qcow2\ReferenceVectors\*.qcow2.gz;Qcow2\ReferenceVectors\*.raw;Qcow2\ReferenceVectors\*.img;Qcow2\ReferenceVectors\*.sha256">
       <LogicalName>Qcow2Vectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- UDF volumes mkudffs formatted and the Linux udf driver filled (sparable, metadata, VAT); see Udf/ReferenceVectors/README.md. -->
@@ -615,8 +644,14 @@
     <EmbeddedResource Include="Codecs\G722\ReferenceVectors\*.pcm;Codecs\G722\ReferenceVectors\*.g722">
       <LogicalName>G722Vectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
-    <!-- Fossil volume written by plan9port's fossil server; see Fossil/ReferenceVectors/README.md. -->
-    <EmbeddedResource Include="Fossil\ReferenceVectors\*.gz;Fossil\ReferenceVectors\*.manifest">
+    <!-- Tux3 volumes the linux-tux3 user tools wrote; see Tux3/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Tux3\ReferenceVectors\*.gz;Tux3\ReferenceVectors\*.manifest;Tux3\ReferenceVectors\*.txt">
+      <LogicalName>Tux3Vectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <!-- The QEMU harness that lets the linux-tux3 kernel judge what the writer produces. -->
+    <None Include="Tux3\KernelOracle\*.sh" CopyToOutputDirectory="PreserveNewest" LinkBase="Tux3\KernelOracle" />
+    <!-- Fossil volumes and a Venti arena partition written by plan9port; see Fossil/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Fossil\ReferenceVectors\*.gz;Fossil\ReferenceVectors\*.manifest;Fossil\ReferenceVectors\*.score">
       <LogicalName>FossilVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- Zoo archives written by Zoo 2.10; see Zoo/ReferenceVectors/README.md. -->
@@ -650,6 +685,10 @@
     <!-- LFS volume NetBSD 11.1 created and filled; see Lfs/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Lfs\ReferenceVectors\*.gz;Lfs\ReferenceVectors\*.manifest">
       <LogicalName>LfsVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <!-- OpenPGP keys and messages GnuPG 2.4.4 made; see Crypto/OpenPgpVectors/README.md. -->
+    <EmbeddedResource Include="Crypto\OpenPgpVectors\*.asc;Crypto\OpenPgpVectors\*.pgp">
+      <LogicalName>OpenPgpVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- DAR slices written by dar itself (2.4.24 to 2.8.6); see Dar/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Dar\ReferenceVectors\*.dar">
