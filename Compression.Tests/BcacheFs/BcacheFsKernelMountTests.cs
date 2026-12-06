@@ -491,13 +491,18 @@ public sealed class BcacheFsKernelMountTests {
   [TestCase("", 2, TestName = "GivenTwoMembersTheKernelWroteInto_WhenWeEditInPlace_ThenFsckIsCleanAndTheKernelAgrees")]
   [TestCase("--replicas=2", 2, TestName = "GivenTwoMirroredMembersTheKernelWroteInto_WhenWeEditInPlace_ThenFsckIsCleanAndTheKernelAgrees")]
   [TestCase("--replicas=2", 3, TestName = "GivenThreeMembersTwoCopiesTheKernelWroteInto_WhenWeEditInPlace_ThenFsckIsCleanAndTheKernelAgrees")]
+  [TestCase("", 2, "--bucket=64k|--bucket=128k", TestName = "GivenMembersWithDifferentBucketsTheKernelWroteInto_WhenWeEditInPlace_ThenFsckIsCleanAndTheKernelAgrees")]
+  [TestCase("--replicas=2", 2, "--durability=2|--durability=1", TestName = "GivenADurabilityTwoMemberTheKernelWroteInto_WhenWeEditInPlace_ThenFsckIsCleanAndTheKernelAgrees")]
+  [TestCase("", 2, "--durability=0|--durability=1", TestName = "GivenACacheMemberTheKernelWroteInto_WhenWeEditInPlace_ThenFsckIsCleanAndTheKernelAgrees")]
   [Category("RoundTrip")]
-  public void MultiDeviceKernelRoundTrip(string formatOptions, int memberCount) {
+  public void MultiDeviceKernelRoundTrip(string formatOptions, int memberCount, string perMember = "") {
     BcacheFsKernel.Require();
     var paths = Enumerable.Range(0, memberCount).Select(i => Path.Combine(this._tmpDir, $"member{i}.img")).ToArray();
     var wsl = paths.Select(FsInteropToolbox.WinToWsl).ToArray();
+    // Options for one member alone go in front of it ('|' between members).
+    var own = perMember.Length == 0 ? new string[memberCount] : perMember.Split('|');
     var format = FsInteropToolbox.RunWsl(string.Join(" && ", wsl.Select(p => $"truncate -s 96M {p}"))
-      + $" && bcachefs format -q {formatOptions} {string.Join(" ", wsl)}");
+      + $" && bcachefs format -q {formatOptions} {string.Join(" ", wsl.Select((p, i) => $"{own[i]} {p}"))}");
     Assert.That(format.ExitCode, Is.Zero, format.StdOut + format.StdErr);
     BcacheFsKernel.Session(paths, """
       set -e
@@ -699,7 +704,9 @@ internal static class BcacheFsKernel {
     var commandFile = Path.Combine(Path.GetDirectoryName(imagePath)!, $"gf-{Guid.NewGuid():N}.txt");
     File.WriteAllText(commandFile, commands.Replace("\r\n", "\n"));
     try {
-      var r = FsInteropToolbox.RunWsl(Env +
+      // Use software emulation for multi-member mounts to avoid intermittent hosted-runner mount refusals.
+      var backendSettings = imagePaths.Count > 1 ? "export LIBGUESTFS_BACKEND_SETTINGS=force_tcg; " : "";
+      var r = FsInteropToolbox.RunWsl(Env + backendSettings +
         $"timeout 900 guestfish {string.Join(" ", imagePaths.Select(p => "-a " + FsInteropToolbox.WinToWsl(p)))} -f {FsInteropToolbox.WinToWsl(commandFile)} 2>&1");
       var output = r.StdOut + "\n" + r.StdErr;
       TestContext.Out.WriteLine($"$ guestfish (kernel {_kernel}) exit {r.ExitCode}\n{output}");
