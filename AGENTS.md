@@ -194,3 +194,9 @@ cannot, commit the captured expected output with a note saying what produced it.
   plus instructions for querying the authoritative runtime source.
 - License is LGPL-3.0-or-later; the `## ❤️ Support` section and
   `.github/FUNDING.yml` stay intact.
+
+## Merging
+
+Every pull request merges through the **merge train** once its gate run is green — the
+owner's pull requests automatically, anybody else's after the owner comments `/merge`.
+Never push to `main`, never merge by hand. A red batch comes back as a failed `train/full` status and a comment with the run link.

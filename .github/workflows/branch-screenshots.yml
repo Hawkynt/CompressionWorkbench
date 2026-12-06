@@ -16,6 +16,8 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write
+  pull-requests: write
   contents: write
 
 concurrency:
