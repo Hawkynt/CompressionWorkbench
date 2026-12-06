@@ -1,0 +1,24 @@
+name: Merge tested PR
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: read
+    steps:
+      # This job uses the default branch's workflow and only calls GitHub APIs.
+      - uses: Hawkynt/RepositoryTemplate/merge-tested-pr@8bc65b8b3bee20d54c8c1be24df2fbd06880988c
