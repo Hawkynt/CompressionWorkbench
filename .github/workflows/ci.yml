@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  push:
+    branches-ignore: [main, merge-train]
   pull_request:
     branches: [main, master]
   # release.yml calls this via `uses: ./.github/workflows/ci.yml` so tag

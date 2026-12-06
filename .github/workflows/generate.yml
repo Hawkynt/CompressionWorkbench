@@ -12,7 +12,7 @@ name: Generate
 # to touch the default branch as an additional guard.
 on:
   push:
-    branches-ignore: [main]
+    branches-ignore: [main, merge-train]
     paths:
       - Compression.NativeUI/**
       - Compression.Shell/**
@@ -25,8 +25,7 @@ on:
 permissions:
   actions: write
   contents: write
-  pull-requests: read
-
+  pull-requests: write
 concurrency:
   group: generate-${{ github.ref }}
   cancel-in-progress: true
@@ -86,30 +85,3 @@ jobs:
         with:
           file: screenshots/main-window.png
           message: '* refresh the application screenshot'
-
-      # GITHUB_TOKEN updates to an already-open PR intentionally create an approval-required
-      # pull_request/synchronize run. workflow_dispatch is the documented exception that may start
-      # another workflow with GITHUB_TOKEN, so dispatch CI explicitly when the generated-file action
-      # actually advanced a branch that already belongs to an open PR.
-      - name: Run CI on the generated head
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          branch="$GITHUB_REF_NAME"
-          generated_head=$(gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --jq '.commit.sha')
-          if [ "$generated_head" = "$GITHUB_SHA" ]; then
-            echo "::notice::The screenshot was already current; the normal PR synchronize run covers this head."
-            exit 0
-          fi
-
-          owner="${GITHUB_REPOSITORY%%/*}"
-          open_prs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
-            -f state=open -f head="$owner:$branch" --jq 'length')
-          if [ "$open_prs" -eq 0 ]; then
-            echo "::notice::No open pull request for $branch; keeping generation as the cheap pre-PR stage."
-            exit 0
-          fi
-
-          echo "Dispatching CI for generated head $generated_head."
-          gh workflow run ci.yml --ref "$branch"
