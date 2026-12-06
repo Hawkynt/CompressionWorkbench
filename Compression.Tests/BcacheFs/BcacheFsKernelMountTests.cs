@@ -418,14 +418,16 @@ public sealed class BcacheFsKernelMountTests {
   /// <summary>
   /// Data the kernel stored compressed is carried through our in-place edits as it
   /// is: its accounting uses the compressed size, the kernel still reads it, and a
-  /// defragmentation that would have to decode it to move it is refused with the
-  /// volume left byte for byte as it was.
+  /// defragmentation moves each compressed region as it is stored (checksum and
+  /// compression kept), after which fsck and the kernel agree with our reader.
   /// </summary>
   [Test, Category("RoundTrip")]
-  public void GivenAVolumeTheKernelWroteCompressedDataInto_WhenWeEditInPlace_ThenTheKernelAgreesAndDefragmentIsRefusedUnchanged() {
+  public void GivenAVolumeTheKernelWroteCompressedDataInto_WhenWeEditAndDefragmentInPlace_ThenTheKernelAndFsckAgreeAndItStaysCompressed() {
     BcacheFsKernel.Require();
     var path = Path.Combine(this._tmpDir, "compressed.img");
-    using (var stream = File.Create(path)) Sampler().Writer.WriteTo(stream);
+    var writer = Sampler().Writer;
+    writer.SetImageSize(192L << 20);                  // room for a shrink to be one
+    using (var stream = File.Create(path)) writer.WriteTo(stream);
     BcacheFsKernel.Session(path, """
       set -e
       cd /sysroot
@@ -447,11 +449,37 @@ public sealed class BcacheFsKernelMountTests {
     BcacheFsKernel.AssertFsckClean(path);
     AssertSameTree(ParseListing(BcacheFsKernel.Session(path, ListingScript)), ReadOurselves(path));
 
-    var before = File.ReadAllBytes(path);
+    // Defragmentation moves the compressed regions as they are stored, checksum and all.
+    var compressedBefore = CompressedRegions(path);
+    Assert.That(compressedBefore, Is.GreaterThan(0), "precondition: the kernel stored compressed extents");
     using (var image = new FileStream(path, FileMode.Open, FileAccess.ReadWrite))
-      Assert.Throws<NotSupportedException>(() =>
-        descriptor.Defragment(image, new DefragOptions { Mode = DefragMode.ConsolidateAtStart }));
-    Assert.That(File.ReadAllBytes(path).SequenceEqual(before), Is.True, "a refused defragmentation changes nothing");
+      descriptor.Defragment(image, new DefragOptions { Mode = DefragMode.ConsolidateAtStart });
+    BcacheFsKernel.AssertFsckClean(path);
+    AssertSameTree(ParseListing(BcacheFsKernel.Session(path, ListingScript)), ReadOurselves(path));
+    Assert.That(CompressedRegions(path), Is.EqualTo(compressedBefore), "the moved extents stay compressed");
+
+    // Shrinking copies the compressed regions as stored too.
+    var shrunk = Path.Combine(this._tmpDir, "compressed-shrunk.img");
+    using (var input = File.OpenRead(path))
+    using (var output = File.Create(shrunk))
+      descriptor.Shrink(input, output);
+    Assert.That(new FileInfo(shrunk).Length, Is.LessThan(new FileInfo(path).Length), "the rebuild is smaller");
+    BcacheFsKernel.AssertFsckClean(shrunk);
+    AssertSameTree(ParseListing(BcacheFsKernel.Session(shrunk, ListingScript)), ReadOurselves(shrunk));
+    Assert.That(CompressedRegions(shrunk), Is.EqualTo(compressedBefore), "the shrunk volume stays compressed");
+  }
+
+  /// <summary>How many distinct compressed regions the extents tree points at.</summary>
+  internal static int CompressedRegions(string path, string? passphrase = null) {
+    using var image = File.OpenRead(path);
+    var core = BcacheFsCoreVolume.Open(image, passphrase);
+    return BcacheFsBtreeReader.ReadTree(core, BcacheFsBtreeId.Extents).MaterializedLeafSlots
+      .Where(k => k.RawType == BcacheFsFormat.KeyExtent)
+      .Select(k => BcacheFsAllocationBuilder.Footprint(new BcacheFsFormat.Key(k.RawType, k.Position, k.Size, k.Value)))
+      .Where(f => f is { Compressed: true })
+      .Select(f => f!.Value.Sector)
+      .Distinct()
+      .Count();
   }
 
   /// <summary>
@@ -676,7 +704,9 @@ internal static class BcacheFsKernel {
     var commandFile = Path.Combine(Path.GetDirectoryName(imagePath)!, $"gf-{Guid.NewGuid():N}.txt");
     File.WriteAllText(commandFile, commands.Replace("\r\n", "\n"));
     try {
-      var r = FsInteropToolbox.RunWsl(Env +
+      // Use software emulation for multi-member mounts to avoid intermittent hosted-runner mount refusals.
+      var backendSettings = imagePaths.Count > 1 ? "export LIBGUESTFS_BACKEND_SETTINGS=force_tcg; " : "";
+      var r = FsInteropToolbox.RunWsl(Env + backendSettings +
         $"timeout 900 guestfish {string.Join(" ", imagePaths.Select(p => "-a " + FsInteropToolbox.WinToWsl(p)))} -f {FsInteropToolbox.WinToWsl(commandFile)} 2>&1");
       var output = r.StdOut + "\n" + r.StdErr;
       TestContext.Out.WriteLine($"$ guestfish (kernel {_kernel}) exit {r.ExitCode}\n{output}");

@@ -118,6 +118,39 @@ rar's choice of `R` from a percentage could not be pinned: 129 sectors gave 7 at
 10%, and 391 sectors gave 12 at 3%. `Rar4Writer` uses `ceil(N × percent / 100)`. rar repairs
 from any `R`, as the round trip above shows.
 
+## Recovery records in volume sets
+
+With `-v` and `-rr`, rar puts a record in **every** volume. Each record protects only its own
+volume, bytes `[0, P)` with `P` the offset of that volume's record header, and follows the
+single-archive rules above. Measured on 250 000 stored bytes, `-v100k -rr5%`. rar 7.12 (`-ma5`)
+wrote volumes of 102 400, 102 400 and 65 132 bytes. rar 6.24 (`-ma4`) wrote 102 400, 102 400 and
+60 453 bytes.
+
+- **Order in a volume.** File parts come first, then (RAR 5 only) a `QO` quick-open block, then
+  the record, then the end-of-archive header. The main header has the "recovery record" flag in
+  every volume: RAR 5 archive flags `9`/`0xB`, RAR 4 `MHD_PROTECT` beside the volume flags.
+- **Sizing.** The record counts against the volume size, so rar cuts the file part short enough
+  for record and end header to fit. Volumes that are not last are zero-padded to exactly the
+  volume size (15 bytes after the RAR 5 end header here, 18 after the RAR 4 end block). The
+  parameters match the single-archive formulas for each volume's own `P`. For example, part 1 has
+  `P` = 95 002, so `ND` = 93, `S` = 1022, `NR` = 4 and the data is 7 352 bytes.
+- **RAR 4 end block.** The end block's CRC-32 covers the record as well, since the record sits
+  before it.
+- **Repair.** `rar r name.part2.rar` repairs one volume into `fixed.name.part2.rar`. rar 6.24
+  rebuilds the volume byte for byte. rar 7.12 rebuilds every protected byte and the record, but
+  writes the end header with end flags 0 and drops the padding. `rar t` accepts the set with that
+  volume in place all the same.
+
+`RarWriter` and `Rar4Writer` write the same layout. They reserve room for the record when they
+cut a file part, and leave out rar's `QO` block and padding. Proof in
+`Compression.Tests/Rar/RarVolumeRecoveryRecordTests.cs`:
+
+- `rar t` (7.12, 6.24) passes our sets, and rar 7.12 reports the recovery record.
+- `rar r` rebuilds a damaged middle volume of ours: rar 6.24 byte for byte, rar 7.12 every
+  protected byte. `rar t` passes the set with the rebuilt volume in place.
+- `RarRecovery.Repair` rebuilds a damaged middle volume of rar's (`-rr5%`, `-rr20%`, `-ma4`)
+  byte for byte.
+
 ## RAR 5 recovery volumes (`.rev`)
 
 rar names them `name.partN.rev`, numbered from 1, with the volumes' digit width.
@@ -177,12 +210,44 @@ not fit.
 matches the original. A volume counts as damaged when it is missing, a header CRC fails, or the
 end block's data CRC fails. A rebuilt last volume is cut at its end block.
 
+## Shifting damage (bytes inserted or lost)
+
+rar's `r` also repairs archives that gained or lost bytes inside the protected part. It reports
+the units it found again at another offset as "relocated" and rebuilds the rest from the record.
+This was measured on a 250 000-byte stored file with `-rr5%`, edited three ways: 100 bytes
+inserted at offset 30 000, 100 bytes removed there, and 3 inserted there plus 50 removed at
+120 003. rar 7.12 (RAR 5, for example "2 blocks are recovered, 175 blocks are relocated") and
+rar 6.24 (RAR 4) both gave back the original archive byte for byte, at its original length.
+
+`RarRecovery` does the same:
+
+- **Where the record is.** A RAR 5 record is found by its intact `{RB}` blocks wherever they are.
+  Its service header is the CRC-valid header frame that ends where the first block starts. The
+  protected bytes of the damaged file end at that header, and `P` in the block header gives their
+  original length. A RAR 4 record is found by its `Protect+` header and its data CRC-32, without
+  tying the sector count to its position. When several records are present, the last one in the
+  file is used: a record of an archive stored inside this one always comes earlier.
+- **Units.** Each unit (a RAR 5 shard, a RAR 4 sector) is first checked where it belongs, shifted
+  by the drift of the last unit found. Otherwise it is searched for within the overall shift plus
+  1 MiB with a rolling CRC: CRC-64 for RAR 5, and for RAR 4 the 16-bit sector check (the CRC-32
+  register is affine in the data, so it rolls too). A RAR 4 check is only 16 bits, so a sector
+  found away from its place counts only when at least 2 of the next 4 whole sectors check out
+  after it. Units not found become erasures. The record then rebuilds them as for damage in place.
+- **The RAR 4 last sector.** The record does not give the length of the last sector. When its
+  parity group is otherwise complete, the sector is rebuilt exactly. Its length is then chosen to
+  line its end up with the bytes just before the record header, and never inside its zero
+  padding. Otherwise the drift of the sector before it decides. If bytes moved inside that last
+  sector and its group cannot rebuild it, the length is not knowable and the repair is refused.
+- **Tail.** The record's header and blocks are copied to their original places. The end header
+  that follows them is kept when its CRC holds; RAR 5 otherwise gets a plain one (header flags 4,
+  end flags 0), as rar writes when it repairs.
+
+Proof in `Compression.Tests/Rar/RarRecoveryShiftTests.cs`. On the three edits above, rar 7.12 and
+6.24 `r` rebuild our archives byte for byte. We rebuild rar's (fresh `-rr5%` archives and the
+`r5-rr`/`r4-rr` fixtures) byte for byte, and `rar t` passes the result.
+
 ## Not covered
 
-- **Shifting damage** (bytes inserted or lost). rar reports such blocks as "relocated". Repair
-  here is in place only.
 - **Damage outside the protected range.** This covers the record's own header and the
   end-of-archive header. For RAR 4 it also covers the record's data, whose CRC-32 must hold
   before it is trusted.
-- **Writing a record into a volume set.** `RarWriter` and `Rar4Writer` refuse it. Each rar
-  volume carries its own record, and repair works on such volumes one file at a time.

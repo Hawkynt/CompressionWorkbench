@@ -28,18 +28,29 @@ public sealed class Qcow2Stream : Stream {
   private readonly bool _writableProfile;
   private readonly Stream? _parent;
   private readonly Qcow2Encryption? _encryption;
+  private readonly Stream? _dataFile;
   private long _position;
 
-  private Qcow2Stream(Stream backing, Qcow2Header header, bool leaveOpen, Stream? parent, Qcow2Encryption? encryption) {
+  private Qcow2Stream(Stream backing, Qcow2Header header, bool leaveOpen, Stream? parent, Qcow2Encryption? encryption,
+      Stream? dataFile, bool readOnly = false) {
     _backing = backing;
     _header = header;
     _clusterSize = header.ClusterSize;
     _l2Entries = header.L2Entries;
-    _writableProfile = backing.CanWrite && Qcow2Structures.IsWritableProfile(header);
+    _writableProfile = !readOnly && backing.CanWrite && Qcow2Structures.IsWritableProfile(header, keyed: encryption != null)
+      && (dataFile?.CanWrite ?? true);
     _leaveOpen = leaveOpen;
     _parent = parent;
     _encryption = encryption;
+    _dataFile = dataFile;
+    _refcountsTrusted = (header.IncompatibleFeatures & Qcow2Structures.IncompatibleDirty) == 0;
   }
+
+  /// <summary>False while the dirty bit says lazy refcounts may be stale; repaired before the first write.</summary>
+  private bool _refcountsTrusted;
+
+  /// <summary>Where the guest clusters are: the external data file, or the image itself.</summary>
+  private Stream Guest => _dataFile ?? _backing;
 
   /// <summary>Attempts to open a supported QCOW2 image as a virtual guest-disk stream.</summary>
   public static Qcow2Stream? TryOpen(Stream backing, bool leaveOpen = true) => TryOpen(backing, password: null, leaveOpen);
@@ -71,18 +82,82 @@ public sealed class Qcow2Stream : Stream {
   /// <exception cref="UnauthorizedAccessException">The image is encrypted and the password is missing or wrong.</exception>
   public static Qcow2Stream Open(Stream backing, string? password, bool leaveOpen = true) => Open(backing, password, leaveOpen, depth: 0);
 
-  private static Qcow2Stream Open(Stream backing, string? password, bool leaveOpen, int depth) {
+  /// <summary>
+  /// An internal snapshot of an image: its name, id and the size it reads at - the image's current
+  /// virtual size, past the snapshot's own tables zeros, as <c>qemu-img convert -l snapshot.name=</c> reads it.
+  /// </summary>
+  public readonly record struct Snapshot(string Name, string Id, long Size);
+
+  /// <summary>The image's internal snapshots, in table order (none for an image without any).</summary>
+  public static IReadOnlyList<Snapshot> ListSnapshots(Stream image) {
+    ArgumentNullException.ThrowIfNull(image);
+    var header = Qcow2Structures.ReadHeader(image);
+    if (header.SnapshotCount == 0) return [];
+    return Qcow2Structures.ReadSnapshotTable(image, header).Snapshots
+      .Select(s => new Snapshot(s.Name, s.Id, header.VirtualSize)).ToArray();
+  }
+
+  /// <summary>
+  /// Opens the guest disk as the internal snapshot <paramref name="nameOrId"/> holds it, read-only:
+  /// the snapshot's own L1 table, everything else (backing file, encryption, data file) the image's.
+  /// </summary>
+  /// <exception cref="ArgumentException">No snapshot has that name or id.</exception>
+  public static Qcow2Stream OpenSnapshot(Stream image, string nameOrId, string? password = null, bool leaveOpen = true) {
+    ArgumentNullException.ThrowIfNull(image);
+    ArgumentNullException.ThrowIfNull(nameOrId);
+    var header = Qcow2Structures.ReadHeader(image);
+    var snapshots = header.SnapshotCount == 0 ? new List<Qcow2Structures.Qcow2Snapshot>() : Qcow2Structures.ReadSnapshotTable(image, header).Snapshots;
+    var snapshot = snapshots.FirstOrDefault(s => s.Name == nameOrId);
+    if (snapshot.Name == null) snapshot = snapshots.FirstOrDefault(s => s.Id == nameOrId);
+    if (snapshot.Name == null)
+      throw new ArgumentException($"QCOW2: the image has no snapshot '{nameOrId}'.", nameof(nameOrId));
+    return Open(image, password, leaveOpen, depth: 0, snapshot);
+  }
+
+  /// <summary>Opens the snapshot at <paramref name="index"/> of the snapshot table, read-only (names may repeat).</summary>
+  internal static Qcow2Stream OpenSnapshotAt(Stream image, int index, string? password = null, bool leaveOpen = true) {
+    var header = Qcow2Structures.ReadHeader(image);
+    var snapshots = Qcow2Structures.ReadSnapshotTable(image, header).Snapshots;
+    return Open(image, password, leaveOpen, depth: 0, snapshots[index]);
+  }
+
+  private static Qcow2Stream Open(Stream backing, string? password, bool leaveOpen, int depth, Qcow2Structures.Qcow2Snapshot? snapshot = null) {
     ArgumentNullException.ThrowIfNull(backing);
     var header = Qcow2Structures.ReadHeader(backing);
     Qcow2Structures.ValidateReadableProfile(header);
+    if (snapshot is { } s)
+      header = header with { L1TableOffset = s.L1TableOffset, L1Size = s.L1Size };
     var encryption = header.CryptMethod != Qcow2Structures.CryptNone ? Qcow2Encryption.Open(backing, header, password) : null;
+    Stream? parent = null;
     try {
-      var parent = header.HasBackingFile ? OpenBackingFile(backing, header, password, depth) : null;
-      return new Qcow2Stream(backing, header, leaveOpen, parent, encryption);
+      parent = header.HasBackingFile ? OpenBackingFile(backing, header, password, depth) : null;
+      var dataFile = header.ExternalData ? OpenDataFile(backing, header) : null;
+      return new Qcow2Stream(backing, header, leaveOpen, parent, encryption, dataFile, readOnly: snapshot != null);
     } catch {
+      parent?.Dispose();
       encryption?.Dispose();
       throw;
     }
+  }
+
+  /// <summary>
+  /// Opens the external data file the image's guest clusters live in (qcow2.txt, incompatible
+  /// feature bit 2): named by the data-file header extension, found relative to the image's
+  /// directory as QEMU finds it, and opened for writing when the image is.
+  /// </summary>
+  private static FileStream OpenDataFile(Stream image, in Qcow2Header header) {
+    var name = header.DataFileName;
+    if (string.IsNullOrEmpty(name))
+      throw new NotSupportedException("QCOW2: the image keeps its guest data in an external data file but does not name it.");
+    if (name.Contains(':') && !Path.IsPathRooted(name))
+      throw new NotSupportedException($"QCOW2: data file '{name}' is a protocol URL, not a file.");
+    if (image is not FileStream file)
+      throw new NotSupportedException($"QCOW2: the image keeps its guest data in '{name}'; open it from a file path so that file can be found.");
+    var directory = Path.GetDirectoryName(Path.GetFullPath(file.Name)) ?? ".";
+    var path = Path.IsPathRooted(name) ? name : Path.Combine(directory, name);
+    if (!File.Exists(path))
+      throw new InvalidDataException($"QCOW2: data file '{name}' was not found next to the image.");
+    return new FileStream(path, FileMode.Open, file.CanWrite ? FileAccess.ReadWrite : FileAccess.Read, FileShare.ReadWrite);
   }
 
   /// <summary>Opens the image's backing file, QCOW2 (recursively) or raw.</summary>
@@ -185,10 +260,12 @@ public sealed class Qcow2Stream : Stream {
   public override void Write(ReadOnlySpan<byte> buffer) {
     if (!CanWrite)
       throw new NotSupportedException(
-        "QCOW2 write access requires a flat image with 16-bit eager refcounts, no snapshots, " +
-        "no backing file, no encryption, and no incompatible or autoclear v3 features.");
+        "QCOW2 write access requires a writable image that is not marked corrupt, has no unknown " +
+        "incompatible or autoclear features, and, when encrypted, was opened with its password.");
     if (_position < 0 || _position > Length - buffer.Length)
       throw new EndOfStreamException("Write would extend beyond the fixed QCOW2 virtual disk size.");
+    if (!_refcountsTrusted)
+      RepairLazyRefcounts();
 
     var remaining = buffer.Length;
     var consumed = 0;
@@ -221,11 +298,15 @@ public sealed class Qcow2Stream : Stream {
       throw new NotSupportedException("QCOW2 virtual disk resizing is not implemented by this stream.");
   }
 
-  public override void Flush() => _backing.Flush();
+  public override void Flush() {
+    _dataFile?.Flush();
+    _backing.Flush();
+  }
 
   protected override void Dispose(bool disposing) {
     if (disposing) {
       _parent?.Dispose();
+      _dataFile?.Dispose();
       _encryption?.Dispose();
       if (!_leaveOpen)
         _backing.Dispose();
@@ -241,6 +322,8 @@ public sealed class Qcow2Stream : Stream {
     if ((entry & Qcow2Structures.CompressedFlag) != 0) {
       if (_encryption != null)
         throw new InvalidDataException("QCOW2: an encrypted image cannot hold compressed clusters.");
+      if (_dataFile != null)
+        throw new InvalidDataException("QCOW2: an image with an external data file cannot hold compressed clusters.");
       var cluster = new byte[_clusterSize];
       Qcow2Structures.InflateCompressedCluster(_backing, entry, _header.ClusterBits, _header.CompressionType, cluster);
       cluster.AsSpan(inClusterOffset, destination.Length).CopyTo(destination);
@@ -259,7 +342,7 @@ public sealed class Qcow2Stream : Stream {
       var zero = (uint)(bitmap >> 32);
       if ((allocated & zero) != 0)
         throw new InvalidDataException("QCOW2: a subcluster is marked both allocated and zero.");
-      if (allocated != 0 && hostOffset == 0)
+      if (allocated != 0 && hostOffset == 0 && !this.MapsToDataFileStart(entry))
         throw new InvalidDataException("QCOW2: allocated subclusters without a host cluster.");
       var done = 0;
       while (done < destination.Length) {
@@ -278,7 +361,7 @@ public sealed class Qcow2Stream : Stream {
 
     if (_header.Version >= 3 && (entry & Qcow2Structures.ZeroFlag) != 0)
       return;
-    if (hostOffset == 0) {
+    if (hostOffset == 0 && !this.MapsToDataFileStart(entry)) {
       if ((entry & Qcow2Structures.CopiedFlag) != 0)
         throw new InvalidDataException("QCOW2: self-contained standard cluster has copied flag but zero host offset.");
       this.ReadFromParent(guestOffset, destination);
@@ -288,18 +371,47 @@ public sealed class Qcow2Stream : Stream {
     this.ReadHost(hostOffset, guestOffset - inClusterOffset, inClusterOffset, destination);
   }
 
+  /// <summary>
+  /// Whether an entry with host offset zero is the cluster at offset zero of an external data
+  /// file rather than an unallocated one: there zero is a real offset, and a cluster in a data
+  /// file always has refcount one, so the copied flag tells the two apart (as QEMU reads it).
+  /// </summary>
+  private bool MapsToDataFileStart(ulong entry)
+    => _dataFile != null && (entry & Qcow2Structures.CopiedFlag) != 0;
+
   /// <summary>Reads guest bytes stored in the host cluster at <paramref name="hostCluster"/>, decrypting whole sectors when the image is encrypted.</summary>
   private void ReadHost(long hostCluster, long guestCluster, int inCluster, Span<byte> destination) {
+    if (_dataFile != null && hostCluster != guestCluster)
+      throw new InvalidDataException(
+        $"QCOW2: guest cluster at {guestCluster} maps to {hostCluster} in the external data file; the offsets must match.");
     if (_encryption == null) {
-      Qcow2Structures.ReadExactlyAt(_backing, checked(hostCluster + inCluster), destination);
+      this.ReadGuestStore(checked(hostCluster + inCluster), destination);
       return;
     }
     var start = inCluster & ~511;
     var end = (inCluster + destination.Length + 511) & ~511;
     var sectors = new byte[end - start];
-    Qcow2Structures.ReadExactlyAt(_backing, checked(hostCluster + start), sectors);
+    this.ReadGuestStore(checked(hostCluster + start), sectors);
     _encryption.Decrypt(hostCluster + start, guestCluster + start, sectors);
     sectors.AsSpan(inCluster - start, destination.Length).CopyTo(destination);
+  }
+
+  /// <summary>
+  /// Reads guest-cluster bytes from where they are stored. An external data file may end inside
+  /// its last cluster (a raw one is exactly as long as the guest disk); what lies past its end
+  /// reads as zeros, as QEMU reads it.
+  /// </summary>
+  private void ReadGuestStore(long offset, Span<byte> destination) {
+    if (_dataFile == null) {
+      Qcow2Structures.ReadExactlyAt(_backing, offset, destination);
+      return;
+    }
+    destination.Clear();
+    var available = (int)Math.Clamp(_dataFile.Length - offset, 0, destination.Length);
+    if (available == 0)
+      return;
+    _dataFile.Position = offset;
+    _dataFile.ReadExactly(destination[..available]);
   }
 
   /// <summary>Fills <paramref name="destination"/> from the backing file; zeros where it is shorter or absent.</summary>
@@ -311,55 +423,110 @@ public sealed class Qcow2Stream : Stream {
     _parent.ReadExactly(destination[..available]);
   }
 
+  /// <summary>
+  /// Writes into an image whose guest clusters live in an external data file: each cluster sits
+  /// at its own guest offset there and is not refcounted (qcow2.txt, incompatible bit 2), so a
+  /// write lands in place and an unallocated or zero cluster is materialised whole (zeros around
+  /// the written bytes, which keeps a raw data file a consistent image) and mapped to itself.
+  /// </summary>
+  private void WriteExternalGuestRange(long guestClusterIndex, int inClusterOffset, ReadOnlySpan<byte> source) {
+    var data = _dataFile!;
+    var l2TableOffset = EnsureExclusiveL2Table(guestClusterIndex);
+    var l2EntryOffset = checked(l2TableOffset + (guestClusterIndex % _l2Entries) * (long)_header.L2EntrySize);
+    var oldEntry = Qcow2Structures.ReadUInt64BigEndianAt(_backing, l2EntryOffset);
+    if ((oldEntry & Qcow2Structures.CompressedFlag) != 0)
+      throw new InvalidDataException("QCOW2: an image with an external data file cannot hold compressed clusters.");
+    ValidateStandardL2Entry(oldEntry);
+
+    var guestCluster = checked(guestClusterIndex * _clusterSize);
+    var hostOffset = Qcow2Structures.ReadClusterOffset(oldEntry);
+    if (hostOffset != 0 && hostOffset != guestCluster)
+      throw new InvalidDataException(
+        $"QCOW2: guest cluster at {guestCluster} maps to {hostOffset} in the external data file; the offsets must match.");
+    var zero = !_header.ExtendedL2 && _header.Version >= 3 && (oldEntry & Qcow2Structures.ZeroFlag) != 0;
+    if ((hostOffset != 0 || this.MapsToDataFileStart(oldEntry)) && !zero && _encryption == null && !_header.ExtendedL2) {
+      data.Position = checked(guestCluster + inClusterOffset);
+      data.Write(source);
+      if ((oldEntry & Qcow2Structures.CopiedFlag) == 0)
+        Qcow2Structures.WriteUInt64BigEndianAt(_backing, l2EntryOffset, oldEntry | Qcow2Structures.CopiedFlag);
+      return;
+    }
+
+    // Anything else is rewritten as a whole cluster as the guest sees it (subclusters from the
+    // backing file, zeros, or deciphered bytes), patched, enciphered for its offset, and mapped
+    // to itself with every subcluster allocated.
+    var cluster = new byte[_clusterSize];
+    ReadGuestRange(guestClusterIndex, 0, cluster);
+    source.CopyTo(cluster.AsSpan(inClusterOffset));
+    _encryption?.Encrypt(guestCluster, guestCluster, cluster);
+    var length = (int)Math.Min(_clusterSize, _header.VirtualSize - guestCluster);
+    if (_encryption != null)
+      length = (length + 511) & ~511;
+    data.Position = guestCluster;
+    data.Write(cluster, 0, length);
+    this.WriteMapping(l2EntryOffset, guestCluster);
+  }
+
+  /// <summary>Maps an L2 entry to the whole host cluster at <paramref name="hostOffset"/>, every subcluster allocated.</summary>
+  private void WriteMapping(long l2EntryOffset, long hostOffset) {
+    Qcow2Structures.WriteUInt64BigEndianAt(_backing, l2EntryOffset, (ulong)hostOffset | Qcow2Structures.CopiedFlag);
+    if (_header.ExtendedL2)
+      Qcow2Structures.WriteUInt64BigEndianAt(_backing, l2EntryOffset + 8, 0xFFFF_FFFFUL);
+  }
+
   private void WriteGuestRange(long guestClusterIndex, int inClusterOffset, ReadOnlySpan<byte> source) {
+    if (_dataFile != null) {
+      this.WriteExternalGuestRange(guestClusterIndex, inClusterOffset, source);
+      return;
+    }
     var l2TableOffset = EnsureExclusiveL2Table(guestClusterIndex);
     var l2Index = checked((int)(guestClusterIndex % _l2Entries));
-    var l2EntryOffset = checked(l2TableOffset + l2Index * 8L);
+    var l2EntryOffset = checked(l2TableOffset + l2Index * (long)_header.L2EntrySize);
     var oldEntry = Qcow2Structures.ReadUInt64BigEndianAt(_backing, l2EntryOffset);
 
-    if ((oldEntry & Qcow2Structures.CompressedFlag) == 0) {
+    // A cluster this image alone owns is rewritten where it is; a shared, compressed or
+    // unallocated one is copied out to a fresh cluster (copy-on-write: a backing file and a
+    // snapshot's or a compressed neighbour's bytes are never touched).
+    var compressed = (oldEntry & Qcow2Structures.CompressedFlag) != 0;
+    long oldHostOffset = 0;
+    var exclusive = false;
+    if (!compressed) {
       ValidateStandardL2Entry(oldEntry);
-      var oldHostOffset = Qcow2Structures.ReadClusterOffset(oldEntry);
+      oldHostOffset = Qcow2Structures.ReadClusterOffset(oldEntry);
       if (oldHostOffset != 0) {
         var refcount = GetRefcount(oldHostOffset);
         if (refcount == 0)
           throw new InvalidDataException("QCOW2: allocated guest cluster has a zero refcount.");
-        if (refcount == 1) {
-          if (_header.Version >= 3 && (oldEntry & Qcow2Structures.ZeroFlag) != 0) {
-            ZeroCluster(oldHostOffset);
-            Qcow2Structures.WriteUInt64BigEndianAt(
-              _backing,
-              l2EntryOffset,
-              (ulong)oldHostOffset | Qcow2Structures.CopiedFlag);
-          } else if ((oldEntry & Qcow2Structures.CopiedFlag) == 0) {
-            Qcow2Structures.WriteUInt64BigEndianAt(
-              _backing,
-              l2EntryOffset,
-              oldEntry | Qcow2Structures.CopiedFlag);
-          }
-          _backing.Position = checked(oldHostOffset + inClusterOffset);
-          _backing.Write(source);
-          return;
-        }
+        exclusive = refcount == 1;
       } else if ((oldEntry & Qcow2Structures.CopiedFlag) != 0) {
         throw new InvalidDataException("QCOW2: self-contained standard cluster has copied flag but zero host offset.");
       }
     }
 
-    var replacement = new byte[_clusterSize];
+    var zeroFlag = !_header.ExtendedL2 && _header.Version >= 3 && (oldEntry & Qcow2Structures.ZeroFlag) != 0;
+    if (exclusive && !zeroFlag && _encryption == null && !_header.ExtendedL2) {
+      if ((oldEntry & Qcow2Structures.CopiedFlag) == 0)
+        Qcow2Structures.WriteUInt64BigEndianAt(_backing, l2EntryOffset, oldEntry | Qcow2Structures.CopiedFlag);
+      _backing.Position = checked(oldHostOffset + inClusterOffset);
+      _backing.Write(source);
+      return;
+    }
+
+    // The whole cluster as the guest sees it (zeros, subclusters from the backing file,
+    // decompressed or deciphered bytes), patched, enciphered for where it lands.
+    var cluster = new byte[_clusterSize];
     if (inClusterOffset != 0 || source.Length != _clusterSize)
-      ReadGuestRange(guestClusterIndex, 0, replacement);
-    source.CopyTo(replacement.AsSpan(inClusterOffset));
+      ReadGuestRange(guestClusterIndex, 0, cluster);
+    source.CopyTo(cluster.AsSpan(inClusterOffset));
 
-    var newHostOffset = AllocateRefcountedCluster(clear: false);
-    _backing.Position = newHostOffset;
-    _backing.Write(replacement);
-    Qcow2Structures.WriteUInt64BigEndianAt(
-      _backing,
-      l2EntryOffset,
-      (ulong)newHostOffset | Qcow2Structures.CopiedFlag);
+    var target = exclusive ? oldHostOffset : AllocateRefcountedCluster(clear: false);
+    _encryption?.Encrypt(target, guestClusterIndex * _clusterSize, cluster);
+    _backing.Position = target;
+    _backing.Write(cluster);
+    this.WriteMapping(l2EntryOffset, target);
 
-    ReleaseEntryStorage(oldEntry);
+    if (!exclusive)
+      ReleaseEntryStorage(oldEntry);
   }
 
   private long EnsureExclusiveL2Table(long guestClusterIndex) {
@@ -453,9 +620,147 @@ public sealed class Qcow2Stream : Stream {
       throw new InvalidDataException("QCOW2: guest cluster is not cluster aligned.");
   }
 
-  private ushort GetRefcount(long hostOffset) {
-    if (_header.RefcountOrder != 4)
-      throw new NotSupportedException("QCOW2 mutation currently supports 16-bit refcounts only.");
+  /// <summary>
+  /// Brings the refcounts of an image left dirty by lazy refcounting back to what its tables
+  /// say, as <c>qemu-img check -r all</c> does, then clears the dirty bit: every host cluster is
+  /// counted once per L1 table (active and each snapshot's) that reaches it, plus the header,
+  /// L1 tables, snapshot table, refcount table and blocks and LUKS header; the copied flags of the
+  /// active tables are set where a count is one and cleared elsewhere.
+  /// </summary>
+  private void RepairLazyRefcounts() {
+    var counts = new Dictionary<long, ulong>();
+    void Count(long offset, long length) {
+      if (length <= 0) return;
+      for (var cluster = offset / _clusterSize; cluster <= (offset + length - 1) / _clusterSize; ++cluster)
+        counts[cluster] = counts.GetValueOrDefault(cluster) + 1;
+    }
+
+    Count(0, _clusterSize);
+    var l1Tables = new List<(long Offset, int Size)> { (_header.L1TableOffset, _header.L1Size) };
+    if (_header.SnapshotCount != 0) {
+      var (snapshots, tableBytes) = Qcow2Structures.ReadSnapshotTable(_backing, _header);
+      Count(_header.SnapshotsOffset, tableBytes);
+      l1Tables.AddRange(snapshots.Select(s => (s.L1TableOffset, s.L1Size)));
+    }
+    var l2 = new byte[_clusterSize];
+    foreach (var (l1Offset, l1Size) in l1Tables) {
+      Count(l1Offset, l1Size * 8L);
+      for (var i = 0; i < l1Size; ++i) {
+        var l2Offset = Qcow2Structures.ReadClusterOffset(Qcow2Structures.ReadUInt64BigEndianAt(_backing, l1Offset + i * 8L));
+        if (l2Offset == 0) continue;
+        Count(l2Offset, _clusterSize);
+        Qcow2Structures.ReadExactlyAt(_backing, l2Offset, l2);
+        for (var at = 0; at + _header.L2EntrySize <= l2.Length; at += _header.L2EntrySize) {
+          var entry = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(l2.AsSpan(at));
+          if ((entry & Qcow2Structures.CompressedFlag) != 0) {
+            var (offset, length) = Qcow2Structures.DecodeCompressedRange(entry, _header.ClusterBits, _backing.Length);
+            Count(offset, length);
+          } else if (_dataFile == null && Qcow2Structures.ReadClusterOffset(entry) is var host and not 0) {
+            Count(host, _clusterSize);
+          }
+        }
+      }
+    }
+    Count(_header.RefcountTableOffset, (long)_header.RefcountTableClusters * _clusterSize);
+    var tableEntries = (long)_header.RefcountTableClusters * _clusterSize / 8;
+    var blocks = new List<(long Index, long Offset)>();
+    for (var i = 0L; i < tableEntries; ++i) {
+      var block = Qcow2Structures.ReadRefcountBlockOffset(Qcow2Structures.ReadUInt64BigEndianAt(_backing, _header.RefcountTableOffset + i * 8));
+      if (block == 0) continue;
+      Count(block, _clusterSize);
+      blocks.Add((i, block));
+    }
+    if (_header.CryptMethod == Qcow2Structures.CryptLuks)
+      Count(_header.FdeOffset, _header.FdeLength);
+
+    // Every entry of every existing block gets its true count (zero where nothing points);
+    // a counted cluster no block covers gets a new block (which counts itself).
+    var perBlock = _header.RefcountEntriesPerBlock;
+    var covered = new HashSet<long>();
+    foreach (var (index, block) in blocks) {
+      for (var e = 0L; e < perBlock; ++e) {
+        var cluster = index * perBlock + e;
+        var want = counts.GetValueOrDefault(cluster);
+        if (ReadRefcountEntry(block, e) != want)
+          WriteRefcountEntry(block, e, want);
+        covered.Add(cluster);
+      }
+    }
+    foreach (var (cluster, count) in counts)
+      if (!covered.Contains(cluster))
+        SetRefcount(cluster * _clusterSize, count);
+
+    // The active tables' copied flags follow the counts.
+    for (var i = 0; i < _header.L1Size; ++i) {
+      var l1EntryOffset = _header.L1TableOffset + i * 8L;
+      var l1Entry = Qcow2Structures.ReadUInt64BigEndianAt(_backing, l1EntryOffset);
+      var l2Offset = Qcow2Structures.ReadClusterOffset(l1Entry);
+      if (l2Offset == 0) continue;
+      var fixedL1 = counts.GetValueOrDefault(l2Offset / _clusterSize) == 1
+        ? l1Entry | Qcow2Structures.CopiedFlag : l1Entry & ~Qcow2Structures.CopiedFlag;
+      if (fixedL1 != l1Entry) Qcow2Structures.WriteUInt64BigEndianAt(_backing, l1EntryOffset, fixedL1);
+      if (_dataFile != null) continue;
+      for (var at = 0; at + _header.L2EntrySize <= _clusterSize; at += _header.L2EntrySize) {
+        var entry = Qcow2Structures.ReadUInt64BigEndianAt(_backing, l2Offset + at);
+        var host = Qcow2Structures.ReadClusterOffset(entry);
+        if ((entry & Qcow2Structures.CompressedFlag) != 0 || host == 0) continue;
+        var fixedL2 = counts.GetValueOrDefault(host / _clusterSize) == 1
+          ? entry | Qcow2Structures.CopiedFlag : entry & ~Qcow2Structures.CopiedFlag;
+        if (fixedL2 != entry) Qcow2Structures.WriteUInt64BigEndianAt(_backing, l2Offset + at, fixedL2);
+      }
+    }
+
+    var incompatible = Qcow2Structures.ReadUInt64BigEndianAt(_backing, 72);
+    Qcow2Structures.WriteUInt64BigEndianAt(_backing, 72, incompatible & ~Qcow2Structures.IncompatibleDirty);
+    _backing.Flush();
+    _refcountsTrusted = true;
+  }
+
+  /// <summary>
+  /// Reads entry <paramref name="index"/> of the refcount block at <paramref name="blockOffset"/>:
+  /// 2^refcount_order bits each, big-endian from 8 bits up, packed from the least significant
+  /// bit of each byte below that (as QEMU packs them).
+  /// </summary>
+  private ulong ReadRefcountEntry(long blockOffset, long index) {
+    var bits = _header.RefcountBits;
+    if (bits >= 8) {
+      Span<byte> buffer = stackalloc byte[8];
+      var bytes = bits / 8;
+      Qcow2Structures.ReadExactlyAt(_backing, checked(blockOffset + index * bytes), buffer[..bytes]);
+      ulong value = 0;
+      for (var i = 0; i < bytes; ++i) value = (value << 8) | buffer[i];
+      return value;
+    }
+    Span<byte> one = stackalloc byte[1];
+    var perByte = 8 / bits;
+    Qcow2Structures.ReadExactlyAt(_backing, checked(blockOffset + index / perByte), one);
+    return (ulong)((one[0] >> (int)(index % perByte * bits)) & ((1 << bits) - 1));
+  }
+
+  private void WriteRefcountEntry(long blockOffset, long index, ulong value) {
+    var bits = _header.RefcountBits;
+    if (bits < 64 && value >> bits != 0)
+      throw new NotSupportedException($"QCOW2: refcount {value} does not fit the image's {bits}-bit refcounts.");
+    if (bits >= 8) {
+      Span<byte> buffer = stackalloc byte[8];
+      var bytes = bits / 8;
+      for (var i = bytes - 1; i >= 0; --i, value >>= 8) buffer[i] = (byte)value;
+      _backing.Position = checked(blockOffset + index * bytes);
+      _backing.Write(buffer[..bytes]);
+      return;
+    }
+    Span<byte> one = stackalloc byte[1];
+    var perByte = 8 / bits;
+    var at = checked(blockOffset + index / perByte);
+    Qcow2Structures.ReadExactlyAt(_backing, at, one);
+    var shift = (int)(index % perByte * bits);
+    var mask = ((1 << bits) - 1) << shift;
+    one[0] = (byte)((one[0] & ~mask) | ((int)value << shift));
+    _backing.Position = at;
+    _backing.Write(one);
+  }
+
+  private ulong GetRefcount(long hostOffset) {
     if ((hostOffset & (_clusterSize - 1L)) != 0)
       throw new InvalidDataException("QCOW2: refcount requested for an unaligned host cluster.");
 
@@ -475,10 +780,10 @@ public sealed class Qcow2Stream : Stream {
     if ((blockOffset & (_clusterSize - 1L)) != 0)
       throw new InvalidDataException("QCOW2: refcount block is not cluster aligned.");
 
-    return Qcow2Structures.ReadUInt16BigEndianAt(_backing, checked(blockOffset + blockIndex * 2));
+    return ReadRefcountEntry(blockOffset, blockIndex);
   }
 
-  private void SetRefcount(long hostOffset, ushort value) {
+  private void SetRefcount(long hostOffset, ulong value) {
     if ((hostOffset & (_clusterSize - 1L)) != 0)
       throw new InvalidDataException("QCOW2: refcount update targets an unaligned host cluster.");
 
@@ -486,7 +791,7 @@ public sealed class Qcow2Stream : Stream {
     var tableIndex = hostClusterIndex / _header.RefcountEntriesPerBlock;
     var blockIndex = hostClusterIndex % _header.RefcountEntriesPerBlock;
     var blockOffset = EnsureRefcountBlock(tableIndex);
-    Qcow2Structures.WriteUInt16BigEndianAt(_backing, checked(blockOffset + blockIndex * 2), value);
+    WriteRefcountEntry(blockOffset, blockIndex, value);
   }
 
   private long EnsureRefcountBlock(long tableIndex) {
@@ -533,7 +838,7 @@ public sealed class Qcow2Stream : Stream {
     var current = GetRefcount(hostOffset);
     if (current == 0)
       throw new InvalidDataException("QCOW2: attempted to release a cluster with zero refcount.");
-    SetRefcount(hostOffset, checked((ushort)(current - 1)));
+    SetRefcount(hostOffset, current - 1);
   }
 
   private void ReleaseEntryStorage(ulong entry) {

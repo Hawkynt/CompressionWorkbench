@@ -35,7 +35,7 @@ internal sealed record Reiser4ItemRef(Reiser4Key Key, ushort Plugin, ushort Flag
 
 /// <summary>One directory entry: the three key words its name produced, the name and its target.</summary>
 internal sealed record Reiser4DirEntry(ulong Ordering, ulong ObjectId, ulong Offset, byte[] Name, Reiser4Key Target) {
-  internal bool Hashed => (this.Ordering & Reiser4NameKeys.LongNameBit) != 0;
+  internal bool Hashed => Reiser4NameKeys.IsHashed(this.Ordering, this.ObjectId);
   internal bool IsDot => this.Name is [(byte)'.'];
   internal bool IsDotDot => this.Name is [(byte)'.', (byte)'.'];
 }
@@ -163,7 +163,8 @@ internal sealed class Reiser4Object {
 /// </remarks>
 internal sealed class Reiser4Volume : IDisposable {
 
-  internal const int BlockSize = 4096;
+  /// <summary>The block size of a default <c>mkfs.reiser4</c> volume, and the only one a Reiser4 kernel on a 4 KiB-page machine mounts.</summary>
+  internal const int DefaultBlockSize = 4096;
   internal const long MasterOffset = 65536;
   internal const ulong RootLocality = 0x29;
   internal const ulong RootObjectId = 0x2a;
@@ -174,7 +175,6 @@ internal sealed class Reiser4Volume : IDisposable {
   private const uint NodeMagic = 0x52344653;
   /// <summary>The magic a node41 (checksummed) node carries instead.</summary>
   internal const uint Node41Magic = 0x19051966;
-  private const int ItemHeaderBytes = 38;
 
   private readonly ImageAccessor _image;
   private Dictionary<ulong, byte[]> _replayed = [];
@@ -182,9 +182,11 @@ internal sealed class Reiser4Volume : IDisposable {
   internal bool Valid { get; }
   internal string Label { get; } = "";
   internal string UuidHex { get; } = "";
-  internal int VolumeBlockSize { get; } = BlockSize;
+  /// <summary>Where the fixed blocks sit for the block size the master superblock names.</summary>
+  internal Reiser4Layout Layout { get; } = Reiser4Layout.Default;
+  internal int BlockSize => this.Layout.BlockSize;
   internal long Length => this._image.Length;
-  internal ulong BlockCount => (ulong)(this._image.Length / BlockSize);
+  internal ulong BlockCount => (ulong)(this._image.Length / this.BlockSize);
 
   /// <summary>True when the whole tree was read and every object is one this profile carries.</summary>
   internal bool TreeValid { get; private set; }
@@ -199,6 +201,9 @@ internal sealed class Reiser4Volume : IDisposable {
   internal ushort NodePlugin { get; private set; }
   internal int NodeHeaderBytes => this.NodePlugin == 1 ? 32 : 28;
 
+  /// <summary>Whether the volume's keys are large (four words) or short (three), from the format40 flags.</summary>
+  internal Reiser4KeyShape Keys { get; private set; } = Reiser4KeyShape.Large;
+
   internal ushort TreeHeight { get; private set; }
 
   internal Dictionary<Reiser4Key, Reiser4Object> Objects { get; } = [];
@@ -212,12 +217,16 @@ internal sealed class Reiser4Volume : IDisposable {
     ArgumentNullException.ThrowIfNull(stream);
     if (stream.CanSeek) stream.Position = 0;
     this._image = new ImageAccessor(stream, leaveOpen);
-    if (this._image.Length < MasterOffset + BlockSize) return;
-    var master = this._image.Read(MasterOffset, BlockSize);
+    if (this._image.Length < MasterOffset + 512) return;
+    var master = this._image.Read(MasterOffset, 512);
     if (!master.AsSpan(0, MasterMagic.Length).SequenceEqual(MasterMagic)) return;
     this.Valid = true;
     var blockSize = BinaryPrimitives.ReadUInt16LittleEndian(master.AsSpan(18, 2));
-    if (blockSize is >= 512 and <= 8192) this.VolumeBlockSize = blockSize;
+    if (!Reiser4Layout.IsSupported(blockSize)) {
+      this.Problem = $"block size {blockSize} is not one mkfs.reiser4 makes";
+      return;
+    }
+    this.Layout = new Reiser4Layout(blockSize);
     this.UuidHex = Convert.ToHexString(master.AsSpan(20, 16));
     var label = master.AsSpan(36, 16);
     var nul = label.IndexOf((byte)0);
@@ -233,7 +242,7 @@ internal sealed class Reiser4Volume : IDisposable {
   /// <summary>A block as the volume holds it once the journal is replayed.</summary>
   internal byte[] ReadBlock(ulong block) {
     if (this._replayed.TryGetValue(block, out var replayed)) return replayed.ToArray();
-    return this._image.Read(checked((long)block * BlockSize), BlockSize);
+    return this._image.Read(checked((long)block * this.BlockSize), this.BlockSize);
   }
 
   /// <summary>Bytes of an item body.</summary>
@@ -243,25 +252,24 @@ internal sealed class Reiser4Volume : IDisposable {
   internal void CopyBlocks(ulong start, ulong count, Stream destination, long byteLimit) {
     for (ulong i = 0; i < count && byteLimit > 0; ++i) {
       var block = start + i;
-      var take = (int)Math.Min(BlockSize, byteLimit);
+      var take = (int)Math.Min(this.BlockSize, byteLimit);
       if (this._replayed.TryGetValue(block, out var replayed)) destination.Write(replayed, 0, take);
-      else this._image.CopyTo(checked((long)block * BlockSize), destination, take);
+      else this._image.CopyTo(checked((long)block * this.BlockSize), destination, take);
       byteLimit -= take;
     }
   }
 
   private string? Load() {
-    if (this.VolumeBlockSize != BlockSize) return "only 4096-byte blocks are read natively";
-    if (this.BlockCount <= 25) return "the image is too small for a format40 volume";
-    var replay = Reiser4Journal.Read(block => this._image.Read(checked((long)block * BlockSize), BlockSize), this.BlockCount, out var journalProblem);
+    if (this.BlockCount <= this.Layout.FirstData) return "the image is too small for a format40 volume";
+    var replay = Reiser4Journal.Read(block => this._image.Read(checked((long)block * this.BlockSize), this.BlockSize), this.Layout, this.BlockCount, out var journalProblem);
     if (replay is null) return journalProblem;
     this._replayed = replay.Blocks.ToDictionary(static pair => pair.Key, static pair => pair.Value);
     this.ReplayedTransactions = replay.Transactions;
 
-    var format = this.ReadBlock(17);
+    var format = this.ReadBlock(this.Layout.Format);
     if (!format.AsSpan(52, FormatMagic.Length).SequenceEqual(FormatMagic)) return "the format40 superblock is missing";
     var flags = BinaryPrimitives.ReadUInt64LittleEndian(format.AsSpan(72));
-    if ((flags & 1) == 0) return "the volume uses short keys";
+    this.Keys = Reiser4KeyShape.FromFormatFlags(flags);
     this.NodePlugin = (ushort)BinaryPrimitives.ReadUInt32LittleEndian(format.AsSpan(84));
     if (this.NodePlugin > 1) return $"node plugin {this.NodePlugin} is not supported";
     var root = BinaryPrimitives.ReadUInt64LittleEndian(format.AsSpan(16));
@@ -276,7 +284,7 @@ internal sealed class Reiser4Volume : IDisposable {
   }
 
   private string? Walk(ulong block, int expectedLevel, HashSet<ulong> visited, List<Reiser4ItemRef> items) {
-    if (block < 23 || block >= this.BlockCount) return $"a tree pointer names block {block}, outside the volume";
+    if (block < this.Layout.Root || block >= this.BlockCount) return $"a tree pointer names block {block}, outside the volume";
     if (!visited.Add(block)) return $"node {block} is reached twice";
     if (visited.Count > 16_000_000) return "the tree is larger than this reader walks";
     var node = this.ReadBlock(block);
@@ -289,14 +297,17 @@ internal sealed class Reiser4Volume : IDisposable {
     if (level == 0 || expectedLevel != 0 && level != expectedLevel) return $"node {block} sits at the wrong tree level";
     var count = BinaryPrimitives.ReadUInt16LittleEndian(node.AsSpan(2));
     var bodiesEnd = BinaryPrimitives.ReadUInt16LittleEndian(node.AsSpan(6));
-    if (count == 0 || count > (BlockSize - this.NodeHeaderBytes) / ItemHeaderBytes ||
-        bodiesEnd < this.NodeHeaderBytes || bodiesEnd > BlockSize - count * ItemHeaderBytes)
+    var keys = this.Keys;
+    var itemHeaderBytes = keys.ItemHeaderBytes;
+    if (count == 0 || count > (this.BlockSize - this.NodeHeaderBytes) / itemHeaderBytes ||
+        bodiesEnd < this.NodeHeaderBytes || bodiesEnd > this.BlockSize - count * itemHeaderBytes)
       return $"node {block} has a malformed header";
     var headers = new (Reiser4Key Key, ushort Offset, ushort Flags, ushort Plugin)[count];
     for (var i = 0; i < count; ++i) {
-      var at = BlockSize - (i + 1) * ItemHeaderBytes;
-      headers[i] = (Reiser4Key.Read(node.AsSpan(at)), BinaryPrimitives.ReadUInt16LittleEndian(node.AsSpan(at + 32)),
-        BinaryPrimitives.ReadUInt16LittleEndian(node.AsSpan(at + 34)), BinaryPrimitives.ReadUInt16LittleEndian(node.AsSpan(at + 36)));
+      var at = this.BlockSize - (i + 1) * itemHeaderBytes;
+      var tail = at + keys.KeyBytes;
+      headers[i] = (keys.Read(node.AsSpan(at)), BinaryPrimitives.ReadUInt16LittleEndian(node.AsSpan(tail)),
+        BinaryPrimitives.ReadUInt16LittleEndian(node.AsSpan(tail + 2)), BinaryPrimitives.ReadUInt16LittleEndian(node.AsSpan(tail + 4)));
       if (headers[i].Offset < this.NodeHeaderBytes || headers[i].Offset > bodiesEnd) return $"node {block} has an item outside its body area";
       if (i > 0 && headers[i].Key.CompareTo(headers[i - 1].Key) < 0) return $"node {block} holds items out of key order";
     }
@@ -384,7 +395,7 @@ internal sealed class Reiser4Volume : IDisposable {
       if (!byObjectId.TryGetValue(directoryId, out var owners) || owners.Count != 1) return "directory entries have no directory";
       foreach (var item in list) {
         var body = this.ReadBody(item);
-        if (DecodeEntries(body, item.Key, owners[0].Entries) is { } entryProblem) return entryProblem;
+        if (DecodeEntries(body, item.Key, owners[0].Entries, this.Keys) is { } entryProblem) return entryProblem;
       }
     }
 
@@ -416,41 +427,39 @@ internal sealed class Reiser4Volume : IDisposable {
       for (var at = 0; at < body.Length; at += 16) {
         var start = BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(at));
         var width = BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(at + 8));
-        if (width == 0 || start == 1 || start != 0 && (start < 25 || start >= this.BlockCount || width > this.BlockCount - start))
+        if (width == 0 || start == 1 || start != 0 && (start < this.Layout.FirstData || start >= this.BlockCount || width > this.BlockCount - start))
           return "an extent unit lies outside the volume or is unallocated";
-        expected = checked(expected + width * BlockSize);
+        expected = checked(expected + width * (ulong)this.BlockSize);
       }
     }
     return null;
   }
 
-  private static string? DecodeEntries(byte[] body, Reiser4Key itemKey, List<Reiser4DirEntry> into) {
+  private static string? DecodeEntries(byte[] body, Reiser4Key itemKey, List<Reiser4DirEntry> into, Reiser4KeyShape keys) {
     if (body.Length < 2) return "a directory item is truncated";
     var count = BinaryPrimitives.ReadUInt16LittleEndian(body);
-    var unitsStart = 2 + count * 26;
+    var unitHeaderBytes = keys.UnitHeaderBytes;
+    var targetBytes = keys.TargetBytes;
+    var unitsStart = 2 + count * unitHeaderBytes;
     if (count == 0 || unitsStart > body.Length) return "a directory item is truncated";
     for (var i = 0; i < count; ++i) {
-      var header = 2 + i * 26;
-      var ordering = BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(header));
-      var objectId = BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(header + 8));
-      var offset = BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(header + 16));
-      int unit = BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(header + 24));
-      int unitEnd = i + 1 < count ? BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(header + 26 + 24)) : body.Length;
-      if (unit < unitsStart || unitEnd < unit + 24 || unitEnd > body.Length) return "a directory unit lies outside its item";
+      var header = 2 + i * unitHeaderBytes;
+      var (ordering, objectId, offset) = keys.ReadEntryId(body.AsSpan(header));
+      int unit = BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(header + keys.EntryIdBytes));
+      int unitEnd = i + 1 < count ? BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(header + unitHeaderBytes + keys.EntryIdBytes)) : body.Length;
+      if (unit < unitsStart || unitEnd < unit + targetBytes || unitEnd > body.Length) return "a directory unit lies outside its item";
       if (i == 0 && (ordering != itemKey.Ordering || objectId != itemKey.ObjectId || offset != itemKey.Offset))
         return "a directory item's key is not its first entry's";
-      var targetWord0 = BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(unit));
-      var target = Reiser4Key.Of(targetWord0 >> 4, Reiser4Key.MinorStatData,
-        BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(unit + 8)), BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(unit + 16)), 0);
+      var target = keys.ReadTarget(body.AsSpan(unit));
       byte[] name;
-      if ((ordering & Reiser4NameKeys.LongNameBit) != 0) {
-        var stored = body.AsSpan(unit + 24, unitEnd - unit - 24);
+      if (Reiser4NameKeys.IsHashed(ordering, objectId)) {
+        var stored = body.AsSpan(unit + targetBytes, unitEnd - unit - targetBytes);
         var nul = stored.IndexOf((byte)0);
         if (nul <= 0) return "a long directory entry has no stored name";
         name = stored[..nul].ToArray();
       } else {
         name = Reiser4NameKeys.Unpack(ordering, objectId, offset) ?? [];
-        if (unitEnd != unit + 24) return "a short directory entry carries a stored name";
+        if (unitEnd != unit + targetBytes) return "a short directory entry carries a stored name";
       }
       if (name.Length == 0 || name.AsSpan().IndexOf((byte)'/') >= 0) return "a directory entry has an invalid name";
       into.Add(new Reiser4DirEntry(ordering, objectId, offset, name, target));
@@ -549,7 +558,7 @@ internal sealed class Reiser4Volume : IDisposable {
       for (var at = 0; at < body.Length && written < size; at += 16) {
         var start = BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(at));
         var width = BinaryPrimitives.ReadUInt64LittleEndian(body.AsSpan(at + 8));
-        var bytes = (long)Math.Min((ulong)(size - written), width * BlockSize);
+        var bytes = (long)Math.Min((ulong)(size - written), width * (ulong)this.BlockSize);
         if (start == 0) { Zeros(bytes); continue; }
         this.CopyBlocks(start, width, destination, bytes);
         written += bytes;
@@ -609,8 +618,8 @@ internal sealed class Reiser4Volume : IDisposable {
     var remaining = (long)file.Stat.Size;
     foreach (var (start, width) in this.ExtentUnits(file)) {
       if (remaining <= 0) yield break;
-      var bytes = (long)Math.Min((ulong)remaining, width * BlockSize);
-      if (start != 0) yield return ((long)start * BlockSize, bytes);
+      var bytes = (long)Math.Min((ulong)remaining, width * (ulong)this.BlockSize);
+      if (start != 0) yield return ((long)start * this.BlockSize, bytes);
       remaining -= bytes;
     }
   }
