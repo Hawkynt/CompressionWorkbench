@@ -704,7 +704,9 @@ internal static class BcacheFsKernel {
     var commandFile = Path.Combine(Path.GetDirectoryName(imagePath)!, $"gf-{Guid.NewGuid():N}.txt");
     File.WriteAllText(commandFile, commands.Replace("\r\n", "\n"));
     try {
-      var r = FsInteropToolbox.RunWsl(Env +
+      // Use software emulation for multi-member mounts to avoid intermittent hosted-runner mount refusals.
+      var backendSettings = imagePaths.Count > 1 ? "export LIBGUESTFS_BACKEND_SETTINGS=force_tcg; " : "";
+      var r = FsInteropToolbox.RunWsl(Env + backendSettings +
         $"timeout 900 guestfish {string.Join(" ", imagePaths.Select(p => "-a " + FsInteropToolbox.WinToWsl(p)))} -f {FsInteropToolbox.WinToWsl(commandFile)} 2>&1");
       var output = r.StdOut + "\n" + r.StdErr;
       TestContext.Out.WriteLine($"$ guestfish (kernel {_kernel}) exit {r.ExitCode}\n{output}");
