@@ -184,11 +184,13 @@ public sealed class ZipWriter : IDisposable {
           aesExtraField = ZipAesEncryption.BuildExtraField(method);
           storedMethod = ZipCompressionMethod.WinZipAes;
           break;
-        case ZipEncryptionMethod.PkwareStrongAes256:
-          compressedData = ZipStrongEncryption.Encrypt(compressedData, this._password!);
-          aesExtraField = ZipStrongEncryption.BuildExtraField(ZipStrongEncryption.AlgAes256);
+        case ZipEncryptionMethod.PkwareStrongAes256 or ZipEncryptionMethod.PkwareStrong3Des168: {
+          var algId = this._encryptionMethod == ZipEncryptionMethod.PkwareStrong3Des168 ? ZipStrongEncryption.Alg3Des168 : ZipStrongEncryption.AlgAes256;
+          compressedData = ZipStrongEncryption.Encrypt(compressedData, this._password!, algId);
+          aesExtraField = ZipStrongEncryption.BuildExtraField(algId);
           strongFlag = ZipStrongEncryption.FlagStrongEncryption;
           break;
+        }
         case ZipEncryptionMethod.PkzipTraditional:
           compressedData = ZipTraditionalEncryption.Encrypt(compressedData, this._password!, crc);
           break;
@@ -242,11 +244,13 @@ public sealed class ZipWriter : IDisposable {
           aesExtraField = ZipAesEncryption.BuildExtraField(method);
           storedMethod = ZipCompressionMethod.WinZipAes;
           break;
-        case ZipEncryptionMethod.PkwareStrongAes256:
-          compressedData = ZipStrongEncryption.Encrypt(compressedData, this._password!);
-          aesExtraField = ZipStrongEncryption.BuildExtraField(ZipStrongEncryption.AlgAes256);
+        case ZipEncryptionMethod.PkwareStrongAes256 or ZipEncryptionMethod.PkwareStrong3Des168: {
+          var algId = this._encryptionMethod == ZipEncryptionMethod.PkwareStrong3Des168 ? ZipStrongEncryption.Alg3Des168 : ZipStrongEncryption.AlgAes256;
+          compressedData = ZipStrongEncryption.Encrypt(compressedData, this._password!, algId);
+          aesExtraField = ZipStrongEncryption.BuildExtraField(algId);
           strongFlag = ZipStrongEncryption.FlagStrongEncryption;
           break;
+        }
         case ZipEncryptionMethod.PkzipTraditional:
           compressedData = ZipTraditionalEncryption.Encrypt(compressedData, this._password!, crc32);
           break;
