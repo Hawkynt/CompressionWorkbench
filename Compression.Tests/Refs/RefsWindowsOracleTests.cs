@@ -189,14 +189,15 @@ public sealed class RefsWindowsOracleTests {
         var replacement = new byte[length];
         new Random(length).NextBytes(replacement);
         using (var stream = File.Open(copy, FileMode.Open, FileAccess.ReadWrite)) {
-          // Proven layouts must apply; the refusal left (3.7 integrity growth past what the
-          // record's leaf holds) must leave the image unchanged.
+          // Proven layouts must apply; the refusal left (on 3.7 integrity, the grown file's
+          // extents moved to a page, which a further replacement does not rewrite) must leave
+          // the image unchanged.
           if (volume != "windows-2022-default") {
             var before = SHA256.HashData(stream);
             stream.Position = 0;
             try {
               descriptor.Add(stream, [Compression.Registry.ArchiveInputInfo.InMemory("replace-me.bin", replacement)]);
-            } catch (NotSupportedException refused) when (volume == "windows-2022-integrity" && length == 300000) {
+            } catch (NotSupportedException refused) when (volume == "windows-2022-integrity" && length == 20000) {
               TestContext.Out.WriteLine($"{volume}: resize to {length} refused: {refused.Message}");
               stream.Position = 0;
               Assert.That(SHA256.HashData(stream), Is.EqualTo(before), "a refused resize leaves the image unchanged");
@@ -581,6 +582,37 @@ public sealed class RefsWindowsOracleTests {
       });
     } finally {
       try { Directory.Delete(outDir, recursive: true); } catch { /* best effort */ }
+      File.Delete(copy);
+    }
+  }
+
+  [Test, Category("ExternalFsInterop")]
+  public void GivenTheMegabyteFile_WhenRemoved_ThenItsClustersAndAnyExtentPageAreReleased([ValueSource(nameof(Volumes))] string volume) {
+    // data-1m.bin: on the 3.7 integrity volume Windows keeps its 256 checksummed entries in a page.
+    var oracle = Load(volume);
+    var copy = Path.Combine(Path.GetTempPath(), "cwb_refs_rmpage_" + Guid.NewGuid().ToString("N")[..8] + ".refs");
+    File.Copy(ImagePath(oracle), copy);
+    try {
+      IReadOnlyList<ulong> page;
+      using (var s = File.OpenRead(copy)) {
+        var md = RefsMetadataReader.Open(s);
+        var row = md.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(md, ""), true)
+          .Single(static r => r.Key.Length > 4 && System.Text.Encoding.Unicode.GetString(r.Key, 4, r.Key.Length - 4) == "data-1m.bin");
+        page = RefsExtentLeaf.IndirectPage(row.Value).Select(md.TranslateVirtualLcn).ToList();
+      }
+      if (volume == "windows-2022-integrity") Assert.That(page, Is.Not.Empty, "the extents live in a page");
+      using (var stream = File.Open(copy, FileMode.Open, FileAccess.ReadWrite))
+        new RefsFormatDescriptor().Remove(stream, ["data-1m.bin"]);
+      using var check = File.OpenRead(copy);
+      var metadata = RefsMetadataReader.Open(check);
+      var graph = new RefsMetadataGraph(check, metadata);
+      Assert.Multiple(() => {
+        Assert.That(graph.FindStaleReferences(), Is.Empty);
+        Assert.That(new RefsNamespaceReader(metadata).ReadAll().Any(static f => f.Path == "data-1m.bin"), Is.False);
+        if (page.Count > 0)
+          Assert.That(new RefsAllocatorWriter(metadata, graph, RefsAllocatorTier.Medium, physicalAddressing: true).AreAllocated(page, expectedAllocated: false), Is.True, "the extent page is released");
+      });
+    } finally {
       File.Delete(copy);
     }
   }
