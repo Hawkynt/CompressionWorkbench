@@ -31,7 +31,7 @@ internal sealed class RefsMetadataPageAllocation {
   public IReadOnlyList<ulong> VirtualOf(int page) => this._pages[page].Virtual;
 
   /// <summary>Plans <paramref name="count"/> free pages next to <paramref name="nearPage"/> (its physical clusters); refuses when there are not enough.</summary>
-  public static RefsMetadataPageAllocation Plan(RefsMetadataReader metadata, RefsMetadataGraph graph, IReadOnlyList<ulong> nearPage, int count = 1) {
+  public static RefsMetadataPageAllocation Plan(RefsMetadataReader metadata, RefsMetadataGraph graph, IReadOnlyList<ulong> nearPage, int count = 1, IReadOnlyCollection<ulong>? exclude = null) {
     var pageClusters = Math.Max(1, metadata.PageSize / metadata.ClusterSize);
     var allocator = RefsAllocatorWriter.WindowsMedium(metadata, graph, nearPage)
       ?? throw new NotSupportedException("ReFS: the volume's Medium Allocator is not one this editor writes.");
@@ -42,6 +42,8 @@ internal sealed class RefsMetadataPageAllocation {
          candidate + (ulong)pageClusters <= rowStart + rowLength && pages.Count < count; candidate += (ulong)pageClusters) {
       var run = Enumerable.Range(0, pageClusters).Select(i => candidate + (ulong)i).ToList();
       if (!run.All(allocator.CoversPhysical) || !allocator.AreAllocated(run, expectedAllocated: false)) continue;
+      // Clusters the same edit claims for something else (a file's new run) are passed over.
+      if (exclude is not null && run.Any(exclude.Contains)) continue;
       var virtualLcns = new List<ulong>();
       foreach (var p in run) {
         if (!metadata.TryPhysicalToVirtualLcn(p, out var v)) throw new NotSupportedException("ReFS: a new page has no virtual address.");

@@ -554,6 +554,37 @@ public sealed class RefsWindowsOracleTests {
     return bytes;
   }
 
+  [Test, Category("ExternalFsInterop")]
+  public void GivenAFileGrownPastItsRecord_WhenRead_ThenEveryFileMatches([ValueSource(nameof(Volumes))] string volume) {
+    // 300 000 bytes: on the 3.7 integrity volume the entries (with a CRC32C per cluster) outgrow
+    // the record's leaf and move to a page of their own; elsewhere the leaf takes them.
+    var oracle = Load(volume);
+    var copy = Path.Combine(Path.GetTempPath(), "cwb_refs_page_" + Guid.NewGuid().ToString("N")[..8] + ".refs");
+    File.Copy(ImagePath(oracle), copy);
+    var outDir = Path.Combine(Path.GetTempPath(), "cwb_refs_page_x_" + Guid.NewGuid().ToString("N")[..8]);
+    try {
+      var descriptor = new RefsFormatDescriptor();
+      var grown = Pattern(300000);
+      var expected = oracle.Files.ToDictionary(static f => f.Path, static f => f.Sha256);
+      expected["replace-me.bin"] = Convert.ToHexStringLower(SHA256.HashData(grown));
+      using (var stream = File.Open(copy, FileMode.Open, FileAccess.ReadWrite))
+        descriptor.Add(stream, [Compression.Registry.ArchiveInputInfo.InMemory("replace-me.bin", grown)]);
+      using var check = File.OpenRead(copy);
+      var metadata = RefsMetadataReader.Open(check);
+      Assert.That(new RefsMetadataGraph(check, metadata).FindStaleReferences(), Is.Empty);
+      Assert.That(StaleClusterChecksums(check), Is.Empty, "integrity-stream cluster checksums");
+      check.Position = 0;
+      descriptor.Extract(check, outDir, null, null);
+      Assert.Multiple(() => {
+        foreach (var (path, sha) in expected)
+          Assert.That(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(outDir, path.Replace('/', Path.DirectorySeparatorChar))))), Is.EqualTo(sha), path);
+      });
+    } finally {
+      try { Directory.Delete(outDir, recursive: true); } catch { /* best effort */ }
+      File.Delete(copy);
+    }
+  }
+
   private static readonly string[] Edits = ["none", "overwrite", "grow", "shrink", "rename", "rename-unicode", "remove", "add", "mkdir", "add-many", "remove-many", "rename-many", "mkdir-many", "grow-many"];
 
   [Test, Category("ExternalFsInterop")]
