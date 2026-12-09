@@ -75,9 +75,9 @@ Front-ends were resolved to the formats they list, and those formats were checke
 | **Total** | **134** | **58** | **47** | **7** |
 
 Six of the 50 missing formats could not be identified (IZArc's ENC and MBF; QuickZip's Czip,
-LZA, RS and SGX), so they have no catalogue row. Of the 47 packers, seven have an
-`ExecutablePackerHandler` but no descriptor (BeRoEXEPacker, RLPack, WinUpack, PECompact,
-eXPressor, exe32pack, NeoLite). The catalogue counts them as `MISSING` because it maps
+LZA, RS and SGX), so they have no catalogue row. Of the 47 packers, three have an
+`ExecutablePackerHandler` but no descriptor (eXPressor, exe32pack, NeoLite); BeRoEXEPacker,
+RLPack, WinUpack and PECompact are listed through descriptors over their handlers. The catalogue counts them as `MISSING` because it maps
 descriptors only.
 
 ### Ranked gaps
@@ -90,7 +90,7 @@ rare. Ties are broken by the number of catalogue sources. The first 30 rows:
 | 1 | ZIP | PARTIAL | 3 | Done: WinZip JPEG (96) is read (a WinZip 21 sample) and written (unar extracts ours); WinZip MP3 (94) is read and written (a WinZip 21 sample and packMP3 output). WavPack (97) is read only, with no WinZip-written sample. Certificate, 3DES and RC2 strong encryption need SecureZIP samples. |
 | 2 | NSIS | PARTIAL | 3 | Creation uses externally supplied NSIS 3 Unicode stubs; zlib, bzip2 and LZMA, solid or not, are verified with the original stubs and 7-Zip. Uninstallers and custom scripts are not written. |
 | 3 | UPX | PARTIAL (read-only) | 3 | Writing refused: provable output needs UPX's GPL loader stubs. |
-| 4 | PECompact | MISSING | 3 | The handler decompresses the LZMA payload (125 of 127 PackingData samples; code byte-identical for 102 of 107 originals, layout in [PECOMPACT-ON-DISK](../PECOMPACT-ON-DISK.md)). Wrap it in a descriptor; the two samples with a non-aPLib data block are refused. |
+| 4 | PECompact | PARTIAL (read-only) | 3 | Done: the PeCompact descriptor lists what the handler recovers (125 of 127 PackingData samples decompress; code byte-identical for 102 of 107 originals, layout in [PECOMPACT-ON-DISK](../PECOMPACT-ON-DISK.md)). The two samples with a non-aPLib data block are refused; packing is not a goal. |
 | 5 | ACE | PARTIAL | 2 | The writer lacks the ACE 2.0 SOUND/PIC modes. Oracle: unace, acefile (BSD-2). |
 | 6 | StuffIt | PARTIAL | 2 | Every compression method reads: method 6 (fixed Huffman) passes the stored CRC-16 of a StuffIt 1.x archive and equals StuffIt-Go's output, method 8 (MW) is verified with unar on StuffIt 1.x archives; segmented sets are read and written, verified with unar on our own sets (no real sample); method 14 is read and verified with unar; classic DES and StuffIt 5 RC4 reads and writes are proven. Rung 1: XADMaster (LGPL); oracle: unar. |
 | 7 | StuffIt X | PARTIAL | 2 | Method 7 (JPEG recompression) and AES, Blowfish, DES and RC4 encryption are read: StuffIt Deluxe's own archives restore testfile.jpg byte for byte and open with their password (rung 1: KaitoKit, MIT; unar decodes neither). Neither is written. Archives with a recovery record are refused; their layout is measured in [STUFFITX-RECOVERY-ON-DISK](../STUFFITX-RECOVERY-ON-DISK.md). Every other coding is read and the writer stores or codes Deflate, Brimstone, Darkhorse, Cyanide, Blend, Obscured and Iron streams, optionally behind the English or x86 preprocessor, all verified with unar. Rung 1: XADMaster (LGPL); oracle: unar. |
@@ -110,9 +110,9 @@ rare. Ties are broken by the number of catalogue sources. The first 30 rows:
 | 21 | PESpin | MISSING | 2 | Runtime protector: detection is the ceiling; needs samples. |
 | 22 | PEtite | PARTIAL (read-only) | 2 | Rebuild imports, relocations and OEP. |
 | 23 | PKLITE (DOS) | PARTIAL (read-only) | 2 | The read side is real. |
-| 24 | RLPack | MISSING | 2 | The handler already unpacks it; wrap it in a descriptor. |
+| 24 | RLPack | PARTIAL (read-only) | 2 | Done: the RlPack descriptor lists what the handler recovers; packing is not a goal. |
 | 25 | Themida | PARTIAL (read-only) | 2 | Virtualising protector: detection is the honest ceiling. |
-| 26 | WinUpack | MISSING | 2 | The handler already unpacks it; wrap it in a descriptor. |
+| 26 | WinUpack | PARTIAL (read-only) | 2 | Done: the WinUpack descriptor lists what the handler recovers; packing is not a goal. |
 | 27 | VMProtect | PARTIAL (read-only) | 2 | Virtualising protector: detection is the honest ceiling. |
 | 28 | FreeArc | PARTIAL | 1 | mm and external compressors; FreeArc (GPL) is an oracle only. |
 | 29 | Compact Pro | PARTIAL | 1 | Multi-volume archives; encrypted entries are read but not written (no producer accepts ours); decryption verified against MacExtract (rev 4b507c2…) only; no real Compact Pro-encrypted sample. |
