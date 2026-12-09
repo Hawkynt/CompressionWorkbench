@@ -188,11 +188,12 @@ public static class CloneCdWriter {
   }
 
   /// <summary>
-  /// ECMA-130 22.2: a flag of at least 150 sections (or the whole pause when longer) ends on the first section with
-  /// user data of every track, and on the first section of each lead-out.
+  /// ECMA-130 22.2: a flag of 150 sections (as many as the pause has when it is longer) ends on the first section
+  /// with user data of every track, and on the first section of each lead-out. A pressed disc's 150-section pause
+  /// therefore starts with one section whose P is zero.
   /// </summary>
   private static List<(int From, int To)> FlagRanges(List<Placed> tracks, Dictionary<int, int> leadOuts) {
-    var ranges = tracks.Select(t => (t.Index1 - Math.Max(FlagSections - 1, t.Pregap), t.Index1)).ToList();
+    var ranges = tracks.Select(t => (t.Index1 - Math.Max(FlagSections, t.Pregap) + 1, t.Index1)).ToList();
     ranges.AddRange(leadOuts.Values.Select(l => (l - (FlagSections - 1), l)));
     return ranges;
   }
@@ -229,10 +230,12 @@ public static class CloneCdWriter {
         entries.Add(Entry(session.Key, t.Number, 1, Control(t.Kind), 0, 0, 0, -PregapFrames, 0, m, s, f));
       }
       if (session.Key != sessions[^1].Key) {
-        // B0 (ADR 5): where the next program area starts, and the outermost lead-out a disc may have.
+        // B0 (ADR 5): where the next program area starts, and the outermost lead-out of the disc. The disc is
+        // complete, so that is the last session's lead-out, as on a pressed Enhanced CD.
         var next = tracks.First(t => t.Session == session.Key + 1);
         var (am, asec, af) = Msf(next.Index0 + PregapFrames);
-        entries.Add(Entry(session.Key, 0xB0, 5, Control(last.Kind), am, asec, af, next.Index0, 1, 79, 59, 74));
+        var (om, os, of) = Msf(leadOuts[sessions[^1].Key] + PregapFrames);
+        entries.Add(Entry(session.Key, 0xB0, 5, Control(last.Kind), am, asec, af, next.Index0, 1, om, os, of));
       }
     }
 
