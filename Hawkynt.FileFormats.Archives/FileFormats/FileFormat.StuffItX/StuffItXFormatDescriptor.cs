@@ -40,7 +40,7 @@ public sealed class StuffItXFormatDescriptor : IFormatDescriptor, IArchiveFormat
     "Brimstone, Cyanide, Darkhorse, Deflate, Blend, Iron and stored streams, also behind the English " +
     "and x86 preprocessors and behind AES, Blowfish, DES or RC4 encryption, each checked against its CRC-32; " +
     "written stored, Deflate-, Brimstone-, Darkhorse-, Cyanide-, Blend-, Obscured- or Iron-coded, optionally " +
-    "behind the English or x86 preprocessor. Method 7 (JPEG recompression) restores the original JPEG file.";
+    "behind the English or x86 preprocessor, and with a password behind AES-256, Blowfish, DES or RC4. Method 7 (JPEG recompression) restores the original JPEG file.";
 
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
     using var r = new StuffItXReader(stream, leaveOpen: true, password);
@@ -59,8 +59,13 @@ public sealed class StuffItXFormatDescriptor : IFormatDescriptor, IArchiveFormat
 
   public void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options) {
     ArgumentNullException.ThrowIfNull(inputs);
-    if (!string.IsNullOrEmpty(options.Password))
-      throw new NotSupportedException("StuffIt X encryption is not written: its scheme is not known.");
+    var cipher = (options.EncryptionMethod ?? "aes").Trim().ToLowerInvariant() switch {
+      "" or "aes" or "aes256" or "aes-256" => StuffItXCipher.Aes256,
+      "blowfish" => StuffItXCipher.Blowfish,
+      "des" => StuffItXCipher.Des,
+      "rc4" => StuffItXCipher.Rc4,
+      var c => throw new NotSupportedException($"StuffIt X cipher '{c}' is not written (aes, blowfish, des, rc4)."),
+    };
     var name = (options.MethodName ?? "deflate").Trim().ToLowerInvariant();
     var preprocess = StuffItXPreprocess.None;
     if (name.EndsWith("+x86", StringComparison.Ordinal)) {
@@ -82,6 +87,7 @@ public sealed class StuffItXFormatDescriptor : IFormatDescriptor, IArchiveFormat
       var m => throw new NotSupportedException($"StuffIt X method '{m}' is not written (deflate, brimstone, darkhorse, cyanide, blend, obscured, iron, store; append +english or +x86 for a preprocessor)."),
     };
     StuffItXWriter.Write(output, inputs.Select(i => new StuffItXWriter.Input(i.ArchiveName, i.IsDirectory ? null : i.ReadContent(),
-      i.Metadata?.LastWriteTimeUtc?.UtcDateTime)), compression, preprocess);
+      i.Metadata?.LastWriteTimeUtc?.UtcDateTime)), compression, preprocess,
+      string.IsNullOrEmpty(options.Password) ? null : options.Password, cipher);
   }
 }

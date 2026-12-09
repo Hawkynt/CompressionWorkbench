@@ -32788,7 +32788,18 @@ Implements `IDisposable`.
 
 ### Namespace `FileFormat.StuffItX`
 
-[`StuffItXCompression`](#stuffitxcompression) · [`StuffItXEntry`](#stuffitxentry) · [`StuffItXFormatDescriptor`](#stuffitxformatdescriptor) · [`StuffItXPreprocess`](#stuffitxpreprocess) · [`StuffItXReader`](#stuffitxreader) · [`StuffItXWriter`](#stuffitxwriter) · [`StuffItXWriter.Input`](#stuffitxwriterinput)
+[`StuffItXCipher`](#stuffitxcipher) · [`StuffItXCompression`](#stuffitxcompression) · [`StuffItXEntry`](#stuffitxentry) · [`StuffItXFormatDescriptor`](#stuffitxformatdescriptor) · [`StuffItXPreprocess`](#stuffitxpreprocess) · [`StuffItXReader`](#stuffitxreader) · [`StuffItXWriter`](#stuffitxwriter) · [`StuffItXWriter.Input`](#stuffitxwriterinput)
+
+#### `StuffItXCipher`
+
+The cipher `StuffItXWriter` puts over a password-protected stream.
+
+| Value | Numeric | Summary |
+| --- | --- | --- |
+| `Aes256` | `0` | Cipher 0 with a 32-byte key. |
+| `Blowfish` | `1` | Cipher 1 with a 16-byte key. |
+| `Des` | `2` | Cipher 2 (single DES, 8-byte key). |
+| `Rc4` | `3` | Cipher 3 with a 64-byte key. |
 
 #### `StuffItXCompression`
 
@@ -32881,7 +32892,7 @@ Writes StuffIt X (.sitx) archives: one solid data stream holding every file's da
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Write` | `static void Write(Stream output, IEnumerable<Input> inputs, StuffItXCompression compression = 1, StuffItXPreprocess preprocess = 0)` | Writes a StuffIt X archive of `inputs`. |
+| `Write` | `static void Write(Stream output, IEnumerable<Input> inputs, StuffItXCompression compression = 1, StuffItXPreprocess preprocess = 0, string password = null, StuffItXCipher cipher = 0)` | Writes a StuffIt X archive of `inputs`. |
 
 #### `StuffItXWriter.Input`
 

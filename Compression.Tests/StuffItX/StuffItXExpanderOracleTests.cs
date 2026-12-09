@@ -36,14 +36,24 @@ public class StuffItXExpanderOracleTests {
   /// which may pick Cyanide) with "stuffit_format_err", so those are not in the set.
   /// </summary>
   internal static IEnumerable<Case> Set() {
-    foreach (var c in new[] { StuffItXCompression.Store, StuffItXCompression.Deflate, StuffItXCompression.Darkhorse,
-               StuffItXCompression.Brimstone, StuffItXCompression.Iron, StuffItXCompression.Obscured })
+    var coders = new[] { StuffItXCompression.Store, StuffItXCompression.Deflate, StuffItXCompression.Darkhorse,
+      StuffItXCompression.Brimstone, StuffItXCompression.Iron, StuffItXCompression.Obscured };
+    foreach (var c in coders)
       yield return new($"plain-{c}".ToLowerInvariant(), () => Write(c));
+    // Every cipher over a stored and a coded stream, and AES-256 over every coder.
+    foreach (var cipher in Enum.GetValues<StuffItXCipher>())
+      foreach (var c in new[] { StuffItXCompression.Store, StuffItXCompression.Deflate })
+        yield return new($"{cipher}-{c}".ToLowerInvariant(), () => Write(c, Password, cipher), Password);
+    foreach (var c in coders.Except([StuffItXCompression.Store, StuffItXCompression.Deflate]))
+      yield return new($"aes256-{c}".ToLowerInvariant(), () => Write(c, Password, StuffItXCipher.Aes256), Password);
   }
 
-  internal static byte[] Write(StuffItXCompression compression) {
+  /// <summary>The password of the protected archives in the set.</summary>
+  internal const string Password = "s3cret pass";
+
+  internal static byte[] Write(StuffItXCompression compression, string? password = null, StuffItXCipher cipher = StuffItXCipher.Aes256) {
     using var ms = new MemoryStream();
-    StuffItXWriter.Write(ms, Inputs(), compression);
+    StuffItXWriter.Write(ms, Inputs(), compression, StuffItXPreprocess.None, password, cipher);
     return ms.ToArray();
   }
 
