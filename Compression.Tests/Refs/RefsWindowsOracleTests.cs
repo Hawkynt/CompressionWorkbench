@@ -554,6 +554,46 @@ public sealed class RefsWindowsOracleTests {
     return bytes;
   }
 
+  [Category("ExternalFsInterop")]
+  [TestCase(1500)]
+  [TestCase(3)]
+  [TestCase(1)]
+  public void GivenASmallFileOfMany_WhenReplaced_ThenEveryFileMatches(int length) {
+    // On ReFS 3.14 "many"'s small files are kept in their rows; 1 500 bytes stays there, as on
+    // Windows Server 2025, and so does a shorter file.
+    foreach (var volume in Volumes) {
+      var oracle = Load(volume);
+      var copy = Path.Combine(Path.GetTempPath(), "cwb_refs_res_" + Guid.NewGuid().ToString("N")[..8] + ".refs");
+      File.Copy(ImagePath(oracle), copy);
+      var outDir = Path.Combine(Path.GetTempPath(), "cwb_refs_res_x_" + Guid.NewGuid().ToString("N")[..8]);
+      try {
+        var data = Pattern(length);
+        var expected = oracle.Files.ToDictionary(static f => f.Path, static f => f.Sha256);
+        expected["many/f021.txt"] = Convert.ToHexStringLower(SHA256.HashData(data));
+        bool wasResident;
+        using (var stream = File.Open(copy, FileMode.Open, FileAccess.ReadWrite)) {
+          wasResident = new RefsNamespaceReader(RefsMetadataReader.Open(stream)).ReadAll().Single(static f => f.Path == "many/f021.txt").IsResident;
+          stream.Position = 0;
+          new RefsFormatDescriptor().Add(stream, [Compression.Registry.ArchiveInputInfo.InMemory("many/f021.txt", data)]);
+        }
+        using var check = File.OpenRead(copy);
+        var metadata = RefsMetadataReader.Open(check);
+        Assert.That(new RefsMetadataGraph(check, metadata).FindStaleReferences(), Is.Empty, volume);
+        if (wasResident)
+          Assert.That(new RefsNamespaceReader(metadata).ReadAll().Single(static f => f.Path == "many/f021.txt").IsResident, Is.True, $"{volume}: kept in its row");
+        check.Position = 0;
+        new RefsFormatDescriptor().Extract(check, outDir, null, null);
+        Assert.Multiple(() => {
+          foreach (var (path, sha) in expected)
+            Assert.That(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(outDir, path.Replace('/', Path.DirectorySeparatorChar))))), Is.EqualTo(sha), $"{volume}: {path}");
+        });
+      } finally {
+        try { Directory.Delete(outDir, recursive: true); } catch { /* best effort */ }
+        File.Delete(copy);
+      }
+    }
+  }
+
   private static readonly string[] Edits = ["none", "overwrite", "grow", "shrink", "rename", "rename-unicode", "remove", "add", "mkdir", "add-many", "remove-many", "rename-many", "mkdir-many", "grow-many"];
 
   [Test, Category("ExternalFsInterop")]
