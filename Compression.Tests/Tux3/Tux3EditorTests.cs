@@ -137,7 +137,7 @@ public sealed class Tux3EditorTests {
     var original = image.ToArray();
     var descriptor = new Tux3FormatDescriptor();
     Assert.Multiple(() => {
-      Assert.Throws<FileNotFoundException>(() => descriptor.Remove(image, ["no/such/file"]));
+      Assert.DoesNotThrow(() => descriptor.Remove(image, ["no/such/file", "sizes/no-such-file"]), "a name nothing has is passed over");
       Assert.Throws<InvalidDataException>(() => descriptor.Add(image, [ArchiveInputInfo.InMemory("sizes", [1])]), "a file over a directory");
       using var copy = new MemoryStream();
       Assert.Throws<IOException>(() => descriptor.Rename(image, copy, [new ArchiveRename("sizes/f1", "sizes/f100")]), "a taken name");

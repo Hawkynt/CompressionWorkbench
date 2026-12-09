@@ -53,9 +53,10 @@ internal sealed class Tux3Editor {
   private ulong _nextInum;
 
   /// <summary>Opens <paramref name="image" /> for editing; <paramref name="nowNanoseconds" /> is the time edits are stamped with.</summary>
-  internal Tux3Editor(Stream image, long? nowNanoseconds = null) {
+  internal Tux3Editor(Stream image, long? nowNanoseconds = null, bool readOnly = false) {
     ArgumentNullException.ThrowIfNull(image);
-    if (!image.CanRead || !image.CanWrite || !image.CanSeek) throw new ArgumentException("Tux3: editing needs a readable, writable, seekable stream.", nameof(image));
+    if (!image.CanRead || !image.CanSeek || !readOnly && !image.CanWrite)
+      throw new ArgumentException("Tux3: editing needs a readable, writable, seekable stream.", nameof(image));
     this._image = image;
     this._now = nowNanoseconds ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000;
     this._super = new byte[0x80];
@@ -301,16 +302,23 @@ internal sealed class Tux3Editor {
   }
 
   /// <summary>Removes a name; a directory goes with everything below it, an object with its last name.</summary>
-  internal void Remove(string path) {
-    var (dir, name) = this.ParentOf(path, create: false);
-    var entry = this.Find(dir, name) ?? throw new FileNotFoundException($"Tux3: '{path}' was not found.", path);
+  /// <returns>False when nothing has that name.</returns>
+  internal bool Remove(string path) {
+    ulong dir;
+    string name;
+    try {
+      (dir, name) = this.ParentOf(path, create: false);
+    } catch (FileNotFoundException) {
+      return false;
+    }
+    if (this.Find(dir, name) is not { } entry) return false;
     if (this.IsDirectory(entry.Inum)) {
       foreach (var child in this.Directory(entry.Inum).ToList()) this.Remove(path.TrimEnd('/') + "/" + child.Text);
       this.Directory(dir).Remove(entry);
       this.Touch(dir);
       this.SetLinks(dir, this.LinksOf(dir) - 1);
       this.Delete(entry.Inum);
-      return;
+      return true;
     }
     this.Directory(dir).Remove(entry);
     this.Touch(dir);
@@ -320,6 +328,7 @@ internal sealed class Tux3Editor {
       this.SetLinks(entry.Inum, links - 1);
       this.Stamp(entry.Inum, this.SizeOf(entry.Inum), this.MtimeOf(entry.Inum));
     }
+    return true;
   }
 
   private long MtimeOf(ulong inum) {
@@ -402,6 +411,27 @@ internal sealed class Tux3Editor {
     return map;
   }
 
+  /// <summary>
+  /// The volume's blocks as runs of used and free, by the allocation the next mount's replay
+  /// arrives at; null when the volume is not one this editor opens (another revision, orphans
+  /// pending, anything that does not parse).
+  /// </summary>
+  internal static List<(ulong Start, ulong Count, bool Used)>? AllocationRuns(Stream image) {
+    try {
+      var editor = new Tux3Editor(image, readOnly: true);
+      var map = editor.AllocationMap();
+      var runs = new List<(ulong Start, ulong Count, bool Used)>();
+      for (ulong block = 0; block < editor._volBlocks; ++block) {
+        var used = (map[block >> 3] & (1 << (int)(block & 7))) != 0;
+        if (runs.Count > 0 && runs[^1].Used == used) runs[^1] = (runs[^1].Start, runs[^1].Count + 1, used);
+        else runs.Add((block, 1, used));
+      }
+      return runs;
+    } catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or ArgumentException or FileNotFoundException) {
+      return null;
+    }
+  }
+
   /// <summary>Hands out blocks the map shows free, first fit from the volume's allocation hint.</summary>
   private sealed class Allocator(byte[] map, ulong volBlocks, ulong hint) {
     private ulong _cursor = hint < volBlocks ? hint : 0;
@@ -445,6 +475,7 @@ internal sealed class Tux3Editor {
 
   /// <summary>Writes the edit as one delta: new blocks first, then the log, the superblock last.</summary>
   internal void Commit() {
+    if (this._changed.Count + this._deleted.Count + this._created.Count + this._dirtyDirs.Count + this._content.Count == 0) return;
     var records = new List<byte[]> { new[] { LogDelta } };
     var writes = new Dictionary<ulong, byte[]>();
     var allocator = new Allocator(this.AllocationMap(), this._volBlocks, BinaryPrimitives.ReadUInt64BigEndian(this._super.AsSpan(0x40)));

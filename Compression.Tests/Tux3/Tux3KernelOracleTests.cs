@@ -119,9 +119,10 @@ public sealed class Tux3KernelOracleTests {
       var descriptor = new Tux3FormatDescriptor();
       descriptor.Add(image, [ArchiveInputInfo.InMemory("after/ours-again.bin", Random(20_000, 9)), ArchiveInputInfo.InMemory("after/a7", [7])]);
       descriptor.Remove(image, ["after/a8", "many"]);
+      ((IWipeEmpty)descriptor).WipeUnusedSpace(image, wipeClusterTips: true, wipeDeletedEntries: true);
       File.WriteAllBytes(path, image.ToArray());
     }
-    AssertKernelAndReaderAgree(path, "after our second edit");
+    AssertKernelAndReaderAgree(path, "after our second edit and a wipe of the free blocks");
   }
 
   private static byte[] Random(int size, int seed) {

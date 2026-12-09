@@ -119,8 +119,8 @@ public sealed class Tux3FormatDescriptor :
       foreach (var raw in entryNames.Select(static n => n.Replace('\\', '/').Trim('/')).Where(static n => n.Length > 0).OrderBy(static n => n.Length)) {
         // A name below a directory already removed went with it.
         if (removed.Any(r => raw.StartsWith(r + "/", StringComparison.Ordinal))) continue;
-        editor.Remove(raw);
-        removed.Add(raw);
+        // A name nothing has is passed over, as every editing descriptor does.
+        if (editor.Remove(raw)) removed.Add(raw);
       }
     });
   }
@@ -215,7 +215,15 @@ public sealed class Tux3FormatDescriptor :
         return ReserveWholeImage(imageLength);
 
       var extents = new List<DefragBlockInfo>();
-      if (reader.AllocationMapValid && reader.AllocationRuns.Count > 0) {
+      // A 2015-06-01 volume: the allocation the next mount's replay arrives at, which is what the
+      // editor allocates from (structural log records included).
+      if (reader.Revision == "2015-06-01" && Tux3Editor.AllocationRuns(image) is { } replayed) {
+        var blockSize = 1L << reader.BlockBits;
+        foreach (var (start, count, used) in replayed)
+          extents.Add(new DefragBlockInfo(checked((long)start * blockSize), checked((long)count * blockSize),
+            used ? DefragBlockKind.MetadataReserved : DefragBlockKind.Free,
+            used ? "TUX3 allocated blocks (bitmap + replayed log)" : "TUX3 free blocks (bitmap + replayed log)"));
+      } else if (reader.AllocationMapValid && reader.AllocationRuns.Count > 0) {
         var blockSize = 1UL << reader.BlockBits;
         foreach (var run in reader.AllocationRuns) {
           if (run.BlockCount == 0 || run.StartBlock > (ulong)long.MaxValue / blockSize ||
