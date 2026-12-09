@@ -9,9 +9,10 @@ Evidence:
 
 - two real images published on archive.org ("Quake Shareware" and "Doom II German", items
   `QuakeShareware.7z` and `Img2843`): the ISO we extract is byte-identical to uif2iso's;
-- six images MagicISO wrote from generated sources (`Compression.Tests/Uif/ReferenceVectors`): ISO,
-  password-protected ISO, BIN/CUE, password-protected BIN/CUE, CloneCD and NRG. Each decodes to the
-  files MagicISO was given;
+- eight images MagicISO wrote from generated sources (`Compression.Tests/Uif/ReferenceVectors`): ISO,
+  password-protected ISO, BIN/CUE, password-protected BIN/CUE, CloneCD, NRG, and Alcohol 120% MDS/MDF
+  plain and password-protected (the MDS is Aaru 5.4.2's conversion of the BIN/CUE). Each decodes to the
+  files MagicISO was given, and MagicISO's Decompress UIF Image and uif2iso agree;
 - images our writer produces: uif2iso and MagicISO's console tool `miso.exe -conv iso` turn them back
   into the original ISO, and MagicISO's Tools > Decompress UIF Image does so for a password-protected one.
 
@@ -29,7 +30,7 @@ All integers are little-endian.
 | --- | --- | --- |
 | 0 | 4 | `bbis` |
 | 4 | 4 | trailer size (64) |
-| 8 | 2 | version (1 in every image MagicISO 5.5 build 0268 and 0281 wrote) |
+| 8 | 2 | version (1 in every image MagicISO wrote, from 5.3 build 0205 to 5.5 build 0281; see below) |
 | 10 | 2 | image type: 8 for an ISO image, 9 for a mixed-mode image (made from CUE/BIN, MDS/MDF, CCD or NRG) |
 | 12 | 2 | 1 when password-protected, else 0 |
 | 14 | 2 | padding |
@@ -82,6 +83,11 @@ Two blocks follow the table, both shaped like `blhr` (signature, size, compresse
   NRG). The decoded bytes are the original descriptor file, unchanged: the `.cue` or `.mds` text; for
   CloneCD two u32 lengths followed by the `.ccd` and the `.sub`.
 
+MagicISO accepts an Alcohol 120% `.mds` only when the image name in its file-name record is stored
+narrow (`*.mdf` in ASCII, wide-character flag 0). Aaru writes the wide form (`*.mdf` in UTF-16, flag 1);
+MagicISO reports "isn't CD image file" for it. Aaru reads both forms as the same disc. MagicISO stores the
+`.mds` unchanged, and `blms` names the `.mdf` the wildcard resolved to.
+
 The sectors hold the raw image (the `.bin`, `.mdf`, `.img` or `.nrg`) byte for byte. MagicISO's
 Decompress UIF Image writes the image and the descriptor unchanged under the name the user picks, so a
 `.cue` still names the original `.bin`. We extract them under the names stored in `blms` so the pair
@@ -110,8 +116,11 @@ MagicISO's console tool `miso.exe` cannot open a protected image; its window ask
 
 ## Not supported
 
-uif2iso also knows these, but no image MagicISO 5.5 build 0268 or 0281 writes uses them, and MagicISO
-5.5 build 0281 refuses every image of them we built from uif2iso's description, so nothing proves them:
+uif2iso also knows these, but no MagicISO we could run writes them, and MagicISO 5.5 build 0281 refuses
+every image of them we built from uif2iso's description, so nothing proves them. The unregistered trials
+of 5.3 build 0205, 5.4 build 0256 and 5.5 builds 0261, 0268, 0271, 0272, 0273, 0274, 0276 and 0281 all
+write version 1 with key bytes 0: Save As UIF with Best Compression and with Best Speed, and Tools >
+Compress CD/DVD Image (5.3 build 0205 wrote no image from that dialog under wine):
 
 | Case | What uif2iso expects | Why refused |
 | --- | --- | --- |
@@ -127,7 +136,6 @@ bytes we do.
 | Case | Read | Write |
 | --- | --- | --- |
 | Version 1/2, type 8 (ISO) | yes; matches uif2iso on two real images and MagicISO's own output | version 1 |
-| Type 9 from CUE/BIN, CCD/IMG/SUB or NRG | yes; matches MagicISO-made images | no |
-| Type 9 from MDS/MDF (source kind 2) | refused: no sample (MagicISO cannot make an MDS to compress) | no |
+| Type 9 from CUE/BIN, MDS/MDF, CCD/IMG/SUB or NRG | yes; matches MagicISO-made images | no |
 | Password protection | yes | yes (type 8) |
 | Version 3/4, key-in-trailer encryption | refused | no |
