@@ -396,7 +396,7 @@ RIFF (WAV/AVI/WebP),wav;avi;webp,media,,,,R,,,,,1,,Wav;Avi;Webp,Y,Y,,OK,,
 FMOD Sample Bank,fsb,media,,,,,R,,,,1,,Fmod,Y,,,OK,,
 pcapng,pcapng,other,,,,R,,fmt/780,,,2,https://www.ietf.org/archive/id/draft-ietf-opsawg-pcapng-03.html,Pcapng,Y,Y,Y,OK,,
 pcap,pcap;cap,other,,,,,,fmt/779,,,1,https://www.tcpdump.org/manpages/pcap-savefile.5.html,Pcap,Y,Y,Y,OK,,
-Courgette (Chromium binary patch),courgette,other,,,,,,,,Y,1,https://www.chromium.org/developers/design-documents/software-updates-courgette/,,,,,MISSING,,not implemented: Chromium's courgette sources (BSD-3-Clause) are convertible (rung 1) and build the reference tool as oracle
+Courgette (Chromium binary patch),courgette,other,,,,,,,,Y,1,https://www.chromium.org/developers/design-documents/software-updates-courgette/,Courgette,Y,Y,,OK,courgette,"ensemble patches applied (PE32, PE32+, 32-bit x86 ELF elements) and GBSDIF42 deltas applied, byte-identical to what the courgette tool produces; header and elements listed; CourgettePatch.Create writes element-less patches (one raw GBSDIF42 delta) that courgette -apply accepts (rung 1: Chromium courgette, BSD-3; GBSDIF42 written from its layout)"
 PDF (embedded images/files),pdf,document,,,R,D,R,,,,3,,Pdf,Y,Y,Y,OK,,
 E-mail message (EML),eml,document,,,,,R,,,Y,2,,Eml,Y,Y,Y,OK,,
 mbox,mbox,document,,,,,,fmt/720,,,1,,Mbox,Y,Y,Y,OK,,
