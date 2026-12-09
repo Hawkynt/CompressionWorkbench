@@ -13,7 +13,7 @@
 //   refs-probe read <image.refs> <out.json>    what our reader lists and extracts (path, size, sha256)
 //   refs-probe mutate <image.refs> <op> <out.refs> <result.json>
 //        op: rename | rename-long | rename-unicode | replace-same | replace-grow | replace-shrink | replace-grow-small | add | add-dir | remove | remove-small
-//            | add-many | add-dir-many | rename-many | replace-many | add-many-split | add-dir1-grow | create | clone | defrag
+//            | add-many | add-dir-many | rename-many | replace-many | add-many-split | add-dir1-grow | create | create-files | clone | defrag
 //
 // Every result is JSON so the PowerShell side can compare it with Get-FileHash.
 
@@ -186,16 +186,47 @@ static int Mutate(string image, string op, string output, string resultPath) {
         // A new volume over the whole partition, from scratch; then a directory made in it.
         var length = stream.Length;
         stream.SetLength(0);
-        RefsVolumeFormatter.Format(stream, new RefsFormatOptions(length, "CWB"));
+        RefsVolumeFormatter.Format(stream, new RefsFormatOptions(Math.Min(length, RefsVolumeFormatter.Geometry), "CWB"));
+        if (stream.Length < length) stream.SetLength(length);
         descriptor.Add(stream, [new ArchiveInputInfo("new-folder", "new-folder", true)]);
         expectation = new { fresh = true, added = "new-folder/" };
+        break;
+      }
+      case "create-files": {
+        // The archive writer: a new volume holding nested directories and files, created
+        // into the partition (shorter than it; the partition's tail is left as it was).
+        var length = stream.Length;
+        var inputs = new List<ArchiveInputInfo>();
+        var added = new List<object>();
+        string[] names = ["top.txt", "a/side.bin", "a/b/c/deep.bin", "a/b/second.bin", "x/y.bin"];
+        for (var i = 0; i < names.Length; ++i) {
+          var data = Pattern(i == 2 ? 200000 : 3000 + 977 * i, 60 + i);
+          inputs.Add(ArchiveInputInfo.InMemory(names[i], data));
+          added.Add(new { path = names[i], size = data.Length, sha256 = Sha256(data) });
+        }
+        inputs.Add(new ArchiveInputInfo("empty-dir", "empty-dir", true));
+        stream.SetLength(0);
+        descriptor.Create(stream, inputs, new FormatCreateOptions());
+        if (stream.Length < length) stream.SetLength(length);
+        expectation = new { fresh = true, addedMany = added };
+        break;
+      }
+      case "create-file1": {
+        // A new volume and one file in its root.
+        var length = stream.Length;
+        var data = Pattern(5000, 61);
+        stream.SetLength(0);
+        descriptor.Create(stream, [ArchiveInputInfo.InMemory("one.bin", data)], new FormatCreateOptions());
+        if (stream.Length < length) stream.SetLength(length);
+        expectation = new { fresh = true, addedMany = new[] { new { path = "one.bin", size = data.Length, sha256 = Sha256(data) } } };
         break;
       }
       case "create-plain": {
         // A new volume over the whole partition, from scratch, and nothing else.
         var length = stream.Length;
         stream.SetLength(0);
-        RefsVolumeFormatter.Format(stream, new RefsFormatOptions(length, "CWB"));
+        RefsVolumeFormatter.Format(stream, new RefsFormatOptions(Math.Min(length, RefsVolumeFormatter.Geometry), "CWB"));
+        if (stream.Length < length) stream.SetLength(length);
         expectation = new { fresh = true };
         break;
       }
@@ -210,6 +241,23 @@ static int Mutate(string image, string op, string output, string resultPath) {
         expectation = new { addedMany = added };
         break;
       }
+      case "shrink-resident": {
+        // A 7/8-byte file of "many" replaced with 3 bytes.
+        byte[] data = [0x61, 0x62, 0x0A];
+        descriptor.Add(stream, [ArchiveInputInfo.InMemory("many/f022.txt", data)]);
+        expectation = new { replaced = "many/f022.txt", size = data.Length, sha256 = Sha256(data) };
+        break;
+      }
+      case "grow-sizes":
+        // Capture only: what Windows keeps in the row.
+        throw new NotSupportedException("capture only");
+      case "grow-resident": {
+        // An 8-byte file of "many" (kept in its row on ReFS 3.14) grown to 1 500 bytes.
+        var data = Pattern(1500, 35);
+        descriptor.Add(stream, [ArchiveInputInfo.InMemory("many/f021.txt", data)]);
+        expectation = new { replaced = "many/f021.txt", size = data.Length, sha256 = Sha256(data) };
+        break;
+      }
       case "replace-many": {
         var data = Pattern(70000, 33);
         descriptor.Add(stream, [ArchiveInputInfo.InMemory("many/f020.txt", data)]);
@@ -219,6 +267,24 @@ static int Mutate(string image, string op, string output, string resultPath) {
       case "remove-small":
         descriptor.Remove(stream, ["many/f007.txt"]);
         expectation = new { removed = "many/f007.txt" };
+        break;
+      case "remove-leaf": {
+        // f002..f004 fill one leaf of "many" on the 4 KiB volumes: removing them empties it.
+        string[] gone = ["many/f002.txt", "many/f003.txt", "many/f004.txt"];
+        foreach (var name in gone) descriptor.Remove(stream, [name]);
+        expectation = new { removedMany = gone };
+        break;
+      }
+      case "remove-1m":
+        // On the 3.7 integrity volume its extents live in a page of their own.
+        descriptor.Remove(stream, ["data-1m.bin"]);
+        expectation = new { removed = "data-1m.bin" };
+        break;
+      case "grow-remove":
+        // Grown past its record (a page of extents on 3.7 integrity), then removed.
+        descriptor.Add(stream, [ArchiveInputInfo.InMemory("replace-me.bin", Pattern(300000, 31))]);
+        descriptor.Remove(stream, ["replace-me.bin"]);
+        expectation = new { removed = "replace-me.bin" };
         break;
       case "remove":
         descriptor.Remove(stream, ["remove-me.bin"]);

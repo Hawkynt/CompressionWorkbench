@@ -1,0 +1,3 @@
+ops=grow-resident,shrink-resident,replace-many,add-many,remove
+keep=
+variants=default,integrity,cluster64k

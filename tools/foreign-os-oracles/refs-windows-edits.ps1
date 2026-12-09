@@ -26,6 +26,7 @@ Invoke-Probe @('pattern', '31', '300000', (Join-Path $WorkDir 'replace-grow.bin'
 Invoke-Probe @('pattern', '32', '20000', (Join-Path $WorkDir 'replace-shrink.bin'))
 Invoke-Probe @('pattern', '33', '70000', (Join-Path $WorkDir 'replace-grow-small.bin'))
 Invoke-Probe @('pattern', '34', '30000', (Join-Path $WorkDir 'added.bin'))
+Invoke-Probe @('pattern', '35', '1500', (Join-Path $WorkDir 'grow-resident.bin'))
 foreach ($i in 0..23) { Invoke-Probe @('pattern', "$(40 + $i)", "$(5000 + $i)", (Join-Path $WorkDir ('split-{0:D2}.bin' -f $i))) }
 Invoke-Probe @('patterns', '100', '3000', '120', (Join-Path $WorkDir 'grow-{0:D3}.bin'))
 
@@ -78,14 +79,21 @@ foreach ($name in $Variants) {
     'replace-shrink' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-shrink.bin') (Join-Path $r 'replace-me.bin') -Force }
     'replace-grow-small' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-grow-small.bin') (Join-Path $r 'replace-me.bin') -Force }
     'remove'       = { param($r) Remove-Item (Join-Path $r 'remove-me.bin') -Force }
-    'remove-small' = { param($r) Remove-Item (Join-Path $r 'many/f007.txt') -Force }
+    'remove-1m'    = { param($r) Remove-Item (Join-Path $r 'data-1m.bin') -Force }
+    'grow-remove'  = { param($r) Remove-Item (Join-Path $r 'replace-me.bin') -Force }
+    'remove-leaf'  = { param($r) foreach ($n in 'f002.txt', 'f003.txt', 'f004.txt') { Remove-Item (Join-Path $r "many/$n") -Force } }
+    'remove-small' ={ param($r) Remove-Item (Join-Path $r 'many/f007.txt') -Force }
     'add'          = { param($r) Copy-Item (Join-Path $WorkDir 'added.bin') (Join-Path $r 'added.bin') -Force }
     'add-dir'      = { param($r) New-Item -ItemType Directory -Path (Join-Path $r 'new-folder') | Out-Null }
     # "many" holds 200 files over several directory pages.
     'add-many'     = { param($r) Copy-Item (Join-Path $WorkDir 'added.bin') (Join-Path $r 'many/added.bin') -Force }
     'add-dir-many' = { param($r) New-Item -ItemType Directory -Path (Join-Path $r 'many/new-folder') | Out-Null }
     'rename-many'  = { param($r) Rename-Item (Join-Path $r 'many/f010.txt') 'f010-renamed.txt' }
-    'replace-many' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-grow-small.bin') (Join-Path $r 'many/f020.txt') -Force }
+    # Files of "many" grown to sizes around where ReFS 3.14 stops keeping them in their rows.
+    'grow-sizes' = { param($r) $i = 30; foreach ($n in 2048, 3000, 3500, 3800, 4000, 4096, 6000, 8000, 12000, 16000) { $b = [byte[]]::new($n); (New-Object Random $n).NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $r ('many/f{0:D3}.txt' -f $i)), $b); $i++ } }
+    'shrink-resident' = { param($r) [IO.File]::WriteAllBytes((Join-Path $r 'many/f022.txt'), [byte[]](0x61, 0x62, 0x0A)) }
+    'grow-resident' ={ param($r) Copy-Item (Join-Path $WorkDir 'grow-resident.bin') (Join-Path $r 'many/f021.txt') -Force }
+    'replace-many' ={ param($r) Copy-Item (Join-Path $WorkDir 'replace-grow-small.bin') (Join-Path $r 'many/f020.txt') -Force }
     # 24 files sorting into one page of "many", enough to split it.
     'add-many-split' = { param($r) foreach ($i in 0..23) { Copy-Item (Join-Path $WorkDir ('split-{0:D2}.bin' -f $i)) (Join-Path $r ('many/f015-{0:D2}.bin' -f $i)) -Force } }
     # 120 files into dir1, a one-page directory, enough to grow it a level at 4 and 64 KiB.
@@ -93,6 +101,8 @@ foreach ($name in $Variants) {
     # Ours formats a new volume from scratch over the partition (Windows' half changes nothing).
     'create'       = { param($r) }
     'create-plain' = { param($r) }
+    'create-files' = { param($r) }
+    'create-file1' = { param($r) }
     'rename'       = { param($r) Rename-Item (Join-Path $r 'rename-me.txt') 'renamed.txt' }
     'rename-long'  = { param($r) Rename-Item (Join-Path $r 'small.txt') 'a-much-longer-name-for-the-small-file.txt' }
     'rename-unicode' = { param($r) Rename-Item (Join-Path $r 'rename-me.txt') ([string]::new([char[]]@(0x47,0x72,0xFC,0xDF,0x65,0x2D,0x3A9,0x3BC,0x3AD,0x3B3,0x3B1,0x2D,0x65E5,0x672C)) + '.txt') }
@@ -135,7 +145,16 @@ foreach ($name in $Variants) {
         $verdict.directories = @(Get-ChildItem -LiteralPath $root -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'System Volume Information' } | ForEach-Object { $_.FullName.Substring($root.Length) })
         $scan = Join-Path $WorkDir "$name.$op.salvage"
         New-Item -ItemType Directory -Force -Path $scan | Out-Null
-        $verdict.refsutil = ((refsutil salvage -QS $root.TrimEnd('\') $scan 2>&1) -join "`n")
+        $verdict.refsinfo = ((fsutil fsinfo refsinfo $root.TrimEnd('\') 2>&1) -join "`n")
+        # Something can still hold the volume right after the listing (a version upgrade in
+        # progress, a scanner); salvage needs it locked, so it is retried for a minute.
+        for ($try = 0; $try -lt 7; ++$try) {
+          $verdict.refsutil = ((refsutil salvage -QS $root.TrimEnd('\') $scan 2>&1) -join "`n")
+          $verdict.salvageTries = $try + 1
+          if ($verdict.refsutil -notmatch 'Failed to lock the volume') { break }
+          Start-Sleep -Seconds 10
+        }
+        $verdict.refsinfoAfter = ((fsutil fsinfo refsinfo $root.TrimEnd('\') 2>&1) -join "`n")
       } catch { $verdict.readWrite = "FAILED: $($_.Exception.Message)" }
       finally { try { Dismount-DiskImage -ImagePath $copy | Out-Null } catch {} }
       $verdict.events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-ReFS/Operational'; StartTime = $since } -ErrorAction SilentlyContinue |
