@@ -14,11 +14,13 @@ namespace FileSystem.Tux3;
 /// disable the in-volume allocation map until structural replay is implemented.
 ///
 /// <para>New 2015-06-01 volumes are created by <see cref="Tux3Writer" />, laid out as the
-/// linux-tux3 kernel lays out what it writes, and proven by that kernel mounting them. Modify and
-/// Defragment remain withheld: editing in place needs transactional metadata and log writing.</para>
+/// linux-tux3 kernel lays out what it writes; existing ones are edited in place by
+/// <see cref="Tux3Editor" />, which commits each edit as one more delta in the log. Both are
+/// proven by that kernel mounting the result. Defragment remains withheld.</para>
 /// </remarks>
 public sealed class Tux3FormatDescriptor :
-  IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable, ISyntheticEntryNames, IFilesystemExtentMap, IArchiveShrinkable {
+  IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable, IArchiveModifiable, IArchiveRenamable, ISyntheticEntryNames,
+  IFilesystemExtentMap, IArchiveShrinkable {
 
   private static readonly HashSet<string> SyntheticNames =
     new(StringComparer.OrdinalIgnoreCase) { "FULL.tux3", "metadata.ini", "superblock.bin" };
@@ -37,7 +39,7 @@ public sealed class Tux3FormatDescriptor :
 
   /// <inheritdoc />
   public FormatCapabilities Capabilities =>
-    FormatCapabilities.CanList | FormatCapabilities.CanExtract | FormatCapabilities.CanTest | FormatCapabilities.CanCreate |
+    FormatCapabilities.CanList | FormatCapabilities.CanExtract | FormatCapabilities.CanTest | FormatCapabilities.CanCreate | FormatCapabilities.CanModify |
     FormatCapabilities.SupportsMultipleEntries | FormatCapabilities.SupportsDirectories;
 
   /// <inheritdoc />
@@ -68,8 +70,8 @@ public sealed class Tux3FormatDescriptor :
   /// <inheritdoc />
   public string Description =>
     "TUX3 version-tree research filesystem — 2015-06-01 volumes read whole (log replay, directories, files, symlinks) " +
-    "and created as the linux-tux3 kernel lays them out; older revisions: superblock, allocation-tree and journal parsing; " +
-    "editing in place not implemented.";
+    "created as the linux-tux3 kernel lays them out, and edited in place as one more logged delta; " +
+    "older revisions: superblock, allocation-tree and journal parsing.";
 
   /// <inheritdoc />
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
@@ -93,6 +95,79 @@ public sealed class Tux3FormatDescriptor :
         else writer.AddFile(name, input.InMemoryContent ?? File.ReadAllBytes(input.FullPath), metadata);
       }
     writer.Write(output);
+  }
+
+  /// <inheritdoc />
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
+    ArgumentNullException.ThrowIfNull(inputs);
+    Edit(archive, editor => {
+      foreach (var input in inputs) {
+        var name = input.ArchiveName.Replace('\\', '/').Trim('/');
+        if (name.Length == 0) continue;
+        var metadata = ToMetadata(input.Metadata);
+        if (input.IsDirectory) editor.AddDirectory(name, metadata);
+        else editor.AddFile(name, input.InMemoryContent ?? File.ReadAllBytes(input.FullPath), metadata);
+      }
+    });
+  }
+
+  /// <inheritdoc />
+  public void Remove(Stream archive, string[] entryNames) {
+    ArgumentNullException.ThrowIfNull(entryNames);
+    Edit(archive, editor => {
+      var removed = new List<string>();
+      foreach (var raw in entryNames.Select(static n => n.Replace('\\', '/').Trim('/')).Where(static n => n.Length > 0).OrderBy(static n => n.Length)) {
+        // A name below a directory already removed went with it.
+        if (removed.Any(r => raw.StartsWith(r + "/", StringComparison.Ordinal))) continue;
+        editor.Remove(raw);
+        removed.Add(raw);
+      }
+    });
+  }
+
+  /// <inheritdoc />
+  public void Rename(Stream source, Stream destination, IReadOnlyList<ArchiveRename> renames) {
+    ArgumentNullException.ThrowIfNull(source);
+    ArgumentNullException.ThrowIfNull(destination);
+    ArgumentNullException.ThrowIfNull(renames);
+    source.Position = 0;
+    List<string> names;
+    using (var reader = new Tux3Reader(source)) names = [.. reader.Entries.Select(static e => e.Name)];
+    var map = ArchiveRenames.Resolve(renames, names);
+    source.Position = 0;
+    destination.Position = 0;
+    destination.SetLength(0);
+    source.CopyTo(destination);
+    // Only the outermost moved name is renamed; what lies below a moved directory moves with it.
+    var outermost = map.Where(m => !map.Keys.Any(k => m.Key.StartsWith(k + "/", StringComparison.Ordinal))).ToList();
+    Edit(destination, editor => {
+      foreach (var (from, to) in outermost) editor.Rename(from, to);
+    });
+  }
+
+  /// <summary>
+  /// One edit as one delta. The volume is read back afterwards; should it not read, the previous
+  /// superblock is put back, which returns the volume to its state before the edit (everything the
+  /// edit wrote went to blocks that were free).
+  /// </summary>
+  private static void Edit(Stream archive, Action<Tux3Editor> edit) {
+    ArgumentNullException.ThrowIfNull(archive);
+    var before = new byte[Tux3Reader.SuperblockOffset];
+    archive.Position = Tux3Reader.SuperblockOffset;
+    archive.ReadExactly(before);
+    var editor = new Tux3Editor(archive);
+    edit(editor);
+    editor.Commit();
+    try {
+      archive.Position = 0;
+      using var check = new Tux3Reader(archive);
+      _ = check.Entries.Count;
+    } catch (Exception ex) when (ex is InvalidDataException or IOException) {
+      archive.Position = Tux3Reader.SuperblockOffset;
+      archive.Write(before);
+      archive.Flush();
+      throw new InvalidDataException("Tux3: the edited volume did not read back; the edit was rolled back.", ex);
+    }
   }
 
   private static Tux3Writer.Metadata? ToMetadata(ArchiveEntryMetadata? metadata) {

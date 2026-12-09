@@ -40,13 +40,33 @@ internal sealed class Tux3FileTree {
   public List<Tux3Node> Nodes { get; } = [];
   public int ReplayedRecords { get; private set; }
 
+  /// <summary>The block size.</summary>
+  internal int BlockSize => this._blockSize;
+
+  /// <summary>The log chain's blocks, oldest first.</summary>
+  internal List<ulong> LogBlocks { get; } = [];
+
+  /// <summary>Every log record from the newest unify mark on, oldest first: its code and its arguments.</summary>
+  internal List<(byte Code, byte[] Arguments)> LiveRecords { get; } = [];
+
+  /// <summary>Each inode's attribute bytes as its leaf holds them.</summary>
+  internal IReadOnlyDictionary<ulong, byte[]> RawInodes => this._inodes;
+
+  /// <summary>Each inode-tree leaf, left to right: its block, its first inode, and the index nodes above it (block and entry, root first).</summary>
+  internal List<(ulong Block, ulong Base, List<(ulong Node, int Index)> Path)> InodeLeaves { get; } = [];
+
   public Tux3FileTree(ImageAccessor image, int blockBits, ulong volBlocks, ulong iroot, ulong logChain, uint logCount) {
     if (blockBits is < 9 or > 16) throw new InvalidDataException($"Tux3: block size 2^{blockBits} is not supported.");
     this._image = image;
     this._blockSize = 1 << blockBits;
     this._volBlocks = volBlocks;
     this.Replay(logChain, logCount);
-    foreach (var leaf in this.Leaves(iroot, MagicIleaf)) this.ReadIleaf(leaf);
+    foreach (var (block, path) in this.LeafPaths(iroot)) {
+      var leaf = this.Block(block);
+      if (BinaryPrimitives.ReadUInt16BigEndian(leaf) != MagicIleaf) throw new InvalidDataException($"Tux3: block {block} is not the expected leaf.");
+      this.InodeLeaves.Add((block, BinaryPrimitives.ReadUInt64BigEndian(leaf.AsSpan(8)), path));
+      this.ReadIleaf(leaf);
+    }
     var root = this.Inode(RootDirInum, "the root directory");
     if ((root.Mode & 0xF000) != 0x4000) throw new InvalidDataException("Tux3: inode 63 is not a directory.");
     this.Walk(root, "", 0);
@@ -54,7 +74,7 @@ internal sealed class Tux3FileTree {
 
   // ── blocks ───────────────────────────────────────────────────────────
 
-  private byte[] Block(ulong block) {
+  internal byte[] Block(ulong block) {
     if (this._nodes.TryGetValue(block, out var node)) return node;
     if (block == 0 || block >= this._volBlocks) throw new InvalidDataException($"Tux3: block {block} lies outside the volume.");
     var offset = (long)block * this._blockSize;
@@ -76,6 +96,7 @@ internal sealed class Tux3FileTree {
       if (BinaryPrimitives.ReadUInt16BigEndian(log) != MagicLog) throw new InvalidDataException($"Tux3: log block {at} has no log magic.");
       if (BinaryPrimitives.ReadUInt16BigEndian(log.AsSpan(2)) + 16 > this._blockSize) throw new InvalidDataException("Tux3: log block claims more bytes than it holds.");
       blocks[i] = log;
+      this.LogBlocks.Insert(0, at);
       at = BinaryPrimitives.ReadUInt64BigEndian(log.AsSpan(8));
     }
 
@@ -88,6 +109,7 @@ internal sealed class Tux3FileTree {
     for (var i = Math.Max(unifyBlock, 0); i < logCount; ++i)
       foreach (var (code, pos) in Records(blocks[i])) {
         if (i == unifyBlock && pos < unifyAt) continue;
+        this.LiveRecords.Add((code, blocks[i].AsSpan(pos + 1, LogSizes[code - LogFirst] - 1).ToArray()));
         this.Apply(code, blocks[i].AsSpan(pos + 1));
       }
   }
@@ -193,9 +215,9 @@ internal sealed class Tux3FileTree {
 
   // ── index nodes ──────────────────────────────────────────────────────
 
-  private int MaxCount => (this._blockSize - 6 - 2) / 16;
+  internal int MaxCount => (this._blockSize - 6 - 2) / 16;
 
-  private byte[] Bnode(ulong block) {
+  internal byte[] Bnode(ulong block) {
     var node = this.Block(block);
     if (BinaryPrimitives.ReadUInt16BigEndian(node) != MagicBnode) throw new InvalidDataException($"Tux3: block {block} is not an index node.");
     if (!this._nodes.ContainsKey(block)) this._nodes[block] = node; // the working copy the log edits
@@ -208,11 +230,11 @@ internal sealed class Tux3FileTree {
     return node;
   }
 
-  private static int Count(byte[] node) => BinaryPrimitives.ReadUInt16BigEndian(node.AsSpan(6));
+  internal static int Count(byte[] node) => BinaryPrimitives.ReadUInt16BigEndian(node.AsSpan(6));
   private static void SetCount(byte[] node, int count) => BinaryPrimitives.WriteUInt16BigEndian(node.AsSpan(6), (ushort)count);
-  private static ulong Key(byte[] node, int idx) => BinaryPrimitives.ReadUInt64BigEndian(node.AsSpan(8 + idx * 8));
+  internal static ulong Key(byte[] node, int idx) => BinaryPrimitives.ReadUInt64BigEndian(node.AsSpan(8 + idx * 8));
   private static void SetKey(byte[] node, int idx, ulong key) => BinaryPrimitives.WriteUInt64BigEndian(node.AsSpan(8 + idx * 8), key);
-  private ulong Child(byte[] node, int idx) => BinaryPrimitives.ReadUInt64BigEndian(node.AsSpan(this._blockSize - 8 * (idx + 1)));
+  internal ulong Child(byte[] node, int idx) => BinaryPrimitives.ReadUInt64BigEndian(node.AsSpan(this._blockSize - 8 * (idx + 1)));
   private void SetChild(byte[] node, int idx, ulong child) => BinaryPrimitives.WriteUInt64BigEndian(node.AsSpan(this._blockSize - 8 * (idx + 1)), child);
 
   /// <summary>The last entry from index 1 on whose key is not greater than <paramref name="key"/>; 0 when none is.</summary>
@@ -235,6 +257,24 @@ internal sealed class Tux3FileTree {
     SetKey(node, idx, key);
     this.SetChild(node, idx, child);
     SetCount(node, count + 1);
+  }
+
+  /// <summary>Every leaf block of the tree a packed root names, left to right, with the index nodes above it.</summary>
+  internal List<(ulong Block, List<(ulong Node, int Index)> Path)> LeafPaths(ulong packedRoot) {
+    var result = new List<(ulong, List<(ulong, int)>)>();
+    if ((packedRoot >> 63) != 0) throw new InvalidDataException("Tux3: a direct extent where a tree was expected.");
+    var depth = (int)((packedRoot >> 48) & 0x7FFF);
+    if (depth == 0) return result;
+    if (depth > MaxDepth) throw new InvalidDataException("Tux3: tree deeper than any volume holds.");
+    void Walk(ulong block, int levels, List<(ulong, int)> path) {
+      if (levels == 1) { result.Add((block, path)); return; }
+      var node = this.Bnode(block);
+      var count = Count(node);
+      if (count == 0 || count > this.MaxCount) throw new InvalidDataException($"Tux3: index node {block} holds {count} entries.");
+      for (var i = 0; i < count; ++i) Walk(this.Child(node, i), levels - 1, [.. path, (block, i)]);
+    }
+    Walk(packedRoot & 0xFFFF_FFFF_FFFF, depth, []);
+    return result;
   }
 
   /// <summary>Every leaf of the tree a packed root names, left to right.</summary>
@@ -318,7 +358,7 @@ internal sealed class Tux3FileTree {
   // ── data ─────────────────────────────────────────────────────────────
 
   /// <summary>The extents of an inode's data tree: (logical, physical, blocks); physical 0 is a hole.</summary>
-  private List<(ulong Logical, ulong Physical, ulong Count)> Extents(ulong packedRoot) {
+  internal List<(ulong Logical, ulong Physical, ulong Count)> Extents(ulong packedRoot) {
     var list = new List<(ulong, ulong, ulong)>();
     if ((packedRoot >> 63) != 0) {
       list.Add((0, packedRoot & 0xFFFF_FFFF_FFFF, (packedRoot >> 48) & 0x7FFF));
@@ -340,7 +380,7 @@ internal sealed class Tux3FileTree {
     return list;
   }
 
-  private byte[] Data(ulong packedRoot, long size) {
+  internal byte[] Data(ulong packedRoot, long size) {
     if (size > Array.MaxLength) throw new InvalidDataException("Tux3: file is too large to buffer.");
     var data = new byte[size];
     if (size == 0) return data;
