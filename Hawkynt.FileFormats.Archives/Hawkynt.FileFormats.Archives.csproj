@@ -56,6 +56,8 @@
           Pack="true" PackagePath="notices/Nsis/" />
     <None Update="FileFormats\FileFormat.CompactPro\THIRD-PARTY-NOTICE.MacExtract.txt"
           Pack="true" PackagePath="notices/CompactPro/" />
+    <None Update="FileFormats\FileFormat.Courgette\THIRD-PARTY-NOTICE.Courgette.txt"
+          Pack="true" PackagePath="notices/Courgette/" />
   </ItemGroup>
 
   <ItemGroup>

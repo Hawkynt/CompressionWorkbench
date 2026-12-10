@@ -14,7 +14,8 @@ namespace FileFormat.Uif;
 /// table with a <c>blms</c> track layout and a <c>blss</c> block holding the original cue/mds/ccd
 /// descriptor. A password-protected image puts a <c>bsdr</c> block (the DES-encrypted real trailer) in
 /// front of the table and DES-encrypts the table and every stored run. Layout in <c>docs/UIF-ON-DISK.md</c>.
-/// Only what real files proved is read: version 1 and 2, types 8 and 9, plain or password-protected.
+/// Only what real files proved is read: version 1 and 2, types 8 and 9 (from CUE, MDS, CCD or NRG),
+/// plain or password-protected.
 /// LZMA-compressed version 3/4 images and the two key-in-trailer encryptions are refused.
 /// </summary>
 public sealed class UifImage {
@@ -118,8 +119,8 @@ public sealed class UifImage {
       blms = Section.At(file, tableAt + 8 + size, "blms"u8, 16, length);
       blss = Section.At(file, (ulong)blms.DataAt + blms.Size - 8, "blss"u8, 20, length);
       source = (SourceKind)BinaryPrimitives.ReadUInt32LittleEndian(ReadAt(file, blss.DataAt - 4, 4));
-      // CUE, CCD and NRG sources are proven by MagicISO-made images; MDS (and a bare ISO) never came up.
-      if (source is not (SourceKind.Cue or SourceKind.Ccd or SourceKind.Nrg))
+      // CUE, MDS, CCD and NRG sources are proven by MagicISO-made images; a bare ISO never came up.
+      if (source is not (SourceKind.Cue or SourceKind.Mds or SourceKind.Ccd or SourceKind.Nrg))
         throw new NotSupportedException($"UIF: mixed-mode source kind {(uint)source} is not supported (no sample proves it).");
     }
 

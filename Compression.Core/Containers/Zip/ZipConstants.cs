@@ -37,6 +37,9 @@ internal static class ZipConstants {
   /// <summary>Version needed to extract (4.6, BZip2).</summary>
   public const ushort VersionNeeded46 = 46;
 
+  /// <summary>Version needed to extract (5.0, DES/3DES/RC2/RC4 strong encryption).</summary>
+  public const ushort VersionNeeded50 = 50;
+
   /// <summary>Version needed to extract (5.1, AES encryption).</summary>
   public const ushort VersionNeeded51 = 51;
 
