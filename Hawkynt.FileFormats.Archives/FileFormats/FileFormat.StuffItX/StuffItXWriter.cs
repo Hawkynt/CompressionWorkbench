@@ -42,7 +42,7 @@ public enum StuffItXPreprocess {
 /// <remarks>
 /// <para>
 /// Elements, in the order The Unarchiver needs them: root, boundary, a file or directory element
-/// per object (object id, parent id, file index), the catalog, the forks binding each file to its
+/// per object (object id, parent id, index of its catalog record), the catalog, the forks binding each file to its
 /// slice of the stream, the data element and the end. Every element is a flag bit, a P2 type, P2
 /// attribute pairs and P2 algorithm pairs, each list ended by 0; data and catalog elements then
 /// hold P2-length-prefixed blocks from the next byte, a 0, and a trailer whose entry of length 4 is
@@ -161,10 +161,11 @@ public static class StuffItXWriter {
     Element(w, ElementBoundary, [], []);
     w.Align();
 
-    var fileIndex = 0;
+    // Attribute 7 is the object's record in the catalog, which lists every object (folders too) in
+    // this order; StuffIt Expander names objects by it.
+    var catalogIndex = 0;
     foreach (var o in objects) {
-      if (o.Data is null) Element(w, ElementDirectory, [(1, o.Id), (2, o.Parent)], []);
-      else Element(w, ElementFile, [(1, o.Id), (2, o.Parent), (7, fileIndex++)], []);
+      Element(w, o.Data is null ? ElementDirectory : ElementFile, [(1, o.Id), (2, o.Parent), (7, catalogIndex++)], []);
       w.Align();
     }
 

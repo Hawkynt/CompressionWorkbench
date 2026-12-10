@@ -11,7 +11,7 @@ Ark	table	depends on installed back-ends (tar, gzip, bzip2, zip ...)	-	NOT-A-FOR
 bzip und bzip2	table	bz, bz2, tbz, tbz2	bzip2	FULL	bzip (0.21) also FULL
 CompressIT	table	ZIP	-	NOT-A-FORMAT	writes ZIP
 compress	table	Z	compress (.Z)	FULL	
-Courgette	table	(binary update patches)	Courgette	MISSING	
+Courgette	table	(binary update patches)	Courgette	FULL	Patches applied and (element-less) written.
 cpio	table	cpio, tar	cpio	FULL	
 DAR	table	DAR	DAR	FULL	
 FileCompressor	table	ZIP	-	NOT-A-FORMAT	writes ZIP

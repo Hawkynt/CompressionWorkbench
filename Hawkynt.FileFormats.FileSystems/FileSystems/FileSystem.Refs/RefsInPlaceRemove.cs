@@ -65,6 +65,9 @@ internal static class RefsInPlaceRemove {
     var refcount = new RefsBlockRefcount(metadata);
     if (clusters.Any(lcn => refcount.IsSharedPhysicalRange(lcn, 1)))
       throw new NotSupportedException($"ReFS: '{normalized}' shares clusters with another stream; it is not removed in place.");
+    // A ReFS 3.7 file whose extents outgrew its record keeps them in a page of their own,
+    // which goes with it.
+    clusters.AddRange(RefsExtentLeaf.IndirectPage(target.Value).Select(metadata.TranslateVirtualLcn));
 
     var graph = new RefsMetadataGraph(image, metadata);
     if (!RefsPageEditor.CanReplaceValue(graph, target, target.Value.Length))

@@ -1,0 +1,45 @@
+FileFormat.Courgette converts parts of Chromium's Courgette into C#:
+
+  Source:    https://chromium.googlesource.com/chromium/src/courgette
+  Revision:  b4920ae7d336a0293f27577faf92ea79e4b5bc76
+  Files:     ensemble_apply.cc, streams.cc, encoded_program.cc, assembly_program.cc,
+             label_manager.cc, disassembler.cc, disassembler_win32*.cc,
+             disassembler_elf_32*.cc, rel32_finder*.cc, crc.cc (apply side only)
+  Licence:   BSD-3-Clause (below)
+  Changes:   rewritten as C#: streams over byte arrays, no memory-mapped files,
+             only the patch-applying path (no patch generation, no label
+             adjustment), failures returned as status codes instead of crashes.
+
+Not converted: courgette/third_party/bsdiff carries the BSD Protection License,
+which LGPL-3.0 code cannot take. CourgetteBsdiff.cs implements the GBSDIF42
+delta from its layout (docs/COURGETTE-ON-DISK.md) instead.
+
+-------------------------------------------------------------------------------
+
+Copyright 2015 The Chromium Authors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
