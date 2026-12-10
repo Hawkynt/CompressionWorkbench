@@ -471,6 +471,7 @@ Every State, Test, Maintenance, Compress/Decompress and Demux/Mux/Remux cell is 
 | ASProtect | `AsProtect` |  | R |  | [aspack.com](http://www.aspack.com) |
 | aPACK (DOS exe) | `Apack` |  | R | Restores aPACK 1.00 programs (standard, `-s`, `-m` and tiny stubs) by running the stub in the built-in 8086 emulator; image, relocations and registers equal the original programs | [ibsensoftware.com](https://ibsensoftware.com/products_aPACK.html) |
 | AXE (DOS exe) | `Axe` |  | R | Restores AXE 2.2 programs by emulating the stub; equal to the originals except SP two lower, as AXE starts them (UNP 4.11 agrees) | [Archive Team](http://fileformats.archiveteam.org/wiki/AXE) |
+| BeRoEXEPacker | `BeRoExePacker` |  | R | Lists what the handler recovers: decompressed payload (LZMA or aPLib body, E8/E9 filter reversed), synthetic rebuild and `metadata.ini` with the level reached | [GitHub](https://github.com/horsicq/Detect-It-Easy) |
 | bzexe | `Bzexe` |  | R |  | [sourceware.org](https://sourceware.org/bzip2/) |
 | Crinkler | `Crinkler` |  | R |  | [GitHub](https://github.com/runestubbe/Crinkler) |
 | DIET (DOS exe) | `Diet` |  | R | Restores DIET 1.00-1.45f EXE and COM files; files from DIET 1.45f come back byte-identical to UNP 4.11's restoration (Deark conversion) | [Archive Team](http://fileformats.archiveteam.org/wiki/DIET) |
@@ -487,13 +488,16 @@ Every State, Test, Maintenance, Compress/Decompress and Demux/Mux/Remux cell is 
 | NsPack | `NsPack` |  | R |  | [GitHub](https://github.com/horsicq/Detect-It-Easy) |
 | Origami | `Origami` |  | R |  | [GitHub](https://github.com/dr4k0nia/Origami) |
 | Papaw | `Papaw` |  | R |  | [GitHub](https://github.com/dimkr/papaw) |
+| PECompact 2 | `PeCompact` |  | R | Lists what the handler recovers: the LZMA payload, the memory image with sections at their RVAs (filter reversed) and per-section files; layout in [docs/PECOMPACT-ON-DISK.md](https://github.com/Hawkynt/CompressionWorkbench/blob/main/docs/PECOMPACT-ON-DISK.md) | [bitsum.com](https://bitsum.com/portfolio/pecompact/) |
 | PEtite | `Petite` |  | R |  | [un4seen.com](https://www.un4seen.com/petite/) |
 | PGMPAK (DOS exe) | `Pgmpak` |  | R | Restores PGMPAK 0.15 programs by emulating the stub (loaded high, child PSP); image, relocations, registers and allocation equal the original programs; UNP 4.11 agrees on image and relocations |  |
 | [PKLITE (DOS exe)](https://en.wikipedia.org/wiki/PKLITE) | `PkLite` |  | R | Restores PKLITE 1.00-2.01 EXE and COM files (extra, large and 1.20 variants included); files from PKLITE 1.15 and 2.01 come back byte-identical to `pklite -x` and UNP 4.11 (Deark conversion) | [Archive Team](http://fileformats.archiveteam.org/wiki/PKLITE) |
+| RLPack | `RlPack` |  | R | Lists what the handler recovers: per-section LZMA or aPLib blocks at their RVAs, x86 call/jump filter reversed | [GitHub](https://github.com/horsicq/Detect-It-Easy) |
 | Shrinkler | `Shrinkler` |  | R |  | [GitHub](https://github.com/askeksa/Shrinkler) |
 | Silent_Packer | `SilentPacker` |  | R |  | [GitHub](https://github.com/SilentVoid13/Silent_Packer) |
 | [Themida](https://en.wikipedia.org/wiki/Themida) | `Themida` |  | R |  | [oreans.com](https://www.oreans.com/themida.php) |
 | TINYPROG (DOS exe) | `TinyProg` |  | R | Restores TINYPROG 3.x programs by emulating the stub; image, relocations and registers equal the original programs | [Archive Team](http://fileformats.archiveteam.org/wiki/TINYPROG) |
+| WinUpack / Upack | `WinUpack` |  | R | Lists what the handler recovers: the payload decoded with Upack's range coder, call/jump filter reversed | [GitHub](https://github.com/horsicq/Detect-It-Easy) |
 | WWPACK (DOS exe) | `Wwpack` |  | R | Restores WWPACK 3.05 programs (P command) by emulating the stub; image, relocations and registers equal the original programs | [Archive Team](http://fileformats.archiveteam.org/wiki/WWPACK) |
 | [VMProtect](https://en.wikipedia.org/wiki/VMProtect) | `VmProtect` |  | R |  | [vmpsoft.com](https://vmpsoft.com) |
 | Yoda's Crypter | `YodaCrypter` |  | R |  | [sourceforge.net](https://sourceforge.net/projects/yodap/) |
