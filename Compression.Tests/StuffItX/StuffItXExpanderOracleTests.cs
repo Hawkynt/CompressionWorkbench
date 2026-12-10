@@ -1,0 +1,87 @@
+using System.Security.Cryptography;
+using FileFormat.StuffItX;
+
+namespace Compression.Tests.StuffItX;
+
+/// <summary>
+/// StuffIt Expander 2011 for Windows (15.0.8, run under wine on a private X display, see
+/// tools/foreign-os-oracles/stuffit-expander.sh) as the oracle for the archives we write. The test
+/// with <c>CWB_SITX_EXPORT</c> writes the set; the script expands each archive into
+/// <c>&lt;CWB_SITX_EXPANDED&gt;/&lt;name&gt;</c>; the comparison test checks every file, its folder
+/// included, byte for byte.
+/// </summary>
+[TestFixture]
+[Category("ExternalInterop")]
+public class StuffItXExpanderOracleTests {
+  private static readonly DateTime When = new(2011, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+
+  internal static List<StuffItXWriter.Input> Inputs() => [
+    new("hello.txt", "hello sitx for StuffIt Expander\n"u8.ToArray(), When),
+    new("docs/fox.txt", System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog.\n", 300))), When),
+    new("docs/deep/noise.bin", Noise(70_001), When), // more than one 64 KiB block
+    new("empty dir", null, When),
+  ];
+
+  private static byte[] Noise(int n) {
+    var b = new byte[n];
+    new Random(11).NextBytes(b);
+    return b;
+  }
+
+  /// <summary>One archive of the set: its name, how it is written and the password Expander needs.</summary>
+  internal sealed record Case(string Name, Func<byte[]> Write, string? Password = null);
+
+  /// <summary>
+  /// Every coder Expander accepts from us, unencrypted. It refuses our Cyanide streams (and Blend,
+  /// which may pick Cyanide) with "stuffit_format_err", so those are not in the set.
+  /// </summary>
+  internal static IEnumerable<Case> Set() {
+    foreach (var c in new[] { StuffItXCompression.Store, StuffItXCompression.Deflate, StuffItXCompression.Darkhorse,
+               StuffItXCompression.Brimstone, StuffItXCompression.Iron, StuffItXCompression.Obscured })
+      yield return new($"plain-{c}".ToLowerInvariant(), () => Write(c));
+  }
+
+  internal static byte[] Write(StuffItXCompression compression) {
+    using var ms = new MemoryStream();
+    StuffItXWriter.Write(ms, Inputs(), compression);
+    return ms.ToArray();
+  }
+
+  [Test]
+  public void GivenTheSet_WhenExported_ThenEachArchiveIsWrittenWithItsPassword() {
+    var dir = Environment.GetEnvironmentVariable("CWB_SITX_EXPORT");
+    if (string.IsNullOrEmpty(dir)) Assert.Ignore("CWB_SITX_EXPORT is not set.");
+    Directory.CreateDirectory(dir);
+    foreach (var c in Set()) {
+      File.WriteAllBytes(Path.Combine(dir, c.Name + ".sitx"), c.Write());
+      if (c.Password is { } p) File.WriteAllText(Path.Combine(dir, c.Name + ".password"), p);
+    }
+
+    Assert.That(Directory.GetFiles(dir, "*.sitx"), Has.Length.GreaterThanOrEqualTo(Set().Count()));
+  }
+
+  private static IEnumerable<TestCaseData> Names() => Set().Select(c => new TestCaseData(c.Name).SetName("Expander_" + c.Name));
+
+  [TestCaseSource(nameof(Names))]
+  public void GivenStuffItExpanderExpandedOurArchive_WhenTheFilesAreCompared_ThenEveryFileAndFolderCameBack(string name) {
+    var root = Environment.GetEnvironmentVariable("CWB_SITX_EXPANDED");
+    var dir = string.IsNullOrEmpty(root) ? null : Path.Combine(root, name);
+    if (dir is null || !Directory.Exists(dir)) {
+      Assert.Ignore($"CWB_SITX_EXPANDED holds no Expander output for {name}.");
+      return;
+    }
+
+    var files = Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+      .Select(f => Path.GetRelativePath(dir, f).Replace('\\', '/')).ToList();
+    Assert.That(files, Is.EquivalentTo(Inputs().Where(i => i.Data != null).Select(i => i.Path)));
+    foreach (var input in Inputs()) {
+      var path = Path.Combine(dir, input.Path.Replace('/', Path.DirectorySeparatorChar));
+      if (input.Data is null) {
+        Assert.That(Directory.Exists(path), input.Path + " was not created");
+        continue;
+      }
+
+      Assert.That(SHA256.HashData(File.ReadAllBytes(path)), Is.EqualTo(SHA256.HashData(input.Data)), input.Path);
+    }
+  }
+}

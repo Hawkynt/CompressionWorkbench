@@ -72,10 +72,10 @@ public class ZipStrongEncryptionTests {
   }
 
   [Test, Category("EdgeCase")]
-  public void Given_ThreeDesAlgorithm_When_Decrypted_Then_NotSupported() {
+  public void Given_Rc2Algorithm_When_Decrypted_Then_NotSupported() {
     var payload = ZipStrongEncryption.Encrypt(Text, Password);
     // AlgID sits after IVSize(2) + IV(16) + Size(4) + Format(2)
-    BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(24), 0x6603);
+    BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(24), 0x6702);
     Assert.Throws<NotSupportedException>(() => ZipStrongEncryption.Decrypt(payload, Password, 0, Text.Length));
   }
 

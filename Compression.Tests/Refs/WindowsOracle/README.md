@@ -49,7 +49,7 @@ Later runs (45433556177, 45441757023, 45447908924, 45479960118, 45485070018, 454
 | Add a new file | accepted | accepted | accepted (checksums written) | accepted | accepted | accepted (checksums written) |
 | Add a directory | accepted | accepted | accepted | accepted | accepted | accepted |
 | Remove | accepted | accepted | accepted | accepted | accepted | accepted |
-| Replace, longer (new run) | accepted | accepted | refused (entries outgrow the record; Windows moves them to a page of their own) | accepted (leaf grows) | accepted | accepted (leaf grows) |
+| Replace, longer (new run) | accepted | accepted | accepted (entries outgrow the record and move to a page of their own, as Windows moves them; run 48240023577) | accepted (leaf grows) | accepted | accepted (leaf grows) |
 | Replace, slightly longer (run extended) | accepted | accepted | refused | refused | refused | refused |
 | Replace, shorter | accepted | accepted | accepted | accepted | accepted | accepted |
 | In a directory over several pages (`many/`): add a file, create a directory, rename, remove | accepted | accepted | accepted | accepted | accepted | accepted |
