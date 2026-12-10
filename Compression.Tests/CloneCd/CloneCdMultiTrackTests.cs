@@ -104,9 +104,10 @@ public class CloneCdMultiTrackTests {
       Assert.That(Q(Sub(ccd, 600)), Is.EqualTo("01020100000000001000"), "track 2 index 01 at 00:00:00, absolute 00:10:00");
       Assert.That(Q(Sub(ccd, 900))[..2], Is.EqualTo("01"), "the first interval carries the audio control field");
       Assert.That(Q(Sub(ccd, 975))[..8], Is.EqualTo("41030000"), "the second interval carries the data control field");
-      // P: a flag ends on the first user-data section of every track and of the lead-out.
-      Assert.That(!P(Sub(ccd, 449)) && P(Sub(ccd, 450)) && P(Sub(ccd, 600)) && !P(Sub(ccd, 601)), Is.True);
-      Assert.That(P(Sub(ccd, 900)) && P(Sub(ccd, 1125)) && !P(Sub(ccd, 1126)), Is.True);
+      // P: a 150-section flag (or one as long as a longer pause) ends on the first user-data section of every track
+      // and of the lead-out, so a 150-section pause starts with one section of P zero, as on a pressed disc.
+      Assert.That(!P(Sub(ccd, 449)) && !P(Sub(ccd, 450)) && P(Sub(ccd, 451)) && P(Sub(ccd, 600)) && !P(Sub(ccd, 601)), Is.True);
+      Assert.That(!P(Sub(ccd, 900)) && P(Sub(ccd, 901)) && P(Sub(ccd, 1125)) && !P(Sub(ccd, 1126)), Is.True);
       Assert.That(P(Sub(ccd, 1424 - 148)) && !P(Sub(ccd, 1424 - 149)), Is.True);
     });
   }
@@ -121,7 +122,8 @@ public class CloneCdMultiTrackTests {
     Assert.Multiple(() => {
       Assert.That(text, Does.Contain("Sessions=2\r\n"));
       Assert.That(text, Does.Contain("[TRACK 2]\r\nMODE=1\r\nINDEX 1=11800\r\n"), "400 + 6750 lead-out + 4500 lead-in + 150 pre-gap");
-      Assert.That(text, Does.Contain("Point=0xb0\r\nADR=0x05\r\nControl=0x00\r\nTrackNo=0\r\nAMin=2\r\nASec=37\r\nAFrame=25\r\nALBA=11650\r\n"));
+      Assert.That(text, Does.Contain("Point=0xb0\r\nADR=0x05\r\nControl=0x00\r\nTrackNo=0\r\nAMin=2\r\nASec=37\r\nAFrame=25\r\nALBA=11650\r\n" +
+        "Zero=1\r\nPMin=2\r\nPSec=42\r\nPFrame=57\r\nPLBA=12057\r\n"), "B0: the next program area, then the disc's last lead-out (11800 + 257)");
       Assert.That(new FileInfo(Path.ChangeExtension(ccd, ".img")).Length, Is.EqualTo(657L * 2352), "the session gap and the second pre-gap are not stored");
       var tracks = ReadBack(ccd);
       Assert.That(CloneCdLayout.PcmFromWave(tracks["track-01.wav"]), Is.EqualTo(pcm));
