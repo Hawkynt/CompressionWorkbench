@@ -3174,10 +3174,10 @@ Decoder for Impulse Tracker compressed samples (IT 2.14 single-delta and IT 2.15
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Decompress16` | `static short[] Decompress16(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)` | Decodes an IT214/IT215-compressed 16-bit sample. |
 | `Decompress16` | `static short[] Decompress16(ReadOnlySpan<byte> compressed, int frames, int channels, bool it215)` | Decodes a compressed 16-bit sample of `channels` channels, as `Decompress8`. |
-| `Decompress8` | `static sbyte[] Decompress8(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)` | Decodes an IT214/IT215-compressed 8-bit sample. |
+| `Decompress16` | `static short[] Decompress16(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)` | Decodes an IT214/IT215-compressed 16-bit sample. |
 | `Decompress8` | `static sbyte[] Decompress8(ReadOnlySpan<byte> compressed, int frames, int channels, bool it215)` | Decodes a compressed 8-bit sample of `channels` channels. Each channel is a complete block sequence of `frames` samples, the second one starting where the first one's last block ends. |
+| `Decompress8` | `static sbyte[] Decompress8(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)` | Decodes an IT214/IT215-compressed 8-bit sample. |
 
 #### `TrackerRender`
 
