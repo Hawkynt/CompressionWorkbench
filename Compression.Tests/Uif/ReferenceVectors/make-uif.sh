@@ -4,7 +4,9 @@
 # WINEPREFIX=$CWB_MAGICISO_PREFIX, default ~/.cache/cwb/magiciso-prefix).
 # MagicISO writes UIF only from its window (Tools > Compress CD/DVD Image), so this drives that dialog
 # on a virtual X display (Xvfb, openbox, xdotool; the coordinates are those of a 1280x1024 screen).
-# The source images are built here from generated files; uif-sources.sha256 records each one.
+# The source images are built here from generated files; uif-sources.sha256 records each one. The
+# Alcohol 120% pair (mds.mds + mds.mdf) is Aaru's conversion of mixed.cue (Aaru 5.4.2, `aaru` on PATH
+# or $CWB_AARU) with the image name stored narrow: MagicISO reads only that form of the name record.
 #   make-uif.sh <output dir>
 . "$(dirname "$(readlink -f "$0")")/../../Support/cwb-rmtree.sh"
 set -e
@@ -47,6 +49,17 @@ open('clone.ccd', 'w', newline='').write('[CloneCD]\r\nVersion=3\r\n[Disc]\r\nTo
     'CDTextLength=0\r\n[Session 1]\r\nPreGapMode=1\r\nPreGapSubC=0\r\n' + toc(0, '0xa0', 1, 0, 0, 4350) + toc(1, '0xa1', 1, 0, 0, 4350)
     + toc(2, '0xa2', end // 4500, end // 75 % 60, end % 75, n) + toc(3, '0x01', 0, 2, 0, 0) + '[TRACK 1]\r\nMODE=1\r\nINDEX 1=0\r\n')
 EOF
+"${CWB_AARU:-aaru}" image convert -f mixed.cue mds.mds > /dev/null
+python3 - <<'EOF'
+# Aaru names the image as UTF-16 "*.mdf" (wide flag 1); Alcohol's narrow form is "*.mdf" in ASCII with
+# the flag 0. Aaru reads both to the same disc; MagicISO opens only the narrow one.
+d = bytearray(open('mds.mds', 'rb').read())
+name = 0x240
+assert d[0x230:0x234] == name.to_bytes(4, 'little') and d[0x234] == 1 and d[name:] == '*.mdf\0'.encode('utf-16-le')
+d[0x234] = 0
+d[name:] = b'*.mdf\0'
+open('mds.mds', 'wb').write(d)
+EOF
 M="$WINEPREFIX/drive_c/Program Files (x86)/MagicISO"
 
 n=79; while [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ]; do n=$((n + 1)); done   # a display nobody uses
@@ -76,11 +89,13 @@ compress mixed.cue mixed.uif
 compress mixed.cue mixed-password.uif 'Uif-Secret_31'
 compress clone.ccd clonecd.uif
 compress nero.nrg nero.uif
+compress mds.mds mds.uif
+compress mds.mds mds-password.uif 'Uif-Secret_31'
 
 wineserver -k || true
 kill "$wm" "$xvfb" || true
-cp plain.uif password.uif mixed.uif mixed-password.uif clonecd.uif nero.uif "$out/"
-for f in plain.iso mixed.bin mixed.cue clone.img clone.ccd clone.sub nero.nrg; do
+cp plain.uif password.uif mixed.uif mixed-password.uif clonecd.uif nero.uif mds.uif mds-password.uif "$out/"
+for f in plain.iso mixed.bin mixed.cue clone.img clone.ccd clone.sub nero.nrg mds.mds mds.mdf; do
   echo "$(sha256sum < $f | cut -d' ' -f1)  $(stat -c %s $f)  $f"
 done > "$out/uif-sources.sha256"
 ls -la "$out"/*.uif

@@ -6241,7 +6241,7 @@ Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IFormatDescriptor`.
 
 #### `UifImage`
 
-A MagicISO UIF image. A 64-byte `bbis` trailer ends the file. It points at a `blhr` block table (zlib-compressed when flagged); each 24-byte entry places a run of sectors in the output and says how it is stored: copied, zero-filled or zlib-compressed. A mixed-mode image (type 9) follows the table with a `blms` track layout and a `blss` block holding the original cue/mds/ccd descriptor. A password-protected image puts a `bsdr` block (the DES-encrypted real trailer) in front of the table and DES-encrypts the table and every stored run. Layout in `docs/UIF-ON-DISK.md`. Only what real files proved is read: version 1 and 2, types 8 and 9, plain or password-protected. LZMA-compressed version 3/4 images and the two key-in-trailer encryptions are refused.
+A MagicISO UIF image. A 64-byte `bbis` trailer ends the file. It points at a `blhr` block table (zlib-compressed when flagged); each 24-byte entry places a run of sectors in the output and says how it is stored: copied, zero-filled or zlib-compressed. A mixed-mode image (type 9) follows the table with a `blms` track layout and a `blss` block holding the original cue/mds/ccd descriptor. A password-protected image puts a `bsdr` block (the DES-encrypted real trailer) in front of the table and DES-encrypts the table and every stored run. Layout in `docs/UIF-ON-DISK.md`. Only what real files proved is read: version 1 and 2, types 8 and 9 (from CUE, MDS, CCD or NRG), plain or password-protected. LZMA-compressed version 3/4 images and the two key-in-trailer encryptions are refused.
 
 | Member | Signature | Summary |
 | --- | --- | --- |

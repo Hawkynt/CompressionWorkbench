@@ -210,7 +210,6 @@ public class UifTests {
   }
 
   [TestCase(0u)]
-  [TestCase(2u)]
   [TestCase(5u)]
   public void GivenASourceKindNoSampleProves_WhenRead_ThenNotSupported(uint source)
     => Assert.Throws<NotSupportedException>(() => UifImage.Read(new MemoryStream(Build(1, 2048, [(0, 1, 3, [])], imageType: 9, blms: Layout("a.bin", "a.cue"), source: source))));
@@ -352,7 +351,8 @@ public class UifTests {
 /// <summary>
 /// Images MagicISO 5.5 build 0281 wrote (<c>ReferenceVectors/make-uif.sh</c>): every one decodes to the
 /// files MagicISO was given, whose SHA-256 <c>uif-sources.sha256</c> records. uif2iso 0.1.7c decodes
-/// the ISO, BIN/CUE and CloneCD ones to the same bytes; MagicISO's own Decompress UIF Image does so for all.
+/// the ISO, BIN/CUE, MDS/MDF and CloneCD ones to the same bytes; MagicISO's own Decompress UIF Image does
+/// so for all.
 /// </summary>
 [TestFixture]
 public class UifReferenceVectorTests {
@@ -395,6 +395,19 @@ public class UifReferenceVectorTests {
     Assert.That(ExtractSha("clonecd.uif", null), Is.EqualTo(new Dictionary<string, string> {
       ["clone.img"] = s["clone.img"], ["clone.ccd"] = s["clone.ccd"], ["clone.sub"] = s["clone.sub"],
     }));
+  }
+
+  [TestCase("mds.uif", null)]
+  [TestCase("mds-password.uif", Password)]
+  public void GivenAnAlcoholImage_WhenExtracted_ThenTheMdfAndMdsComeBackUnderTheirNames(string uif, string? password) {
+    var s = Sources();
+    Assert.That(ExtractSha(uif, password), Is.EqualTo(new Dictionary<string, string> { ["mds.mdf"] = s["mds.mdf"], ["mds.mds"] = s["mds.mds"] }));
+  }
+
+  [Test]
+  public void GivenAnAlcoholImage_WhenRead_ThenItsSourceIsMds() {
+    using var fs = File.OpenRead(VectorPath("mds.uif"));
+    Assert.That(UifImage.Read(fs).Source, Is.EqualTo(UifImage.SourceKind.Mds));
   }
 
   [Test]
@@ -480,6 +493,25 @@ public class UifExternalConformanceTests {
       using (var fs = File.OpenRead(uif))
         new UifFormatDescriptor().Extract(fs, ours, null, null);
       Assert.That(File.ReadAllBytes(Path.Combine(ours, "image.iso")), Is.EqualTo(File.ReadAllBytes(theirs)));
+    } finally {
+      Directory.Delete(tmp, recursive: true);
+    }
+  }
+
+  [Test]
+  public void GivenTheMagicIsoAlcoholImage_WhenUif2isoExtractsIt_ThenItsMdfAndMdsEqualOurs() {
+    var tool = Require("CWB_UIF2ISO");
+    var tmp = TempDir();
+    try {
+      var uif = UifReferenceVectorTests.VectorPath("mds.uif");
+      // uif2iso names the pair after the output it is given: theirs.mdf and theirs.mds.
+      var r = FsInteropToolbox.RunWsl($"cd {Quote(tmp)} && yes | '{tool}' {Quote(uif)} theirs");
+      TestContext.Out.WriteLine($"{r.ExitCode}\n{r.StdOut}\n{r.StdErr}");
+      var ours = Path.Combine(tmp, "ours");
+      using (var fs = File.OpenRead(uif))
+        new UifFormatDescriptor().Extract(fs, ours, null, null);
+      Assert.That(File.ReadAllBytes(Path.Combine(ours, "mds.mdf")), Is.EqualTo(File.ReadAllBytes(Path.Combine(tmp, "theirs.mdf"))));
+      Assert.That(File.ReadAllBytes(Path.Combine(ours, "mds.mds")), Is.EqualTo(File.ReadAllBytes(Path.Combine(tmp, "theirs.mds"))));
     } finally {
       Directory.Delete(tmp, recursive: true);
     }
