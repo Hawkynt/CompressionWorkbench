@@ -34,7 +34,7 @@ package carries; everything else keeps a `THIRD-PARTY-NOTICE.<name>.txt` beside 
 | A | 88 | |
 | B | 33 | FFmpeg alone covers 38 codec folders |
 | C | 0 | specification: `docs/FDS-EXPANSION-SOUND-SPEC.md` |
-| R | 14 | |
+| R | 15 | |
 
 ## C — incompatible, must be rewritten clean-room
 
@@ -192,6 +192,7 @@ None open: every class C claim site has been rewritten and is listed under R.
 | `Hawkynt.FileFormats.Audio/Codecs/Codec.Aac/AacHuffmanCodebooks.cs`, `Hawkynt.FileFormats.Audio/Codecs/Codec.Aac/AacScaleFactorBands.cs`, `Compression.NativeUI/Theming/IconSet.cs` | tables transcribed from ISO/IEC 14496-3; the project's own former WPF artwork | constants from the standard; own work |
 | `Compression.Core/Deflate/DeflateDecompressor.cs`, `Hawkynt.FileFormats.Audio/Codecs/Codec.Shorten/`, `Hawkynt.FileFormats.Audio/FileFormats/FileFormat.Bik/BikReader.cs`, `Hawkynt.FileFormats.Audio/FileFormats/FileFormat.Asf/AsfDepayloader.cs`, `Hawkynt.FileFormats.Archives/FileFormats/FileFormat.MpegTs/MpegTsWriter.cs`, `Compression.Core/Streams/Lizard/LizardStream.cs`, `Hawkynt.FileFormats.Archives/FileFormats/FileFormat.Freeze/FreezeStream.cs` | libdeflate's table design (MIT); shorten 3.6 / FFmpeg constants; FFmpeg demuxers and muxers as behaviour oracles; GPL references for Lizard/Freeze behaviour | design ideas, constants and oracles only |
 | `Hawkynt.FileFormats.Audio/Codecs/Codec.Ym2612/`, `Hawkynt.FileFormats.Audio/Codecs/Codec.Ym2151/`, `Hawkynt.FileFormats.Audio/Codecs/Codec.Ay8910/`, `Hawkynt.FileFormats.Audio/Codecs/Codec.Tracker/AmigaPeriods.cs`, `Hawkynt.Algorithms.Hashing/Algorithms/HamsiSmall.cs`, `Hawkynt.Algorithms.Hashing/Algorithms/Fugue.cs`, `Hawkynt.FileFormats.FileSystems/FileSystems/FileSystem.AdvFs/AdvFsReader.cs`, `Hawkynt.FileFormats.FileSystems/FileSystems/FileSystem.HfsPlus/HfsPlusDecmpfs.cs` | die-extracted OPN/OPM ROMs (Nuked-OPN2, ymfm, Nuked-OPLL as cross-checks), MAME's AY table, the ProTracker period table, sphlib tables, AdvFS headers (GPL), keramics test data (Apache-2.0) and linux-apfs-rw (GPL) marker rule | constants and on-disk layout facts |
+| `Hawkynt.FileFormats.Archives/FileFormats/FileFormat.LittleBit/` | LittleBit (arXiv:2506.13771) and LittleBit-2 (arXiv:2603.00042) papers for the method and the bit accounting; the authors' code (SamsungLabs/LittleBit, CC BY-NC 4.0) is licence-incompatible | implemented from the papers' equations (rung 3); the reference code was neither copied nor transliterated, and it was not run as an oracle (it needs PyTorch and CUDA). The container is our own, see [`LITTLEBIT-ON-DISK.md`](LITTLEBIT-ON-DISK.md) |
 
 Not listed: the many filesystem and container readers that cite kernel headers, `*progs`
 tools, libyal documentation or vendor specifications for field offsets and use the

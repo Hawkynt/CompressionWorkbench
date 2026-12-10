@@ -1385,6 +1385,8 @@ public class EndToEndInteropTests {
     "Swf", "Yaz0", "Um3",
     // Audio codec (requires audio PCM data, not arbitrary bytes)
     "Flac",
+    // Lossy model-weight codec (requires a safetensors checkpoint and approximates it)
+    "LittleBit",
   };
 
   private static IEnumerable<string> StreamRoundTripFormats() {

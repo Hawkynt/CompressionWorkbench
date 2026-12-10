@@ -21732,6 +21732,244 @@ Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a single entry as a bounded read-only stream. Each entry's decoded byte buffer is produced by `BuildEntries` and wrapped in a `BoundedEntryStream` sized to its logical length. |
 
+### Namespace `FileFormat.LittleBit`
+
+[`LittleBitCalibration`](#littlebitcalibration) · [`LittleBitContainer`](#littlebitcontainer) · [`LittleBitContainerOptions`](#littlebitcontaineroptions) · [`LittleBitFormatDescriptor`](#littlebitformatdescriptor) · [`LittleBitGradientEstimator`](#littlebitgradientestimator) · [`LittleBitLayer`](#littlebitlayer) · [`LittleBitOptions`](#littlebitoptions) · [`LittleBitPath`](#littlebitpath) · [`LittleBitQuantizer`](#littlebitquantizer) · [`LittleBitSignPacking`](#littlebitsignpacking) · [`LittleBitTensorSummary`](#littlebittensorsummary) · [`LittleBitVariant`](#littlebitvariant) · [`SafeTensorInfo`](#safetensorinfo) · [`SafeTensors`](#safetensors) · [`SafeTensorsHeader`](#safetensorsheader)
+
+#### `LittleBitCalibration`
+
+Calibration activations for one layer: `Rows` input vectors of `d_in` values each, row-major.
+
+Implements `IEquatable<LittleBitCalibration>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LittleBitCalibration` | `LittleBitCalibration(float[] Inputs, int Rows)` | Calibration activations for one layer: `Rows` input vectors of `d_in` values each, row-major. |
+| `Inputs` | `float[] Inputs { get; init; }` | The activations, `Rows × d_in`. |
+| `Rows` | `int Rows { get; init; }` | Number of input vectors. |
+
+#### `LittleBitContainer`
+
+This repository's own container for LittleBit-compressed model checkpoints. It wraps a safetensors file: the original JSON header is kept verbatim, every tensor that qualifies is replaced by its LittleBit factors (bit-packed signs, FP16 scales), and everything else is carried byte for byte. Decoding rebuilds a safetensors file with the same header, the same tensor layout, untouched tensors identical and quantised tensors reconstructed in their original dtype. LOSSY for the quantised tensors, like JPEG or MP3. Layout: `docs/LITTLEBIT-ON-DISK.md`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Version` | `const byte Version` | The container version written and read. |
+| `Magic` | `static ReadOnlySpan<byte> Magic { get; }` | The first six bytes of a container: `LBIT`, SUB, LF. |
+| `Compress` | `static void Compress(Stream safetensors, Stream output, LittleBitContainerOptions options = null)` | Compresses a safetensors stream into a LittleBit container. |
+| `Decompress` | `static void Decompress(Stream input, Stream safetensors)` | Decodes a LittleBit container back to a safetensors stream. |
+| `Describe` | `static IReadOnlyList<LittleBitTensorSummary> Describe(Stream input)` | Lists what a container holds without reconstructing any weights; checks the CRC. |
+| `ShouldQuantize` | `static bool ShouldQuantize(SafeTensorInfo tensor, LittleBitContainerOptions options)` | Whether a tensor qualifies for quantisation under `options`. |
+
+#### `LittleBitContainerOptions`
+
+Which tensors of a checkpoint `LittleBitContainer` quantises, and how.
+
+Implements `IEquatable<LittleBitContainerOptions>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LittleBitContainerOptions` | `LittleBitContainerOptions()` |  |
+| `Calibration` | `Func<string, LittleBitCalibration> Calibration { get; init; }` | Gets optional layer-wise calibration activations, looked up by tensor name; `null` means weight-error fitting. |
+| `ExcludedNames` | `IReadOnlyList<string> ExcludedNames { get; init; }` | Gets name fragments (case-insensitive) of tensors kept verbatim. Default `embed` and `lm_head`: like the papers, the embedding and the output head stay at full precision. |
+| `MinDimension` | `int MinDimension { get; init; }` | Gets the smallest dimension a quantised matrix may have. Default 16. |
+| `MinElements` | `long MinElements { get; init; }` | Gets the smallest element count a tensor needs to be quantised. Default 65536 (a 256 × 256 matrix). |
+| `Quantizer` | `LittleBitOptions Quantizer { get; init; }` | Gets the per-matrix quantiser settings. |
+
+#### `LittleBitFormatDescriptor`
+
+LittleBit / LittleBit-2 compression of neural-network checkpoints (safetensors). LOSSY, like JPEG or MP3: every qualifying 2-D floating-point weight matrix is replaced by binary low-rank factors with FP16 scales at a fraction of a bit per weight, and decompression yields a safetensors file with approximated weights, not the original bytes. The container is this repository's own (`LittleBitContainer`).
+
+Implements `IFormatDescriptor`, `IFormatOptionsSchema`, `IStreamFormatOperations`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LittleBitFormatDescriptor` | `LittleBitFormatDescriptor()` |  |
+| `BitsPerWeightOption` | `const string BitsPerWeightOption` | Option key: target effective bits per weight. |
+| `MinElementsOption` | `const string MinElementsOption` | Option key: smallest element count of a quantised tensor. |
+| `RankOption` | `const string RankOption` | Option key: explicit latent rank per path (0 = derive from the bit budget). |
+| `ResidualOption` | `const string ResidualOption` | Option key: residual compensation on or off. |
+| `SeedOption` | `const string SeedOption` | Option key: random seed. |
+| `StepsOption` | `const string StepsOption` | Option key: optimisation steps after the Dual-SVID initialisation. |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` | Gets the capabilities. |
+| `Category` | `FormatCategory Category { get; }` | Gets the category. |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` | Gets the compound extensions. |
+| `DefaultExtension` | `string DefaultExtension { get; }` | Gets the default extension. |
+| `Description` | `string Description { get; }` | Gets the description. |
+| `DisplayName` | `string DisplayName { get; }` | Gets the display name. |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` | Gets the extensions. |
+| `Family` | `AlgorithmFamily Family { get; }` | Gets the family. |
+| `Id` | `string Id { get; }` | Gets the id. |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures: `LBIT`, SUB, LF at offset 0. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods: LittleBit-2 (default) and LittleBit initialisation. |
+| `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | Gets the creation options. None is an optimisation axis: each one trades accuracy for size. |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
+| `Compress` | `void Compress(Stream input, Stream output)` | Compresses a safetensors file with the default settings (LittleBit-2, 0.55 bits per weight, residual compensation). |
+| `Compress` | `void Compress(Stream input, Stream output, FormatCreateOptions options)` | Compresses a safetensors file; the method picks the variant, the format-specific options the rest. |
+| `Decompress` | `void Decompress(Stream input, Stream output)` | Decodes a LittleBit container to a safetensors file with reconstructed (approximated) weights. |
+| `ParseOptions` | `static LittleBitContainerOptions ParseOptions(FormatCreateOptions options)` | Translates `FormatCreateOptions` into container settings. |
+
+#### `LittleBitGradientEstimator`
+
+How the gradient passes through `sign(x)` during the optimisation stage.
+
+| Value | Numeric | Summary |
+| --- | --- | --- |
+| `StraightThrough` | `0` | Straight-through estimator: the gradient of `sign(x)` is taken as 1. |
+| `SmoothSign` | `1` | SmoothSign (LittleBit §4.1, appendix B.2): the backward pass uses the derivative of `tanh(k·x)`, here with `x` measured in units of the factor's RMS. |
+
+#### `LittleBitLayer`
+
+A weight matrix compressed by LittleBit: one primary path and, with residual compensation, a second path of the same rank. The effective weight is the sum of the paths. The representation is lossy: `Reconstruct` yields an approximation of the original.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LittleBitLayer` | `LittleBitLayer(int rows, int cols, LittleBitVariant variant, IReadOnlyList<LittleBitPath> paths)` | Creates a layer from its paths, which must all share the layer's dimensions and one rank. |
+| `BitsPerWeight` | `double BitsPerWeight { get; }` | Gets the effective bits per weight by the papers' accounting (see `EffectiveBitsPerWeight`). |
+| `Cols` | `int Cols { get; }` | Gets the input dimension `d_in`. |
+| `HasResidual` | `bool HasResidual { get; }` | Gets whether the layer carries a residual-compensation path. |
+| `Paths` | `IReadOnlyList<LittleBitPath> Paths { get; }` | Gets the primary path and, with residual compensation, the residual path. |
+| `Rank` | `int Rank { get; }` | Gets the latent rank of each path. |
+| `Rows` | `int Rows { get; }` | Gets the output dimension `d_out`. |
+| `Variant` | `LittleBitVariant Variant { get; }` | Gets the initialisation that produced the layer. |
+| `EffectiveBitsPerWeight` | `static double EffectiveBitsPerWeight(int rows, int cols, int rank, int paths)` | Effective bits per weight as both papers count it (LittleBit appendix D, LittleBit-2 appendix H.3): per path one bit for every sign of `Ub` and `Vb` and 16 bits for every FP16 scale, `paths · (r·(d_out + d_in) + 16·(d_out + d_in) + 16·r)`, divided by `d_out · d_in`. |
+| `RankForBitsPerWeight` | `static int RankForBitsPerWeight(int rows, int cols, double bitsPerWeight, int paths)` | The largest rank whose `EffectiveBitsPerWeight` does not exceed `bitsPerWeight` (the inversion in LittleBit-2 eq. 26), at least 1 and at most `min(rows, cols)`. A budget too small for rank 1 still yields rank 1. |
+| `Reconstruct` | `float[] Reconstruct()` | Reconstructs the approximated weight matrix (`rows × cols`, row-major). |
+
+#### `LittleBitOptions`
+
+Settings for `LittleBitQuantizer`.
+
+Implements `IEquatable<LittleBitOptions>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LittleBitOptions` | `LittleBitOptions()` |  |
+| `BitsPerWeight` | `double BitsPerWeight { get; init; }` | Gets the target effective bits per weight; the rank is the largest that stays within it (`RankForBitsPerWeight`). Ignored when `Rank` is set. Default 0.55, the middle of the 0.3–0.55 range LittleBit names as the best trade-off. |
+| `GradientEstimator` | `LittleBitGradientEstimator GradientEstimator { get; init; }` | Gets the sign gradient estimator. Default `StraightThrough`. |
+| `ItqIterations` | `int ItqIterations { get; init; }` | Gets the Joint-ITQ alternations for LittleBit-2. Default 50, which the LittleBit-2 paper reports as converged. |
+| `LearningRate` | `double LearningRate { get; init; }` | Gets the Adam step size, relative to the RMS of each parameter tensor at initialisation. Default 0.02. |
+| `OptimizationSteps` | `int OptimizationSteps { get; init; }` | Gets the number of optimisation steps after initialisation: Adam with a cosine-decayed step on the latent factors and the three scales of every path, the sign passed through `GradientEstimator`. 0 keeps the Dual-SVID initialisation. Default 32. |
+| `Rank` | `int? Rank { get; init; }` | Gets an explicit latent rank per path, overriding `BitsPerWeight`. |
+| `ResidualCompensation` | `bool ResidualCompensation { get; init; }` | Gets whether a second, residual path is added (residual compensation). Default on, as in both papers. |
+| `Seed` | `ulong Seed { get; init; }` | Gets the seed of every random choice (SVD sketch, initial rotation), so a run is reproducible. |
+| `SmoothSignSharpness` | `double SmoothSignSharpness { get; init; }` | Gets the SmoothSign sharpness `k` (per factor RMS). Default 100, the papers' value. |
+| `SvdOversampling` | `int SvdOversampling { get; init; }` | Gets the randomized-SVD oversampling (extra sampled columns). Default 10. |
+| `SvdPowerIterations` | `int SvdPowerIterations { get; init; }` | Gets the randomized-SVD power (subspace) iterations. Default 4. |
+| `Variant` | `LittleBitVariant Variant { get; init; }` | Gets the initialisation: LittleBit (Dual-SVID) or LittleBit-2 (Joint-ITQ, then Dual-SVID). Default LittleBit-2. |
+
+#### `LittleBitPath`
+
+One factorised path `diag(h) · Ub · diag(l) · Vbᵀ · diag(g)` of a LittleBit layer: binary factors `Ub ∈ {±1}^(rows×rank)` and `Vb ∈ {±1}^(cols×rank)`, packed one bit per sign, and FP16 row (`h`), column (`g`) and latent (`l`) scales.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LittleBitPath` | `LittleBitPath(int rows, int cols, int rank, Half[] rowScale, Half[] columnScale, Half[] latentScale, byte[] rowSigns, byte[] columnSigns)` | Creates a path and checks that every array has the size its dimensions require. |
+| `Cols` | `int Cols { get; }` | Gets the input dimension `d_in`. |
+| `ColumnScale` | `Half[] ColumnScale { get; }` | Gets the column scale `g`. |
+| `ColumnSigns` | `byte[] ColumnSigns { get; }` | Gets the packed signs of `Vb` (`cols × rank`, row-major). |
+| `LatentScale` | `Half[] LatentScale { get; }` | Gets the latent scale `l`. |
+| `Rank` | `int Rank { get; }` | Gets the latent rank `r`. |
+| `RowScale` | `Half[] RowScale { get; }` | Gets the row scale `h`. |
+| `RowSigns` | `byte[] RowSigns { get; }` | Gets the packed signs of `Ub` (`rows × rank`, row-major). |
+| `Rows` | `int Rows { get; }` | Gets the output dimension `d_out`. |
+
+#### `LittleBitQuantizer`
+
+LittleBit and LittleBit-2 weight compression for one matrix `W` (`d_out × d_in`): `Ŵ = Σ_paths diag(h)·sign(U)·diag(l)·sign(V)ᵀ·diag(g)`. LOSSY by design — like JPEG or MP3 the result approximates the original, at a fraction of a bit per weight.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Quantize` | `static LittleBitLayer Quantize(ReadOnlySpan<float> weights, int rows, int cols, LittleBitOptions options = null)` | Compresses a row-major `rows × cols` weight matrix, minimising the weight error. |
+| `Quantize` | `static LittleBitLayer Quantize(ReadOnlySpan<float> weights, int rows, int cols, LittleBitOptions options, ReadOnlySpan<float> calibration, int calibrationRows)` | Compresses a row-major `rows × cols` weight matrix. With calibration activations (`calibrationRows` rows of `cols` inputs each, row-major) the optimisation matches the layer's outputs on them instead of its weights. |
+| `RelativeError` | `static double RelativeError(ReadOnlySpan<float> original, ReadOnlySpan<float> approximation)` | Relative Frobenius error `‖W − Ŵ‖_F / ‖W‖_F` (0 for an exact match, or when both are zero). |
+| `RelativeOutputError` | `static double RelativeOutputError(ReadOnlySpan<float> original, ReadOnlySpan<float> approximation, int rows, int cols, ReadOnlySpan<float> inputs, int inputRows)` | Relative output error `‖X·Wᵀ − X·Ŵᵀ‖_F / ‖X·Wᵀ‖_F` of a `rows × cols` layer on `inputRows` input rows `inputs`. |
+
+#### `LittleBitSignPacking`
+
+Packs sign matrices one bit per element, row-major, most significant bit first; a set bit is `+1`, a clear bit `−1`. The last byte is padded with clear bits.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Pack` | `static byte[] Pack(ReadOnlySpan<sbyte> signs)` | Packs signs; any value `≥ 0` counts as `+1` (so `sign(0) = +1`). |
+| `PackedLength` | `static int PackedLength(long count)` | Bytes needed for `count` signs. |
+| `Unpack` | `static sbyte[] Unpack(ReadOnlySpan<byte> packed, long count)` | Unpacks `count` signs as `+1` / `−1`. |
+
+#### `LittleBitTensorSummary`
+
+What a LittleBit container holds for one tensor.
+
+Implements `IEquatable<LittleBitTensorSummary>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LittleBitTensorSummary` | `LittleBitTensorSummary(string Name, string DType, IReadOnlyList<long> Shape, bool Quantized, LittleBitVariant? Variant, int Rank, int Paths, double BitsPerWeight)` | What a LittleBit container holds for one tensor. |
+| `BitsPerWeight` | `double BitsPerWeight { get; init; }` | Effective bits per weight by the papers' accounting, when quantised; the original element width otherwise. |
+| `DType` | `string DType { get; init; }` | Original dtype, restored on decoding. |
+| `Name` | `string Name { get; init; }` | Tensor name. |
+| `Paths` | `int Paths { get; init; }` | 1, or 2 with residual compensation, when quantised. |
+| `Quantized` | `bool Quantized { get; init; }` | Whether the tensor is stored as LittleBit factors (lossy) rather than verbatim. |
+| `Rank` | `int Rank { get; init; }` | Latent rank per path, when quantised. |
+| `Shape` | `IReadOnlyList<long> Shape { get; init; }` | Original shape. |
+| `Variant` | `LittleBitVariant? Variant { get; init; }` | The initialisation that produced the factors, when quantised. |
+
+#### `LittleBitVariant`
+
+Which LittleBit initialisation produced a layer. Both decode the same way.
+
+| Value | Numeric | Summary |
+| --- | --- | --- |
+| `LittleBit` | `1` | LittleBit (Lee, Kim, You and Kim, NeurIPS 2025, arXiv:2506.13771): Dual-SVID initialisation straight from the truncated SVD factors. |
+| `LittleBit2` | `2` | LittleBit-2 (Lee and Kim, ICML 2026, arXiv:2603.00042): the SVD factors are first rotated by a shared orthogonal matrix found with joint iterative quantisation (Joint-ITQ), which aligns them with the binary hypercube before Dual-SVID extracts the scales. |
+
+#### `SafeTensorInfo`
+
+One tensor entry of a safetensors header.
+
+Implements `IEquatable<SafeTensorInfo>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `SafeTensorInfo` | `SafeTensorInfo(string Name, string DType, IReadOnlyList<long> Shape, long Begin, long End)` | One tensor entry of a safetensors header. |
+| `Begin` | `long Begin { get; init; }` | Start of the tensor's bytes, relative to the data buffer. |
+| `DType` | `string DType { get; init; }` | The dtype string as written (`F32`, `F16`, `BF16`, `I64`, …). |
+| `ElementCount` | `long ElementCount { get; }` | Gets the number of elements (1 for a scalar, the product of the dimensions otherwise). |
+| `End` | `long End { get; init; }` | End (exclusive) of the tensor's bytes, relative to the data buffer. |
+| `IsFloatingPoint` | `bool IsFloatingPoint { get; }` | Gets whether the dtype is a floating-point type LittleBit can quantise (`F32`, `F16`, `BF16`, `F64`). |
+| `Length` | `long Length { get; }` | Gets the byte length of the tensor. |
+| `Name` | `string Name { get; init; }` | The tensor's name (the header key). |
+| `Shape` | `IReadOnlyList<long> Shape { get; init; }` | The dimensions, outermost first. |
+
+#### `SafeTensors`
+
+Reads and writes safetensors files (Hugging Face's tensor serialisation: header length, JSON header, raw little-endian row-major tensor bytes) and converts floating-point tensor data. Layout from the format description at https://github.com/huggingface/safetensors.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `MaxHeaderLength` | `const long MaxHeaderLength` | The largest JSON header accepted, 100 MB as the reference implementation limits it. |
+| `ElementSize` | `static int ElementSize(string dtype)` | Bytes per element of a dtype, or 0 when it has no whole-byte element (or is unknown). |
+| `FloatElementSize` | `static int FloatElementSize(string dtype)` | Bytes per element of a floating-point dtype LittleBit handles, or 0 for anything else. |
+| `FromSingle` | `static byte[] FromSingle(ReadOnlySpan<float> values, string dtype)` | Encodes single-precision values as little-endian `F32`, `F16`, `BF16` or `F64`; narrowing rounds to nearest, ties to even. |
+| `ParseHeader` | `static SafeTensorsHeader ParseHeader(byte[] headerJson)` | Parses a JSON header and validates every tensor's offsets against its dtype and shape. |
+| `ReadHeader` | `static SafeTensorsHeader ReadHeader(Stream input)` | Reads the header from the current position of `input`, leaving it at the start of the data buffer. |
+| `ToBFloat16` | `static ushort ToBFloat16(float value)` | Rounds a single to bfloat16 (its upper 16 bits), nearest-even; NaN stays a quiet NaN. |
+| `ToSingle` | `static float[] ToSingle(ReadOnlySpan<byte> data, string dtype)` | Decodes little-endian `F32`, `F16`, `BF16` or `F64` data to single precision. |
+| `Write` | `static void Write(Stream output, IEnumerable<ValueTuple<string, string, long[], byte[]>> tensors, IReadOnlyDictionary<string, string> metadata = null)` | Writes a safetensors file. The header lists the tensors in the order given and lays their data out in that order; it is padded with spaces to a multiple of 8 bytes, as the reference writer does, so the data buffer starts aligned. |
+
+#### `SafeTensorsHeader`
+
+The parsed header of a safetensors file: an 8-byte little-endian header length, a UTF-8 JSON object mapping each tensor name to its `dtype`, `shape` and `data_offsets` (relative to the data buffer that follows), and an optional `__metadata__` string map.
+
+Implements `IEquatable<SafeTensorsHeader>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `SafeTensorsHeader` | `SafeTensorsHeader(byte[] HeaderJson, IReadOnlyList<SafeTensorInfo> Tensors, IReadOnlyDictionary<string, string> Metadata, long DataLength)` | The parsed header of a safetensors file: an 8-byte little-endian header length, a UTF-8 JSON object mapping each tensor name to its `dtype`, `shape` and `data_offsets` (relative to the data buffer that follows), and an optional `__metadata__` string map. |
+| `DataLength` | `long DataLength { get; init; }` | The data buffer length implied by the furthest tensor end. |
+| `HeaderJson` | `byte[] HeaderJson { get; init; }` | The JSON header bytes exactly as stored, padding included. |
+| `Metadata` | `IReadOnlyDictionary<string, string> Metadata { get; init; }` | The `__metadata__` map, empty when absent. |
+| `Tensors` | `IReadOnlyList<SafeTensorInfo> Tensors { get; init; }` | The tensors, ordered by their position in the data buffer. |
+
 ### Namespace `FileFormat.LiveMaker`
 
 [`LiveMakerEntry`](#livemakerentry) · [`LiveMakerFormatDescriptor`](#livemakerformatdescriptor) · [`LiveMakerMethod`](#livemakermethod) · [`LiveMakerReader`](#livemakerreader) · [`LiveMakerWriteEntry`](#livemakerwriteentry) · [`LiveMakerWriter`](#livemakerwriter)
