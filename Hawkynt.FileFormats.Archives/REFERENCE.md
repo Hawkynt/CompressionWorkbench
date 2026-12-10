@@ -14448,6 +14448,52 @@ Reads Outlook Express 5/6 DBX files: a 0x24BC-byte header, a B-tree of index nod
 | `ReadFolders` | `IReadOnlyList<DbxFolder> ReadFolders()` | The folder tree of Folders.dbx, in index-tree order. |
 | `ReadMessages` | `IReadOnlyList<DbxMessage> ReadMessages()` | The messages of a mail folder, in index-tree order. |
 
+### Namespace `FileFormat.Dcs`
+
+[`DcsFormatDescriptor`](#dcsformatdescriptor) · [`DcsReader`](#dcsreader)
+
+#### `DcsFormatDescriptor`
+
+Amiga DCS (Device Compression System, ParCon Software) archive (".dcs"): an 880 KiB floppy packed cylinder by cylinder with XPK. Read-only: `disk.adf` is the floppy image. References: `docs/DCS-ON-DISK.md` — layout measured on DCS 0.10 output`https://github.com/MacPaw/XADMaster` — libxad's DCS client (`libxad/clients/DCS.c`)
+
+Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `DcsFormatDescriptor` | `DcsFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` |  |
+| `Category` | `FormatCategory Category { get; }` |  |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` |  |
+| `DefaultExtension` | `string DefaultExtension { get; }` |  |
+| `Description` | `string Description { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` |  |
+| `Family` | `AlgorithmFamily Family { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` |  |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
+
+#### `DcsReader`
+
+Reads an Amiga DCS (Device Compression System) archive and rebuilds its floppy image.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `DcsReader` | `DcsReader(Stream stream)` | Reads the header and walks the cylinder records. |
+| `CylinderSize` | `const int CylinderSize` | Bytes in one cylinder: 2 tracks × 11 sectors × 512 bytes. |
+| `Cylinders` | `const int Cylinders` | Cylinders on a DD floppy. |
+| `HeaderSize` | `const int HeaderSize` | Bytes in the file header. |
+| `RecordHeaderSize` | `const int RecordHeaderSize` | Bytes in a cylinder record header. |
+| `EncryptionPasses` | `int EncryptionPasses { get; }` | Encryption passes recorded in the header (0 = not encrypted). |
+| `HighCylinder` | `int HighCylinder { get; }` | Last cylinder in the archive. |
+| `LowCylinder` | `int LowCylinder { get; }` | First cylinder in the archive. |
+| `Packers` | `IReadOnlyList<string> Packers { get; }` | Names of the XPK sub-libraries the cylinders use. |
+| `ExtractDisk` | `byte[] ExtractDisk()` | Rebuilds the 880 KiB floppy; cylinders outside the archive are zero. |
+| `IsDcs` | `static bool IsDcs(ReadOnlySpan<byte> data)` | Returns true when `data` starts like a DCS archive. |
+
 ### Namespace `FileFormat.Deb`
 
 [`DebCompression`](#debcompression) · [`DebConstants`](#debconstants) · [`DebEntry`](#debentry) · [`DebFormatDescriptor`](#debformatdescriptor) · [`DebReader`](#debreader) · [`DebWriter`](#debwriter)
