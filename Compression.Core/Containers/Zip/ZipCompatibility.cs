@@ -51,6 +51,7 @@ public static class ZipCompatibility {
       ZipEncryptionMethod.PkzipTraditional => Max(result, ZipConstants.VersionNeeded20),
       ZipEncryptionMethod.Aes256 => Max(result, ZipConstants.VersionNeeded51),
       ZipEncryptionMethod.PkwareStrongAes256 => Max(result, ZipConstants.VersionNeeded51),
+      ZipEncryptionMethod.PkwareStrong3Des168 => Max(result, ZipConstants.VersionNeeded50),
       _ => throw new ArgumentOutOfRangeException(nameof(encryption), encryption, "Unknown ZIP encryption method."),
     };
 
@@ -89,7 +90,8 @@ public static class ZipCompatibility {
     var method = entry.WrappedCompressionMethod ?? entry.CompressionMethod;
     var encryption = entry.CompressionMethod == ZipCompressionMethod.WinZipAes
       ? ZipEncryptionMethod.Aes256
-      : entry.IsEncrypted && (entry.GeneralPurposeFlags & ZipStrongEncryption.FlagStrongEncryption) != 0 ? ZipEncryptionMethod.PkwareStrongAes256
+      : entry.IsEncrypted && (entry.GeneralPurposeFlags & ZipStrongEncryption.FlagStrongEncryption) != 0
+        ? ZipStrongEncryption.AlgorithmOf(entry.ExtraField) == ZipStrongEncryption.Alg3Des168 ? ZipEncryptionMethod.PkwareStrong3Des168 : ZipEncryptionMethod.PkwareStrongAes256
       : entry.IsEncrypted ? ZipEncryptionMethod.PkzipTraditional : ZipEncryptionMethod.None;
 
     return GetVersionNeeded(method, encryption, entry.IsZip64, entry.IsDirectory);

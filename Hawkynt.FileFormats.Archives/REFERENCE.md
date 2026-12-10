@@ -13701,6 +13701,74 @@ Inherits `CompressionStream`. Implements `IAsyncDisposable`, `IDisposable`.
 | `DecompressBlock` | `protected override int DecompressBlock(byte[] buffer, int offset, int count)` |  |
 | `FinishCompression` | `protected override void FinishCompression()` | Writes the compress header and the LZW-coded payload for the buffered input. |
 
+### Namespace `FileFormat.Courgette`
+
+[`CourgetteFormatDescriptor`](#courgetteformatdescriptor) · [`CourgettePatch`](#courgettepatch) · [`CourgettePatch.Element`](#courgettepatchelement) · [`CourgettePatch.Header`](#courgettepatchheader)
+
+#### `CourgetteFormatDescriptor`
+
+Courgette ensemble patches (Chromium's binary-update format). A patch is not an archive of files: listing shows `metadata.ini` with the header and the element transformations. Applying a patch needs the old file and is done through `Apply`.
+
+Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `CourgetteFormatDescriptor` | `CourgetteFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` | Gets the capabilities. |
+| `Category` | `FormatCategory Category { get; }` | Gets the category. |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` | Gets the compound extensions. |
+| `DefaultExtension` | `string DefaultExtension { get; }` | Gets the default extension. |
+| `Description` | `string Description { get; }` | Gets the description. |
+| `DisplayName` | `string DisplayName { get; }` | Gets the display name. |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` | Gets the extensions. |
+| `Family` | `AlgorithmFamily Family { get; }` | Gets the family. |
+| `Id` | `string Id { get; }` | Gets the id. |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures: the varint-coded magic "Cou" and version 20110216. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes `metadata.ini`. |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists `metadata.ini`. |
+
+#### `CourgettePatch`
+
+Applies Courgette ensemble patches (Chromium's binary-update format, the one `courgette -gen` writes). Converted from Chromium's `courgette/ensemble_apply.cc` and its helpers (BSD-3-Clause; see THIRD-PARTY-NOTICE.Courgette.txt).
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Magic` | `const uint Magic` | The varint magic: `'C' \| 'o' << 8 \| 'u' << 16`. |
+| `Version` | `const uint Version` | The only patch version Courgette writes and reads. |
+| `ApplyBsdiff` | `static byte[] ApplyBsdiff(byte[] oldFile, byte[] patch)` | Applies a stand-alone GBSDIF42 delta (what `courgette -genbsdiff` writes) and returns the new file; the old file's length and checksum are verified. |
+| `Apply` | `static byte[] Apply(byte[] oldFile, byte[] patch)` | Applies `patch` to `oldFile` and returns the new file. Throws `InvalidDataException` when the patch is malformed, was made for a different old file, or does not produce the file it was made from. |
+| `Create` | `static byte[] Create(byte[] oldFile, byte[] newFile)` | Writes an ensemble patch from `oldFile` to `newFile`. It names no element transformations: the final GBSDIF42 delta does all the work on raw bytes, so the patch is larger than one `courgette -gen` makes from executables, but it is a complete Courgette patch that `courgette -apply` accepts. |
+| `ReadElements` | `static IReadOnlyList<Element> ReadElements(byte[] patch)` | Lists the element transformations the patch names. |
+| `ReadHeader` | `static Header ReadHeader(byte[] patch)` | Reads the header, or throws `InvalidDataException`. |
+
+#### `CourgettePatch.Element`
+
+One element transformation named by a patch.
+
+Implements `IEquatable<Element>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Element` | `Element(uint Kind, uint BaseOffset, uint BaseLength)` | One element transformation named by a patch. |
+| `BaseLength` | `uint BaseLength { get; init; }` |  |
+| `BaseOffset` | `uint BaseOffset { get; init; }` |  |
+| `Kind` | `uint Kind { get; init; }` |  |
+
+#### `CourgettePatch.Header`
+
+The header of a Courgette ensemble patch.
+
+Implements `IEquatable<Header>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Header` | `Header(uint SourceChecksum, uint TargetChecksum, uint FinalPatchInputSize)` | The header of a Courgette ensemble patch. |
+| `FinalPatchInputSize` | `uint FinalPatchInputSize { get; init; }` |  |
+| `SourceChecksum` | `uint SourceChecksum { get; init; }` |  |
+| `TargetChecksum` | `uint TargetChecksum { get; init; }` |  |
+
 ### Namespace `FileFormat.Cpio`
 
 [`CpioArchiveFormat`](#cpioarchiveformat) · [`CpioEntry`](#cpioentry) · [`CpioFormatDescriptor`](#cpioformatdescriptor) · [`CpioModifier`](#cpiomodifier) · [`CpioReader`](#cpioreader) · [`CpioWriter`](#cpiowriter)

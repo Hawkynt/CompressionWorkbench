@@ -87,7 +87,7 @@ rare. Ties are broken by the number of catalogue sources. The first 30 rows:
 
 | # | Format | Status | Weight | What would make it real |
 | ---: | --- | --- | :---: | --- |
-| 1 | ZIP | PARTIAL | 3 | Done: WinZip JPEG (96) is read (a WinZip 21 sample) and written (unar extracts ours); WinZip MP3 (94) is read and written (a WinZip 21 sample and packMP3 output). WavPack (97) is read only, with no WinZip-written sample. Certificate, 3DES and RC2 strong encryption need SecureZIP samples. |
+| 1 | ZIP | PARTIAL | 3 | Done: WinZip JPEG (96) is read (a WinZip 21 sample) and written (unar extracts ours); WinZip MP3 (94) is read and written (a WinZip 21 sample and packMP3 output). WavPack (97) is read only, with no WinZip-written sample. Password-based 3DES-168 strong encryption is read and written, checked against PKZIP 14.40 both ways; certificate-based and RC2 strong encryption still need samples (PKZIP 14.40 offers only AES and 3DES-168). |
 | 2 | NSIS | PARTIAL | 3 | Creation uses externally supplied NSIS 3 Unicode stubs; zlib, bzip2 and LZMA, solid or not, are verified with the original stubs and 7-Zip. Uninstallers and custom scripts are not written. |
 | 3 | UPX | PARTIAL (read-only) | 3 | Writing refused: provable output needs UPX's GPL loader stubs. |
 | 4 | PECompact | MISSING | 3 | The handler decompresses the LZMA payload (125 of 127 PackingData samples; code byte-identical for 102 of 107 originals, layout in [PECOMPACT-ON-DISK](../PECOMPACT-ON-DISK.md)). Wrap it in a descriptor; the two samples with a non-aPLib data block are refused. |
@@ -232,7 +232,7 @@ running real-world samples. The file named at the end of each row is where the l
 | Format | Ours | Sources | What is missing |
 | --- | --- | :---: | --- |
 | 7z | `SevenZip` | 7 | header data in an external stream refused, which 7-Zip never writes (SevenZipHeaderCodec.cs) |
-| ZIP | `Zip` | 7 | certificate-based and 3DES/RC2 strong encryption refused; password-based AES strong encryption is read and written (ZipStrongEncryption.cs). WavPack (97) is read only, from WavPack-produced payloads, with no WinZip-written sample (ZipMethodCodecs.cs) |
+| ZIP | `Zip` | 7 | certificate-based, two-key 3DES and RC2 strong encryption refused; password-based AES and 3DES-168 strong encryption is read and written (ZipStrongEncryption.cs). WavPack (97) is read only, from WavPack-produced payloads, with no WinZip-written sample (ZipMethodCodecs.cs) |
 | LHA / LZH | `Lzh` | 6 | every method and header level of lhasa's test suite reads except LHARK's lk7; lh2, lh3, lhx, pm1 and pm2 are read-only; self-extracting executables are not opened (LhaReader.cs) |
 | StuffIt X | `StuffItX` | 4 | Method 7 is read but not written; StuffIt Expander refuses our Cyanide and Blend streams |
 | zoo | `Zoo` | 4 | LZH method (2) unsupported (ZooReader.cs) |
