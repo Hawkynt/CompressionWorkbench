@@ -20,6 +20,10 @@
     <EmbeddedResource Include="ExePackers/DietDataVectors/*.diet;ExePackers/DietDataVectors/*.bin">
       <LogicalName>DietDataVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Test-program builds and the courgette tool's patches between them; see Courgette/Vectors/README.md. -->
+    <EmbeddedResource Include="Courgette/Vectors/*.exe;Courgette/Vectors/*.v1;Courgette/Vectors/*.v2;Courgette/Vectors/*.courgette;Courgette/Vectors/*.bsdiff">
+      <LogicalName>CourgetteVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Real DOS packer output and UNP 4.11 restorations; see ExePackers/DosVectors/README.md. -->
     <EmbeddedResource Include="ExePackers/DosVectors/*.EXE;ExePackers/DosVectors/*.COM">
       <LogicalName>DosPackerVectors.%(Filename)%(Extension)</LogicalName>
