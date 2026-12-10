@@ -49,6 +49,7 @@ public sealed class CompressionOptions {
   public FileFormat.Zip.ZipEncryptionMethod ResolveZipEncryption() => ZipEncryption switch {
     "zipcrypto" => FileFormat.Zip.ZipEncryptionMethod.PkzipTraditional,
     "pkware-aes-256" => FileFormat.Zip.ZipEncryptionMethod.PkwareStrongAes256,
+      "pkware-3des-168" => FileFormat.Zip.ZipEncryptionMethod.PkwareStrong3Des168,
     _ => FileFormat.Zip.ZipEncryptionMethod.Aes256,
   };
 

@@ -36,7 +36,11 @@ internal static class RefsInPlaceResize {
     IReadOnlyList<ulong> Allocate,
     IReadOnlyList<ulong> Free,
     RefsAllocatorWriter? Allocator,
-    bool Integrity);
+    bool Integrity,
+    ExtentPage? ExtentPage = null);
+
+  /// <summary>A new extent page and where it goes.</summary>
+  internal sealed record ExtentPage(RefsMetadataPageAllocation Allocation, byte[] Bytes);
 
   public static Plan Prepare(Stream image, RefsMetadataReader metadata, RefsMetadataGraph graph, string path, byte[] data) {
     var normalized = path.Replace('\\', '/').Trim('/');
@@ -159,13 +163,43 @@ internal static class RefsInPlaceResize {
     W64(value, block + 16, (ulong)newLength);
     W64(value, block + 24, newAlloc);
     W32(value, countField, (uint)entries.Count);
-    value = RefsExtentLeaf.Write(value, leaf, entries, normalized);
+    ExtentPage? extentPage = null;
+    if (integrity && !RefsExtentLeaf.FitsLegacy(value, leaf, entries)) {
+      // ReFS 3.7 keeps the record's leaf at its size; Windows Server 2022 moves the entries
+      // that outgrow it into a page of their own and records the extent tree's depth (1) 8
+      // bytes before the extent count.
+      if (U64(value, countField - 8) != 0)
+        throw new NotSupportedException($"ReFS: the extent table of '{normalized}' is not laid out as this editor expects.");
+      var allocation = RefsMetadataPageAllocation.Plan(metadata, graph, graph.GetPageSlots(row.PhysicalPageLcn), exclude: allocate);
+      var page = RefsExtentLeaf.BuildPage(graph.ReadPage(row.PhysicalPageLcn), entries, metadata.PageSize)
+        ?? throw new NotSupportedException($"ReFS: the extent entries of '{normalized}' do not fit one page.");
+      page = allocation.Stamp(page);
+      var reference = new byte[0x30];
+      for (var i = 0; i < 4; ++i) W64(reference, i * 8, i < allocation.Virtual.Count ? allocation.Virtual[i] : 0);
+      reference[0x22] = 2;
+      reference[0x23] = 8;
+      W32(reference, 0x24, 8);
+      RefsChecksum.RefreshPageReference(reference, page);
+      W64(value, countField - 8, 1);
+      value = RefsExtentLeaf.WriteIndirect(value, leaf, reference);
+      extentPage = new ExtentPage(allocation, page);
+    } else {
+      value = RefsExtentLeaf.Write(value, leaf, entries, normalized);
+    }
     if (!RefsPageEditor.CanReplaceValue(graph, row, value.Length))
       throw new NotSupportedException("ReFS: the directory page cannot take the rewritten row.");
-    return new Plan(row, value, clusters, allocate, free, allocator, integrity);
+    return new Plan(row, value, clusters, allocate, free, allocator, integrity, extentPage);
   }
 
   public static void Apply(Stream image, RefsMetadataReader metadata, RefsMetadataGraph graph, Plan plan, byte[] data) {
+    if (plan.ExtentPage is { } extentPage) {
+      // The page is claimed first; the allocator it changed is read afresh for the data run.
+      extentPage.Allocation.Claim(image, metadata, extentPage.Bytes);
+      metadata = RefsMetadataReader.Open(image);
+      graph = new RefsMetadataGraph(image, metadata);
+      if (plan.Allocator is not null)
+        plan = plan with { Allocator = new RefsAllocatorWriter(metadata, graph, RefsAllocatorTier.Medium, physicalAddressing: true) };
+    }
     if (plan.Allocate.Count > 0) plan.Allocator!.SetAllocated(plan.Allocate, allocated: true);
     if (plan.Integrity) RefsExtentLeaf.WritePadded(image, metadata.ClusterSize, plan.DataClusters, data);
     else RefsInPlaceOverwrite.Apply(image, metadata.ClusterSize, plan.DataClusters, data);

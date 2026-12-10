@@ -114,7 +114,8 @@ internal sealed class StuffItXBrimstone {
   /// <summary>
   /// Encodes a Brimstone stream that <see cref="Decode"/> reads back: the memory and order bytes,
   /// then every byte coded through the same model, which makes each decision the decoder makes.
-  /// There is no end code; the stream's length is known from the archive.
+  /// The stream ends with the end code, an escape out of the order-0 context: StuffIt Expander
+  /// decodes up to it rather than to the stream's length, and reads a byte too many without it.
   /// </summary>
   public static byte[] Encode(ReadOnlySpan<byte> data) {
     var encoder = new StuffItXRangeEncoder(0x10000);
@@ -124,6 +125,9 @@ internal sealed class StuffItXBrimstone {
       if (model.NextByte() != b)
         throw new InvalidOperationException("Brimstone: the model could not code a byte (the encoder and decoder disagree).");
     }
+    model._symbol = -1; // no context holds it: escape down to and out of order 0
+    if (model.NextByte() != -1)
+      throw new InvalidOperationException("Brimstone: the model could not code its end code.");
     var body = encoder.Finish();
     var result = new byte[body.Length + 2];
     result[0] = EncodeMemoryBits;

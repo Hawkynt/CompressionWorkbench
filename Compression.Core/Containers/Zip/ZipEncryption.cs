@@ -19,6 +19,9 @@ public enum ZipEncryptionMethod {
 
   /// <summary>PKWARE Strong Encryption, password-based AES-256 (general-purpose bit 6).</summary>
   PkwareStrongAes256,
+
+  /// <summary>PKWARE Strong Encryption, password-based three-key 3DES (168-bit, general-purpose bit 6).</summary>
+  PkwareStrong3Des168,
 }
 
 /// <summary>

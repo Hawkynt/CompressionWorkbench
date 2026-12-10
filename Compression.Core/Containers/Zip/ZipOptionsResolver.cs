@@ -36,6 +36,7 @@ internal static class ZipOptionsResolver {
   public static ZipEncryptionMethod ResolveEncryption(string? method) => method switch {
     "zipcrypto" => ZipEncryptionMethod.PkzipTraditional,
     "pkware-aes-256" => ZipEncryptionMethod.PkwareStrongAes256,
+      "pkware-3des-168" => ZipEncryptionMethod.PkwareStrong3Des168,
     _ => ZipEncryptionMethod.Aes256,
   };
 

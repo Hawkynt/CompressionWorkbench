@@ -37,8 +37,13 @@ stored.
 Within a session, every sector between two TOC points belongs to the earlier track in the `.img`,
 including the next track's pre-gap. This is how Aaru 5.4.2's reader maps sets: given a
 two-session set in three candidate layouts, it read the second session at the right place only in
-this one. Aaru's own CloneCD writer stores a single session and refuses discs with more. We have no
-real multi-session CloneCD dump, so the multi-session layout is checked against Aaru's reader only.
+this one. Aaru's own CloneCD writer stores a single session and refuses discs with more.
+
+A real two-session dump confirms the layout: the Enhanced CD "In Holland staat een huis" (archive.org
+`ihsehuis`, DiscImageCreator). Session 1 holds six audio tracks up to its lead-out at LBA 76522;
+session 2's Mode 1 track starts at LBA 87922 = 76522 + 6750 + 4500 + 150. The `.sub` holds 106723
+records, exactly the 76522 + 30201 sectors this layout stores, and our reader returns every audio track
+and the Mode 1 user data of the dumped track files (`CloneCdRealDumpTests`, gated on a local copy).
 
 ### Layout our writer uses (ECMA-130 clause 20, Orange Book session gaps)
 
@@ -58,10 +63,11 @@ real multi-session CloneCD dump, so the multi-session layout is checked against 
 
 The 96 bytes hold the P channel (12 bytes), the Q channel (12 bytes) and R to W (72 bytes, zero).
 
-- **P** (ECMA-130 22.2) carries flags. A flag is at least 150 sections long, or as long as the pause
-  when the pause is longer. Its last ONE is the first section with user data. Our writer sets a flag
-  ending on every track's INDEX 01 and on every session's lead-out start (the lead-out itself is not
-  stored).
+- **P** (ECMA-130 22.2) carries flags. A flag is 150 sections long, or as long as the pause when the
+  pause is longer. Its last ONE is the first section with user data, so a 150-section pause starts
+  with one section whose P is zero, and a 149-section one is flagged from its first section. Our writer
+  sets a flag ending on every track's INDEX 01 and on every session's lead-out start (the lead-out
+  itself is not stored).
 - **Q**, mode 1 (position), holds 12 bytes:
   - the control nibble (`0` audio, `4` data) with ADR 1;
   - the track number and index (`00` in a pause, `01` after it);
@@ -78,8 +84,12 @@ Evidence and limits:
 
 - **Single data track**: the real dump "PSX - Fighting Force 3-24" (archive.org) matches our P and
   Q channels in every sector the drive read cleanly.
-- **Audio and multi-session**: no real dump was available. These follow ECMA-130 clause 22 as
-  written.
+- **Audio and multi-session**: the Enhanced CD dump above matches these rules in every one of its
+  106723 sections: the audio tracks with their 150- and 149-section pauses, both lead-out flags, and
+  session 2's data track. In session 2 each `.sub` record of that dump holds the subcode of the
+  sector before it; the dump's own subchannel log shows the disc itself aligned, so this is a property
+  of the dump, not of the format. Our writer used to flag 151 sections before a 150-section pause;
+  the real disc corrected that.
 - **Aaru's subchannel generator** (`--generate-subchannels`) is not used as an oracle. On a
   mixed-mode cue it marks track 1's first 150 sectors as a pause and labels track 2's pause
   INDEX 01. Both contradict the standard.
@@ -101,10 +111,12 @@ The file has CRLF line endings and contains these sections:
   | A1 | 1 | `PMin` is the last track |
   | A2 | 1 | the lead-out MSF |
   | 1–99 | 1 | the track's INDEX 01 MSF |
-  | B0 | 5 | every session but the last: `AMin`/`ASec`/`AFrame`/`ALBA` give the next program area's start, `Zero=1`, and `PMin`/`PSec`/`PFrame` give 79:59:74 |
+  | B0 | 5 | every session but the last: `AMin`/`ASec`/`AFrame`/`ALBA` give the next program area's start (the next session's first pre-gap), `Zero` the number of ADR 5 pointers (1), and `PMin`/`PSec`/`PFrame` the outermost lead-out of the disc |
 
-  The B0 values follow the Orange Book description of the pointer. No real multi-session control
-  file was available to compare them with.
+  The Enhanced CD dump's B0 has the same next-program-area start (19:32:22, `ALBA=87772`) and its
+  outermost lead-out is the last session's lead-out (26:16:73). It also carries a C0 pointer, so its
+  `Zero` is 2; we write no C0. Control fields are those of the session's tracks (0 for the audio
+  session, 4 for the data one); the `[TRACK n]` `INDEX` values are absolute LBAs, as ours.
 
 - `[TRACK n]` with `MODE` (0 audio, 1, 2), `INDEX 0` when the track's pause is stored in the `.img`,
   and `INDEX 1`.
