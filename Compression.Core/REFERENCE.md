@@ -11093,6 +11093,7 @@ ZIP encryption method selection.
 | `Aes256` | `1` | WinZip AES-256 encryption (AE-2). |
 | `PkzipTraditional` | `2` | Traditional PKZIP encryption (weak, for compatibility). |
 | `PkwareStrongAes256` | `3` | PKWARE Strong Encryption, password-based AES-256 (general-purpose bit 6). |
+| `PkwareStrong3Des168` | `4` | PKWARE Strong Encryption, password-based three-key 3DES (168-bit, general-purpose bit 6). |
 
 #### `ZipEntry`
 
