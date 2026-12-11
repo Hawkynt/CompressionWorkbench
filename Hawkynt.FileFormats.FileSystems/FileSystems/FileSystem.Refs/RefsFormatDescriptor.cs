@@ -350,6 +350,12 @@ public sealed class RefsFormatDescriptor :
       RefsInPlaceAdd.Add(archive, files[0].ArchiveName, contents[0]);
       return;
     }
+    if (files.Count == 1 && RefsInPlaceResident.Applies(metadata, files[0].ArchiveName)) {
+      // A ReFS 3.14 file kept in its directory row is rewritten in that row.
+      var residentGraph = new RefsMetadataGraph(archive, metadata);
+      RefsInPlaceResident.Apply(residentGraph, RefsInPlaceResident.Prepare(metadata, residentGraph, files[0].ArchiveName, contents[0]));
+      return;
+    }
     var resizing = files.Select((input, i) =>
       sizes.TryGetValue(input.ArchiveName.Replace('\\', '/').Trim('/'), out var size) && size != contents[i].LongLength).ToList();
     if (resizing.Any(static r => r)) {
