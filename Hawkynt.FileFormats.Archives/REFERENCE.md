@@ -16164,7 +16164,7 @@ Implements `IEquatable<ParsedEsps>`.
 
 ### Namespace `FileFormat.ExePackers`
 
-[`AlienyzeExecutablePackerHandler`](#alienyzeexecutablepackerhandler) · [`AmberExecutablePackerHandler`](#amberexecutablepackerhandler) · [`ApackFormatDescriptor`](#apackformatdescriptor) · [`ApackUnpacker`](#apackunpacker) · [`AplibSectionPackerHandler`](#aplibsectionpackerhandler) · [`AplibSectionPackerHandler.Decoded`](#aplibsectionpackerhandlerdecoded) · [`AsPackExecutablePackerHandler`](#aspackexecutablepackerhandler) · [`AsPackFormatDescriptor`](#aspackformatdescriptor) · [`AsProtectFormatDescriptor`](#asprotectformatdescriptor) · [`AxeFormatDescriptor`](#axeformatdescriptor) · [`AxeUnpacker`](#axeunpacker) · [`BeRoExecutablePackerHandler`](#beroexecutablepackerhandler) · [`BzexeExecutablePackerHandler`](#bzexeexecutablepackerhandler) · [`BzexeFormatDescriptor`](#bzexeformatdescriptor) · [`CrinklerFormatDescriptor`](#crinklerformatdescriptor) · [`DescriptorExecutablePackerHandler`](#descriptorexecutablepackerhandler) · [`DietDataCodec`](#dietdatacodec) · [`DietDataFormatDescriptor`](#dietdataformatdescriptor) · [`DietFormatDescriptor`](#dietformatdescriptor) · [`DietUnpacker`](#dietunpacker) · [`DosExePackerHandler`](#dosexepackerhandler) · [`DosPackedExeDescriptor`](#dospackedexedescriptor) · [`DosTraceUnpacker`](#dostraceunpacker) · [`DosUnpacked`](#dosunpacked) · [`EnigmaVirtualBoxExecutablePackerHandler`](#enigmavirtualboxexecutablepackerhandler) · [`EronanaExecutablePackerHandler`](#eronanaexecutablepackerhandler) · [`Exe32packExecutablePackerHandler`](#exe32packexecutablepackerhandler) · [`ExeLiteFormatDescriptor`](#exeliteformatdescriptor) · [`ExeLiteUnpacker`](#exeliteunpacker) · [`ExePackFormatDescriptor`](#exepackformatdescriptor) · [`ExePackUnpacker`](#exepackunpacker) · [`ExpressorExecutablePackerHandler`](#expressorexecutablepackerhandler) · [`EzuriExecutablePackerHandler`](#ezuriexecutablepackerhandler) · [`FsgExecutablePackerHandler`](#fsgexecutablepackerhandler) · [`FsgFallbackExecutablePackerHandler`](#fsgfallbackexecutablepackerhandler) · [`FsgFormatDescriptor`](#fsgformatdescriptor) · [`GenericAplibPackedPeHandler`](#genericaplibpackedpehandler) · [`GenericNrvPackedPeHandler`](#genericnrvpackedpehandler) · [`GoPackerExecutablePackerHandler`](#gopackerexecutablepackerhandler) · [`GoPackerFormatDescriptor`](#gopackerformatdescriptor) · [`GzexeExecutablePackerHandler`](#gzexeexecutablepackerhandler) · [`GzexeFormatDescriptor`](#gzexeformatdescriptor) · [`HuanExecutablePackerHandler`](#huanexecutablepackerhandler) · [`HuanFormatDescriptor`](#huanformatdescriptor) · [`HxorExecutablePackerHandler`](#hxorexecutablepackerhandler) · [`IDosExeUnpacker`](#idosexeunpacker) · [`JdpackExecutablePackerHandler`](#jdpackexecutablepackerhandler) · [`KkrunchyFormatDescriptor`](#kkrunchyformatdescriptor) · [`LzExeFormatDescriptor`](#lzexeformatdescriptor) · [`LzExeUnpacker`](#lzexeunpacker) · [`M0dernP4ckerExecutablePackerHandler`](#m0dernp4ckerexecutablepackerhandler) · [`MPressExecutablePackerHandler`](#mpressexecutablepackerhandler) · [`MPressFormatDescriptor`](#mpressformatdescriptor) · [`MewExecutablePackerHandler`](#mewexecutablepackerhandler) · [`MewFormatDescriptor`](#mewformatdescriptor) · [`MidgetPackExecutablePackerHandler`](#midgetpackexecutablepackerhandler) · [`MinorExecutablePackerHandlerBase`](#minorexecutablepackerhandlerbase) · [`MoleboxBox`](#moleboxbox) · [`MoleboxBoxEntry`](#moleboxboxentry) · [`MoleboxExecutablePackerHandler`](#moleboxexecutablepackerhandler) · [`MoleboxFormatDescriptor`](#moleboxformatdescriptor) · [`MoleboxIdea`](#moleboxidea) · [`NeoliteExecutablePackerHandler`](#neoliteexecutablepackerhandler) · [`NsPackExecutablePackerHandler`](#nspackexecutablepackerhandler) · [`NsPackFormatDescriptor`](#nspackformatdescriptor) · [`OrigamiExecutablePackerHandler`](#origamiexecutablepackerhandler) · [`OrigamiFormatDescriptor`](#origamiformatdescriptor) · [`PackmanExecutablePackerHandler`](#packmanexecutablepackerhandler) · [`PakkeroExecutablePackerHandler`](#pakkeroexecutablepackerhandler) · [`PapawExecutablePackerHandler`](#papawexecutablepackerhandler) · [`PapawFormatDescriptor`](#papawformatdescriptor) · [`PeCompactExecutablePackerHandler`](#pecompactexecutablepackerhandler) · [`PePackerExecutablePackerHandler`](#pepackerexecutablepackerhandler) · [`PeToyExecutablePackerHandler`](#petoyexecutablepackerhandler) · [`PetiteExecutablePackerHandler`](#petiteexecutablepackerhandler) · [`PetiteFormatDescriptor`](#petiteformatdescriptor) · [`PetiteInflate`](#petiteinflate) · [`PetiteUnpacker`](#petiteunpacker) · [`PetiteUnpacker.PetiteBlock`](#petiteunpackerpetiteblock) · [`PetiteUnpacker.PetiteImage`](#petiteunpackerpetiteimage) · [`PgmpakFormatDescriptor`](#pgmpakformatdescriptor) · [`PgmpakUnpacker`](#pgmpakunpacker) · [`PkLiteFormatDescriptor`](#pkliteformatdescriptor) · [`PkLiteUnpacker`](#pkliteunpacker) · [`ProtectorExecutablePackerHandlerBase`](#protectorexecutablepackerhandlerbase) · [`PyPePackerExecutablePackerHandler`](#pypepackerexecutablepackerhandler) · [`RlPackExecutablePackerHandler`](#rlpackexecutablepackerhandler) · [`ShrinklerFormatDescriptor`](#shrinklerformatdescriptor) · [`SilentPackerExecutablePackerHandler`](#silentpackerexecutablepackerhandler) · [`SilentPackerFormatDescriptor`](#silentpackerformatdescriptor) · [`SimpleDpackExecutablePackerHandler`](#simpledpackexecutablepackerhandler) · [`SquishyExecutablePackerHandler`](#squishyexecutablepackerhandler) · [`TelockExecutablePackerHandler`](#telockexecutablepackerhandler) · [`ThemidaExecutablePackerHandler`](#themidaexecutablepackerhandler) · [`ThemidaFormatDescriptor`](#themidaformatdescriptor) · [`TinyProgFormatDescriptor`](#tinyprogformatdescriptor) · [`TinyProgUnpacker`](#tinyprogunpacker) · [`VmProtectFormatDescriptor`](#vmprotectformatdescriptor) · [`WardExecutablePackerHandler`](#wardexecutablepackerhandler) · [`WinUpackExecutablePackerHandler`](#winupackexecutablepackerhandler) · [`WinUpackFallbackExecutablePackerHandler`](#winupackfallbackexecutablepackerhandler) · [`WwpackFormatDescriptor`](#wwpackformatdescriptor) · [`WwpackUnpacker`](#wwpackunpacker) · [`XorPackerExecutablePackerHandler`](#xorpackerexecutablepackerhandler) · [`YodaByteOp`](#yodabyteop) · [`YodaByteOpKind`](#yodabyteopkind) · [`YodaCrypterExecutablePackerHandler`](#yodacrypterexecutablepackerhandler) · [`YodaCrypterFormatDescriptor`](#yodacrypterformatdescriptor) · [`YodaCrypterStub`](#yodacrypterstub) · [`YodaCrypterStubInfo`](#yodacrypterstubinfo) · [`YodaProtectorExecutablePackerHandler`](#yodaprotectorexecutablepackerhandler)
+[`AlienyzeExecutablePackerHandler`](#alienyzeexecutablepackerhandler) · [`AmberExecutablePackerHandler`](#amberexecutablepackerhandler) · [`ApackFormatDescriptor`](#apackformatdescriptor) · [`ApackUnpacker`](#apackunpacker) · [`AplibSectionPackerHandler`](#aplibsectionpackerhandler) · [`AplibSectionPackerHandler.Decoded`](#aplibsectionpackerhandlerdecoded) · [`AsPackExecutablePackerHandler`](#aspackexecutablepackerhandler) · [`AsPackFormatDescriptor`](#aspackformatdescriptor) · [`AsProtectFormatDescriptor`](#asprotectformatdescriptor) · [`AxeFormatDescriptor`](#axeformatdescriptor) · [`AxeUnpacker`](#axeunpacker) · [`BeRoExePackerFormatDescriptor`](#beroexepackerformatdescriptor) · [`BeRoExecutablePackerHandler`](#beroexecutablepackerhandler) · [`BzexeExecutablePackerHandler`](#bzexeexecutablepackerhandler) · [`BzexeFormatDescriptor`](#bzexeformatdescriptor) · [`CrinklerFormatDescriptor`](#crinklerformatdescriptor) · [`DescriptorExecutablePackerHandler`](#descriptorexecutablepackerhandler) · [`DietDataCodec`](#dietdatacodec) · [`DietDataFormatDescriptor`](#dietdataformatdescriptor) · [`DietFormatDescriptor`](#dietformatdescriptor) · [`DietUnpacker`](#dietunpacker) · [`DosExePackerHandler`](#dosexepackerhandler) · [`DosPackedExeDescriptor`](#dospackedexedescriptor) · [`DosTraceUnpacker`](#dostraceunpacker) · [`DosUnpacked`](#dosunpacked) · [`EnigmaVirtualBoxExecutablePackerHandler`](#enigmavirtualboxexecutablepackerhandler) · [`EronanaExecutablePackerHandler`](#eronanaexecutablepackerhandler) · [`Exe32packExecutablePackerHandler`](#exe32packexecutablepackerhandler) · [`ExeLiteFormatDescriptor`](#exeliteformatdescriptor) · [`ExeLiteUnpacker`](#exeliteunpacker) · [`ExePackFormatDescriptor`](#exepackformatdescriptor) · [`ExePackUnpacker`](#exepackunpacker) · [`ExpressorExecutablePackerHandler`](#expressorexecutablepackerhandler) · [`EzuriExecutablePackerHandler`](#ezuriexecutablepackerhandler) · [`FsgExecutablePackerHandler`](#fsgexecutablepackerhandler) · [`FsgFallbackExecutablePackerHandler`](#fsgfallbackexecutablepackerhandler) · [`FsgFormatDescriptor`](#fsgformatdescriptor) · [`GenericAplibPackedPeHandler`](#genericaplibpackedpehandler) · [`GenericNrvPackedPeHandler`](#genericnrvpackedpehandler) · [`GoPackerExecutablePackerHandler`](#gopackerexecutablepackerhandler) · [`GoPackerFormatDescriptor`](#gopackerformatdescriptor) · [`GzexeExecutablePackerHandler`](#gzexeexecutablepackerhandler) · [`GzexeFormatDescriptor`](#gzexeformatdescriptor) · [`HuanExecutablePackerHandler`](#huanexecutablepackerhandler) · [`HuanFormatDescriptor`](#huanformatdescriptor) · [`HxorExecutablePackerHandler`](#hxorexecutablepackerhandler) · [`IDosExeUnpacker`](#idosexeunpacker) · [`JdpackExecutablePackerHandler`](#jdpackexecutablepackerhandler) · [`KkrunchyFormatDescriptor`](#kkrunchyformatdescriptor) · [`LzExeFormatDescriptor`](#lzexeformatdescriptor) · [`LzExeUnpacker`](#lzexeunpacker) · [`M0dernP4ckerExecutablePackerHandler`](#m0dernp4ckerexecutablepackerhandler) · [`MPressExecutablePackerHandler`](#mpressexecutablepackerhandler) · [`MPressFormatDescriptor`](#mpressformatdescriptor) · [`MewExecutablePackerHandler`](#mewexecutablepackerhandler) · [`MewFormatDescriptor`](#mewformatdescriptor) · [`MidgetPackExecutablePackerHandler`](#midgetpackexecutablepackerhandler) · [`MinorExecutablePackerHandlerBase`](#minorexecutablepackerhandlerbase) · [`MoleboxBox`](#moleboxbox) · [`MoleboxBoxEntry`](#moleboxboxentry) · [`MoleboxExecutablePackerHandler`](#moleboxexecutablepackerhandler) · [`MoleboxFormatDescriptor`](#moleboxformatdescriptor) · [`MoleboxIdea`](#moleboxidea) · [`NeoliteExecutablePackerHandler`](#neoliteexecutablepackerhandler) · [`NsPackExecutablePackerHandler`](#nspackexecutablepackerhandler) · [`NsPackFormatDescriptor`](#nspackformatdescriptor) · [`OrigamiExecutablePackerHandler`](#origamiexecutablepackerhandler) · [`OrigamiFormatDescriptor`](#origamiformatdescriptor) · [`PackedExecutableDescriptor`](#packedexecutabledescriptor) · [`PackmanExecutablePackerHandler`](#packmanexecutablepackerhandler) · [`PakkeroExecutablePackerHandler`](#pakkeroexecutablepackerhandler) · [`PapawExecutablePackerHandler`](#papawexecutablepackerhandler) · [`PapawFormatDescriptor`](#papawformatdescriptor) · [`PeCompactExecutablePackerHandler`](#pecompactexecutablepackerhandler) · [`PeCompactFormatDescriptor`](#pecompactformatdescriptor) · [`PePackerExecutablePackerHandler`](#pepackerexecutablepackerhandler) · [`PeToyExecutablePackerHandler`](#petoyexecutablepackerhandler) · [`PetiteExecutablePackerHandler`](#petiteexecutablepackerhandler) · [`PetiteFormatDescriptor`](#petiteformatdescriptor) · [`PetiteInflate`](#petiteinflate) · [`PetiteUnpacker`](#petiteunpacker) · [`PetiteUnpacker.PetiteBlock`](#petiteunpackerpetiteblock) · [`PetiteUnpacker.PetiteImage`](#petiteunpackerpetiteimage) · [`PgmpakFormatDescriptor`](#pgmpakformatdescriptor) · [`PgmpakUnpacker`](#pgmpakunpacker) · [`PkLiteFormatDescriptor`](#pkliteformatdescriptor) · [`PkLiteUnpacker`](#pkliteunpacker) · [`ProtectorExecutablePackerHandlerBase`](#protectorexecutablepackerhandlerbase) · [`PyPePackerExecutablePackerHandler`](#pypepackerexecutablepackerhandler) · [`RlPackExecutablePackerHandler`](#rlpackexecutablepackerhandler) · [`RlPackFormatDescriptor`](#rlpackformatdescriptor) · [`ShrinklerFormatDescriptor`](#shrinklerformatdescriptor) · [`SilentPackerExecutablePackerHandler`](#silentpackerexecutablepackerhandler) · [`SilentPackerFormatDescriptor`](#silentpackerformatdescriptor) · [`SimpleDpackExecutablePackerHandler`](#simpledpackexecutablepackerhandler) · [`SquishyExecutablePackerHandler`](#squishyexecutablepackerhandler) · [`TelockExecutablePackerHandler`](#telockexecutablepackerhandler) · [`ThemidaExecutablePackerHandler`](#themidaexecutablepackerhandler) · [`ThemidaFormatDescriptor`](#themidaformatdescriptor) · [`TinyProgFormatDescriptor`](#tinyprogformatdescriptor) · [`TinyProgUnpacker`](#tinyprogunpacker) · [`VmProtectFormatDescriptor`](#vmprotectformatdescriptor) · [`WardExecutablePackerHandler`](#wardexecutablepackerhandler) · [`WinUpackExecutablePackerHandler`](#winupackexecutablepackerhandler) · [`WinUpackFallbackExecutablePackerHandler`](#winupackfallbackexecutablepackerhandler) · [`WinUpackFormatDescriptor`](#winupackformatdescriptor) · [`WwpackFormatDescriptor`](#wwpackformatdescriptor) · [`WwpackUnpacker`](#wwpackunpacker) · [`XorPackerExecutablePackerHandler`](#xorpackerexecutablepackerhandler) · [`YodaByteOp`](#yodabyteop) · [`YodaByteOpKind`](#yodabyteopkind) · [`YodaCrypterExecutablePackerHandler`](#yodacrypterexecutablepackerhandler) · [`YodaCrypterFormatDescriptor`](#yodacrypterformatdescriptor) · [`YodaCrypterStub`](#yodacrypterstub) · [`YodaCrypterStubInfo`](#yodacrypterstubinfo) · [`YodaProtectorExecutablePackerHandler`](#yodaprotectorexecutablepackerhandler)
 
 #### `AlienyzeExecutablePackerHandler`
 
@@ -16346,6 +16346,20 @@ Inherits `DosTraceUnpacker`. Implements `IDosExeUnpacker`.
 | `DisplayName` | `override string DisplayName { get; }` |  |
 | `Id` | `override string Id { get; }` |  |
 | `Instance` | `static AxeUnpacker Instance { get; }` |  |
+
+#### `BeRoExePackerFormatDescriptor`
+
+BeRoEXEPacker-packed Win32 executables; see `BeRoExecutablePackerHandler`.
+
+Inherits `PackedExecutableDescriptor`. Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `BeRoExePackerFormatDescriptor` | `BeRoExePackerFormatDescriptor()` |  |
+| `Description` | `override string Description { get; }` | Gets the description. |
+| `DisplayName` | `override string DisplayName { get; }` | Gets the display name. |
+| `Handler` | `protected override IExecutablePackerHandler Handler { get; }` | The handler whose results are listed. |
+| `Id` | `override string Id { get; }` | Gets the id. |
 
 #### `BeRoExecutablePackerHandler`
 
@@ -17326,6 +17340,31 @@ Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
 | `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 
+#### `PackedExecutableDescriptor`
+
+Pseudo-archive view of an executable packed by a packer that has an `IExecutablePackerHandler`: listing runs the handler and shows what it recovered (decompressed payload, sections, memory image, rebuilt executable) plus `metadata.ini` with the level reached and every diagnostic. Packed executables are never written.
+
+Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `PackedExecutableDescriptor` | `protected PackedExecutableDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` | Gets the capabilities: listing and extracting what the handler recovers. |
+| `Category` | `FormatCategory Category { get; }` | Gets the category. |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` | Gets the compound extensions. |
+| `DefaultExtension` | `string DefaultExtension { get; }` | Gets the default extension. |
+| `Description` | `abstract string Description { get; }` | Gets the description. |
+| `DisplayName` | `abstract string DisplayName { get; }` | Gets the display name. |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` | Gets the extensions: none, since `.exe` belongs to plain executables. |
+| `Family` | `AlgorithmFamily Family { get; }` | Gets the family. |
+| `Handler` | `protected abstract IExecutablePackerHandler Handler { get; }` | The handler whose results are listed. |
+| `Id` | `abstract string Id { get; }` | Gets the id. |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures: none, detection is the handler's. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes what the handler recovers. |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists what the handler recovers. |
+
 #### `PackmanExecutablePackerHandler`
 
 Real unpack handler for Packman - a Win32 PE compressor that marks its payload section as `.PACKMAN`. The shared aPLib base handles the corpus variant whose section contains a clean aPLib stream.
@@ -17411,6 +17450,20 @@ Implements `IExecutablePackerHandler`.
 | `Detect` | `DetectionResult Detect(ReadOnlySpan<byte> image)` |  |
 | `Parse` | `PackedExecutable Parse(ReadOnlySpan<byte> image, DetectionResult detection)` |  |
 | `Unpack` | `UnpackResult Unpack(PackedExecutable packed, UnpackOptions options)` |  |
+
+#### `PeCompactFormatDescriptor`
+
+PECompact 2-packed Win32 executables; see `PeCompactExecutablePackerHandler`.
+
+Inherits `PackedExecutableDescriptor`. Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `PeCompactFormatDescriptor` | `PeCompactFormatDescriptor()` |  |
+| `Description` | `override string Description { get; }` | Gets the description. |
+| `DisplayName` | `override string DisplayName { get; }` | Gets the display name. |
+| `Handler` | `protected override IExecutablePackerHandler Handler { get; }` | The handler whose results are listed. |
+| `Id` | `override string Id { get; }` | Gets the id. |
 
 #### `PePackerExecutablePackerHandler`
 
@@ -17631,6 +17684,20 @@ Implements `IExecutablePackerHandler`.
 | `Detect` | `DetectionResult Detect(ReadOnlySpan<byte> image)` | Performs the detect operation. |
 | `Parse` | `PackedExecutable Parse(ReadOnlySpan<byte> image, DetectionResult detection)` | Parses the value from the supplied data. |
 | `Unpack` | `UnpackResult Unpack(PackedExecutable packed, UnpackOptions options)` | Performs the unpack operation. |
+
+#### `RlPackFormatDescriptor`
+
+RLPack-packed Win32 executables; see `RlPackExecutablePackerHandler`.
+
+Inherits `PackedExecutableDescriptor`. Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `RlPackFormatDescriptor` | `RlPackFormatDescriptor()` |  |
+| `Description` | `override string Description { get; }` | Gets the description. |
+| `DisplayName` | `override string DisplayName { get; }` | Gets the display name. |
+| `Handler` | `protected override IExecutablePackerHandler Handler { get; }` | The handler whose results are listed. |
+| `Id` | `override string Id { get; }` | Gets the id. |
 
 #### `ShrinklerFormatDescriptor`
 
@@ -17881,6 +17948,20 @@ Inherits `MinorExecutablePackerHandlerBase`. Implements `IExecutablePackerHandle
 | `LiteralSignature` | `protected override ReadOnlySpan<byte> LiteralSignature { get; }` | Gets the literal signature. |
 | `Detect` | `override DetectionResult Detect(ReadOnlySpan<byte> image)` | Performs the detect operation. |
 | `IsPackerSection` | `protected override bool IsPackerSection(string name)` | Performs the is packer section operation. |
+
+#### `WinUpackFormatDescriptor`
+
+WinUpack (Upack)-packed Win32 executables; see `WinUpackExecutablePackerHandler`.
+
+Inherits `PackedExecutableDescriptor`. Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `WinUpackFormatDescriptor` | `WinUpackFormatDescriptor()` |  |
+| `Description` | `override string Description { get; }` | Gets the description. |
+| `DisplayName` | `override string DisplayName { get; }` | Gets the display name. |
+| `Handler` | `protected override IExecutablePackerHandler Handler { get; }` | The handler whose results are listed. |
+| `Id` | `override string Id { get; }` | Gets the id. |
 
 #### `WwpackFormatDescriptor`
 
