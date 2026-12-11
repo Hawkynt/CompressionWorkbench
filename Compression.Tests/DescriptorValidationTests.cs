@@ -134,6 +134,7 @@ public class DescriptorValidationTests {
     "Swf",   // requires valid SWF header (FWS/CWS/ZWS signature)
     "Um3",   // wraps an Ogg stream; refuses any other input
     "Flac",  // audio codec — decompressed size differs from input
+    "LittleBit", // lossy model-weight codec; needs a safetensors checkpoint and approximates it
   };
 
   [TestCaseSource(nameof(StreamFormatDescriptors))]
