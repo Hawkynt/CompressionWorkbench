@@ -723,6 +723,7 @@ format,Yaz0,Yaz0,Stream,,.yaz0;.szs,,Y,Y,
 format,YEnc,yEnc,Wrapper,,.yenc,,Y,Y,
 format,YodaCrypter,Yoda's Crypter (Win32 PE),Archive,,,Y,Y,,
 format,Ypf,YukaScript YPF,Archive,,.ypf,Y,Y,Y,Y
+format,Zap,ZAP (Amiga),Archive,,.zap,Y,Y,Y,
 format,Zarr,Zarr array metadata,Archive,,,Y,Y,,
 format,Zfs,ZFS,Archive,Y,.zfs;.zpool,Y,Y,Y,Y
 format,Zip,ZIP,Archive,,.zip;.zipx,Y,Y,Y,Y

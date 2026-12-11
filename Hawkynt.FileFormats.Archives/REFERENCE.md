@@ -38158,6 +38158,61 @@ Implements `IDisposable`.
 | `Dispose` | `void Dispose()` |  |
 | `Finish` | `void Finish()` | Serializes the header, entry table, and all payloads to the output stream. |
 
+### Namespace `FileFormat.Zap`
+
+[`ZapFormatDescriptor`](#zapformatdescriptor) · [`ZapReader`](#zapreader) · [`ZapWriter`](#zapwriter)
+
+#### `ZapFormatDescriptor`
+
+Amiga ZAP 1.41 disk archive (".zap", GREMLIN of MAYHEM, 1990): an 880 KiB floppy crunched in ten blocks of eight cylinders. `disk.adf` is the floppy image, `banner.txt` the attached text when present. Creation writes archives ZAP 1.41 unpacks; editing an archive is not offered. References: `docs/ZAP-ON-DISK.md` — layout measured on ZAP 1.41 outputlibxad's ZAP client (Stuart Caie, `libxad/amiga/source/clients/ZAP.c`)
+
+Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `ZapFormatDescriptor` | `ZapFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` |  |
+| `Category` | `FormatCategory Category { get; }` |  |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` |  |
+| `DefaultExtension` | `string DefaultExtension { get; }` |  |
+| `Description` | `string Description { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` |  |
+| `Family` | `AlgorithmFamily Family { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` |  |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Writes one 901,120-byte floppy image; an input named `banner.txt` becomes the attached text. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
+
+#### `ZapReader`
+
+Reads an Amiga ZAP 1.41 disk archive and rebuilds its floppy image.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `ZapReader` | `ZapReader(Stream stream)` | Reads the header, banner length and block table. |
+| `BlockSize` | `const int BlockSize` | Bytes in one block of eight cylinders. |
+| `Blocks` | `const int Blocks` | Blocks in an archive. |
+| `CylinderSize` | `const int CylinderSize` | Bytes in one cylinder: 2 tracks × 11 sectors × 512 bytes. |
+| `Cylinders` | `const int Cylinders` | Cylinders on a DD floppy. |
+| `Banner` | `byte[] Banner { get; }` | The attached banner text, or `null` when the archive has none. |
+| `Identification` | `string Identification { get; }` | The identification text at the start of the file. |
+| `StoredBlocks` | `int StoredBlocks { get; }` | Number of blocks stored raw (the cruncher could not shrink them). |
+| `ExtractDisk` | `byte[] ExtractDisk()` | Rebuilds the 880 KiB floppy. |
+| `IsZap` | `static bool IsZap(ReadOnlySpan<byte> data)` | Returns true when `data` carries the ZAP 1.41 identification. |
+
+#### `ZapWriter`
+
+Writes Amiga ZAP 1.41 disk archives that ZAP 1.41 itself unpacks: every block of eight cylinders run-length encoded and then LZ77-crunched in ZAP's backward bit stream, plus an optional banner.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Identification` | `static ReadOnlySpan<byte> Identification { get; }` | The identification text ZAP 1.41 writes, NUL included. |
+| `Write` | `static byte[] Write(ReadOnlySpan<byte> image, ReadOnlySpan<byte> banner = null)` | Writes `image` (an 880 KiB floppy) with an optional banner text. |
+
 ### Namespace `FileFormat.Zarr`
 
 [`ZarrConstants`](#zarrconstants) · [`ZarrFormatDescriptor`](#zarrformatdescriptor) · [`ZarrReader`](#zarrreader)
