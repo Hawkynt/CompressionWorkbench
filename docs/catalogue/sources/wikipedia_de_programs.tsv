@@ -60,7 +60,7 @@ zoo	table	zoo, self-extracting archive	zoo (incl. self-extracting)	FULL
 ProGuard	executable packers	packed executable	ProGuard	NOT-A-FORMAT	
 ANDpakk2	executable packers	packed executable	ANDpakk2	MISSING	
 ASPack	executable packers	packed executable	ASPack	PARTIAL	
-BeRoEXEPacker	executable packers	packed executable	BeRoEXEPacker	MISSING	
+BeRoEXEPacker	executable packers	packed executable	BeRoEXEPacker	PARTIAL	Unpacked and listed through a descriptor; packing is not a goal.
 BIN-crypter	executable packers	packed executable	BIN-crypter	MISSING	
 CExe	executable packers	packed executable	CExe	MISSING	
 Crinkler	executable packers	packed executable	Crinkler	PARTIAL	
@@ -78,13 +78,13 @@ NeoLite	executable packers	packed executable	NeoLite	MISSING
 .netshrink	executable packers	packed executable	.netshrink	MISSING	
 NsPack	executable packers	packed executable	NsPack	PARTIAL	
 Obsidium	executable packers	packed executable	Obsidium	MISSING	
-PECompact	executable packers	packed executable	PECompact	MISSING	
+PECompact	executable packers	packed executable	PECompact	PARTIAL	Unpacked and listed through a descriptor; packing is not a goal.
 PESpin	executable packers	packed executable	PESpin	MISSING	
 PEtite	executable packers	packed executable	PEtite	PARTIAL	
 PKLite32	executable packers	packed executable	PKLite32	MISSING	
-RLpack	executable packers	packed executable	RLpack	MISSING	
+RLpack	executable packers	packed executable	RLpack	PARTIAL	Unpacked and listed through a descriptor; packing is not a goal.
 Themida	executable packers	packed executable	Themida	PARTIAL	
-Upack	executable packers	packed executable	Upack	MISSING	
+Upack	executable packers	packed executable	Upack	PARTIAL	Unpacked and listed through a descriptor; packing is not a goal.
 UPX	executable packers	packed executable	UPX	PARTIAL	
 VMProtect	executable packers	packed executable	VMProtect	PARTIAL	
 WWPack32	executable packers	packed executable	WWPack32	MISSING	
