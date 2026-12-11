@@ -9,7 +9,7 @@ namespace FileFormat.Its;
 /// <summary>
 /// Decodes an Impulse Tracker 80-byte <c>IMPS</c> sample header (the same structure used
 /// both for standalone <c>.its</c> files and embedded inside <c>.it</c> / <c>.iti</c>) into
-/// a playable mono WAV. Shared by <see cref="ItsFormatDescriptor"/> and the ITI instrument
+/// a playable WAV, mono or stereo as stored. Shared by <see cref="ItsFormatDescriptor"/> and the ITI instrument
 /// descriptor (which scans for <c>IMPS</c> blocks).
 /// </summary>
 public static class ItsSampleDecoder {
@@ -28,10 +28,12 @@ public static class ItsSampleDecoder {
   /// <paramref name="LengthSamples"/> is the decoded sample count (needed to drive IT214/IT215
   /// decompression); <paramref name="It215"/> reflects the IMPS <c>cvt</c> "uses delta values"
   /// bit (0x04), distinguishing IT215 (double-delta) from IT214 (single-delta) packing.
+  /// <paramref name="Channels"/> is 2 for a stereo sample (flags bit 2): its left channel is
+  /// stored first, then its right one, plain or as two compressed block sequences.
   /// </remarks>
   public readonly record struct ParsedSample(
     string Name, string DosName, int SampleRate, int Bits, bool Signed, bool Compressed,
-    int DataOffset, int ByteLength, int LengthSamples, bool It215);
+    int DataOffset, int ByteLength, int LengthSamples, bool It215, int Channels = 1);
 
   /// <summary>
   /// Reads the IMPS header at <paramref name="headerOff"/>. The sample pointer is treated as
@@ -53,6 +55,7 @@ public static class ItsSampleDecoder {
     var samplePointer = (int)Math.Min(int.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(headerOff + 72, 4)));
 
     var is16 = (flags & 0x02) != 0;
+    var channels = (flags & 0x04) != 0 ? 2 : 1;
     var compressed = (flags & 0x08) != 0;
     var signed = (cvt & 0x01) != 0;
     var it215 = (cvt & 0x04) != 0; // cvt bit 2 = "uses delta values" → IT215 double-delta packing.
@@ -67,7 +70,7 @@ public static class ItsSampleDecoder {
         // so the IT214/IT215 decompressor can read every block.
         byteLen = blob.Length - samplePointer;
       } else {
-        var wanted = (long)lengthSamples * (is16 ? 2 : 1);
+        var wanted = (long)lengthSamples * (is16 ? 2 : 1) * channels;
         byteLen = (int)Math.Min(wanted, blob.Length - samplePointer);
       }
       if (byteLen < 0) byteLen = 0;
@@ -75,12 +78,12 @@ public static class ItsSampleDecoder {
       dataOff = 0;
     }
 
-    result = new ParsedSample(name, dosName, rate, bits, signed, compressed, dataOff, byteLen, lengthSamples, it215);
+    result = new ParsedSample(name, dosName, rate, bits, signed, compressed, dataOff, byteLen, lengthSamples, it215, channels);
     return true;
   }
 
   /// <summary>
-  /// Builds a playable mono WAV from a parsed IMPS sample. 8-bit samples are rebiased to
+  /// Builds a playable WAV (mono, or stereo for a stereo sample) from a parsed IMPS sample. 8-bit samples are rebiased to
   /// WAV's unsigned 8-bit (signed-8 → +128, already-unsigned → pass through); 16-bit signed
   /// is passed through, 16-bit unsigned is rebiased to signed. IT214/IT215-compressed samples
   /// are decompressed via <see cref="ItSampleDecompressor"/> (the decoded values are always
@@ -93,9 +96,10 @@ public static class ItsSampleDecoder {
     if (s.Compressed)
       return BuildCompressedWav(blob, s);
 
-    var raw = blob.AsSpan(s.DataOffset, s.ByteLength);
+    var raw = s.Channels == 1 ? blob.AsSpan(s.DataOffset, s.ByteLength) : Interleave(blob.AsSpan(s.DataOffset, s.ByteLength), s);
+    if (raw.IsEmpty) return null;
     if (s.Bits == 16) {
-      if (s.Signed) return PcmCodec.ToWavBlob(raw.ToArray(), 1, s.SampleRate, 16);
+      if (s.Signed) return PcmCodec.ToWavBlob(raw.ToArray(), s.Channels, s.SampleRate, 16);
       var conv = new byte[raw.Length];
       for (var i = 0; i + 1 < raw.Length; i += 2) {
         var v = (ushort)(raw[i] | (raw[i + 1] << 8));
@@ -103,18 +107,33 @@ public static class ItsSampleDecoder {
         conv[i] = (byte)(sv & 0xFF);
         conv[i + 1] = (byte)((sv >> 8) & 0xFF);
       }
-      return PcmCodec.ToWavBlob(conv, 1, s.SampleRate, 16);
+      return PcmCodec.ToWavBlob(conv, s.Channels, s.SampleRate, 16);
     }
     if (s.Signed) {
       var u = new byte[raw.Length];
       for (var i = 0; i < raw.Length; ++i) u[i] = unchecked((byte)(raw[i] + 128));
-      return PcmCodec.ToWavBlob(u, 1, s.SampleRate, 8);
+      return PcmCodec.ToWavBlob(u, s.Channels, s.SampleRate, 8);
     }
-    return PcmCodec.ToWavBlob(raw.ToArray(), 1, s.SampleRate, 8);
+    return PcmCodec.ToWavBlob(raw.ToArray(), s.Channels, s.SampleRate, 8);
+  }
+
+  /// <summary>Plain stereo data (all left samples, then all right ones) interleaved by frame; whole frames only.</summary>
+  private static byte[] Interleave(ReadOnlySpan<byte> planar, in ParsedSample s) {
+    var bytes = s.Bits / 8;
+    // The right channel starts after all left samples; a cut-short sample keeps only the frames
+    // whose right sample is present.
+    var right = (long)s.LengthSamples * bytes;
+    var frames = (int)Math.Max(0, Math.Min(s.LengthSamples, (planar.Length - right) / bytes));
+    var output = new byte[frames * 2 * bytes];
+    for (var i = 0; i < frames; ++i) {
+      planar.Slice(i * bytes, bytes).CopyTo(output.AsSpan(i * 2 * bytes));
+      planar.Slice((int)(right + (long)i * bytes), bytes).CopyTo(output.AsSpan((i * 2 + 1) * bytes));
+    }
+    return output;
   }
 
   /// <summary>
-  /// Decompresses an IT214/IT215 sample and wraps it as a playable mono WAV. 8-bit samples
+  /// Decompresses an IT214/IT215 sample and wraps it as a playable WAV of its channels. 8-bit samples
   /// become unsigned-8 WAV (signed → +128 rebias); 16-bit samples become signed-16 WAV.
   /// Returns null when decompression throws (malformed stream) or yields nothing.
   /// </summary>
@@ -123,17 +142,17 @@ public static class ItsSampleDecoder {
     var compressed = blob.AsSpan(s.DataOffset, s.ByteLength);
     try {
       if (s.Bits == 16) {
-        var decoded = ItSampleDecompressor.Decompress16(compressed, s.LengthSamples, s.It215);
+        var decoded = ItSampleDecompressor.Decompress16(compressed, s.LengthSamples, s.Channels, s.It215);
         var pcm = new byte[decoded.Length * 2];
         for (var i = 0; i < decoded.Length; ++i)
           BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 2), decoded[i]);
-        return PcmCodec.ToWavBlob(pcm, 1, s.SampleRate, 16);
+        return PcmCodec.ToWavBlob(pcm, s.Channels, s.SampleRate, 16);
       } else {
-        var decoded = ItSampleDecompressor.Decompress8(compressed, s.LengthSamples, s.It215);
+        var decoded = ItSampleDecompressor.Decompress8(compressed, s.LengthSamples, s.Channels, s.It215);
         var pcm = new byte[decoded.Length];
         for (var i = 0; i < decoded.Length; ++i)
           pcm[i] = unchecked((byte)(decoded[i] + 128));
-        return PcmCodec.ToWavBlob(pcm, 1, s.SampleRate, 8);
+        return PcmCodec.ToWavBlob(pcm, s.Channels, s.SampleRate, 8);
       }
     } catch {
       return null;

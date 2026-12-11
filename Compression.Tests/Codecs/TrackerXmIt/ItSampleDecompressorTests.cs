@@ -494,4 +494,58 @@ public class ItSampleDecompressorTests {
     // d1: 30000, 30000, 0 ; d2: 30000, 60000 → −5536, −5536.
     Assert.That(ItSampleDecompressor.Decompress16(w.ToBlock(), 3, it215: true), Is.EqualTo(new short[] { 30000, -5536, -5536 }));
   }
+
+  // ── Stereo: two block sequences, one per channel (spec §6) ────────────────────────────
+
+  private static byte[] Block8(params sbyte[] deltas) {
+    var w = new BlockWriter();
+    foreach (var v in deltas) w.Write(Sample9(v), 9);
+    return w.ToBlock();
+  }
+
+  [Test, Category("HappyPath")]
+  public void GivenTwoChannelSequences_WhenDecodedAsStereo_ThenFramesInterleaveLeftThenRight() {
+    var data = Concat(Block8(1, 1, 1), Block8(-5, 0, 2));
+
+    var decoded = ItSampleDecompressor.Decompress8(data, 3, channels: 2, it215: false);
+
+    // left 1, 2, 3 ; right -5, -5, -3
+    Assert.That(decoded, Is.EqualTo(new sbyte[] { 1, -5, 2, -5, 3, -3 }));
+  }
+
+  [Test, Category("HappyPath")]
+  public void GivenStereoIt215_WhenDecoded_ThenEachChannelRestartsItsIntegrators() {
+    var w = new BlockWriter();
+    foreach (short v in new short[] { 100, 100 }) w.Write(Sample17(v), 17);
+    var left = w.ToBlock();
+
+    var decoded = ItSampleDecompressor.Decompress16(Concat(left, left), 2, channels: 2, it215: true);
+
+    // d1: 100, 200 ; d2: 100, 300 in both channels.
+    Assert.That(decoded, Is.EqualTo(new short[] { 100, 100, 300, 300 }));
+  }
+
+  [Test, Category("Boundary")]
+  public void GivenAStereoSampleLongerThanABlock_WhenDecoded_ThenTheRightChannelStartsAfterAllLeftBlocks() {
+    // 0x8001 frames: each channel is a full 0x8000-sample block plus a one-sample block.
+    var full = new BlockWriter();
+    full.Write(Sample9(1), 9);           // left: 1, then 0x7FFF zero deltas (bits past the block read as zero)
+    var data = Concat(full.ToBlock(), Block8(7), full.ToBlock(), Block8(-7));
+
+    var decoded = ItSampleDecompressor.Decompress8(data, 0x8001, channels: 2, it215: false);
+
+    Assert.That(decoded, Has.Length.EqualTo(2 * 0x8001));
+    Assert.That((decoded[0], decoded[1]), Is.EqualTo(((sbyte)1, (sbyte)1)));
+    Assert.That((decoded[^2], decoded[^1]), Is.EqualTo(((sbyte)7, (sbyte)-7)));
+  }
+
+  [Test, Category("Exception")]
+  public void GivenAStereoSampleMissingItsRightChannel_WhenDecoded_ThenItIsRefused() =>
+    Assert.Throws<InvalidDataException>(() => ItSampleDecompressor.Decompress8(Block8(1, 2, 3), 3, channels: 2, it215: false));
+
+  [TestCase(0)]
+  [TestCase(3)]
+  [Category("Exception")]
+  public void GivenAChannelCountOtherThanOneOrTwo_WhenDecoded_ThenItIsRejected(int channels) =>
+    Assert.Throws<ArgumentOutOfRangeException>(() => ItSampleDecompressor.Decompress16(Block8(1), 1, channels, it215: false));
 }

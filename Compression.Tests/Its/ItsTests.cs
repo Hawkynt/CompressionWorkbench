@@ -138,4 +138,47 @@ public class ItsTests {
     Assert.That(entries.Any(e => e.Name == "FULL.its"), Is.True);
     Assert.That(entries.Any(e => e.Kind == "Sample"), Is.False);
   }
+
+  private static byte[] StereoIts(byte[] data, int frames, bool compressed) {
+    var ptr = ItsSampleDecoder.HeaderSize;
+    var hdr = ImpsHeader("Wide", frames, c5speed: 8000, samplePointer: ptr, is16: false, compressed: compressed, signed: true);
+    hdr[18] |= 0x04; // stereo
+    var buf = new byte[ptr + data.Length];
+    hdr.CopyTo(buf, 0);
+    data.CopyTo(buf, ptr);
+    return buf;
+  }
+
+  private static byte[] ExtractWav(byte[] its) {
+    using var output = new MemoryStream();
+    new ItsFormatDescriptor().ExtractEntry(new MemoryStream(its), "samples/01_Wide.wav", output, null);
+    return output.ToArray();
+  }
+
+  [Test, Category("HappyPath")]
+  public void GivenAPlainStereoSample_WhenExtracted_ThenTheWavInterleavesItsLeftAndRightHalves() {
+    // Left 1, 2, 3 then right -1, -2, -3 (signed 8-bit) → stereo WAV frames rebiased by +128.
+    var wav = ExtractWav(StereoIts([1, 2, 3, 0xFF, 0xFE, 0xFD], 3, compressed: false));
+
+    Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(wav.AsSpan(22)), Is.EqualTo(2), "channels");
+    Assert.That(wav.AsSpan(44).ToArray(), Is.EqualTo(new byte[] { 129, 127, 130, 126, 131, 125 }));
+  }
+
+  [Test, Category("HappyPath")]
+  public void GivenACompressedStereoSample_WhenExtracted_ThenTheRightChannelIsTheSecondBlockSequence() {
+    var data = BuildIt214Block8([5, -3]).Concat(BuildIt214Block8([-1, -1])).ToArray();
+
+    var wav = ExtractWav(StereoIts(data, 2, compressed: true));
+
+    Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(wav.AsSpan(22)), Is.EqualTo(2), "channels");
+    // left d1 5, 2 ; right -1, -2 ; +128.
+    Assert.That(wav.AsSpan(44).ToArray(), Is.EqualTo(new byte[] { 133, 127, 130, 126 }));
+  }
+
+  [Test, Category("Boundary")]
+  public void GivenAPlainStereoSampleCutInItsRightHalf_WhenExtracted_ThenOnlyFramesWithBothChannelsRemain() {
+    var wav = ExtractWav(StereoIts([1, 2, 3, 0xFF], 3, compressed: false));
+
+    Assert.That(wav.AsSpan(44).ToArray(), Is.EqualTo(new byte[] { 129, 127 }));
+  }
 }

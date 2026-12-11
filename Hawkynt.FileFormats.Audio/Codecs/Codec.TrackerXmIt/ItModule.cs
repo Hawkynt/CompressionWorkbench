@@ -153,7 +153,7 @@ public sealed class ItModule {
     mod.Samples = new ItSample[mod.SampleCount];
     for (var i = 0; i < mod.SampleCount; ++i) {
       var off = (int)ReadU32(blob, smpOffsets + i * 4);
-      mod.Samples[i] = ItSample.Parse(blob, off);
+      mod.Samples[i] = ItSample.Parse(blob, off, BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(40, 2)));
     }
 
     mod.Patterns = new ItPattern[mod.PatternCount];

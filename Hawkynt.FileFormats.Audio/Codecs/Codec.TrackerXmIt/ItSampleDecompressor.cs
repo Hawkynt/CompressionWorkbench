@@ -9,7 +9,8 @@ namespace Codec.TrackerXmIt;
 /// double-delta packing, 8- and 16-bit), written from <c>docs/IT-SAMPLE-COMPRESSION-SPEC.md</c>.
 /// </summary>
 /// <remarks>
-/// The stream is a sequence of blocks, each a little-endian <c>u16</c> byte count followed by an
+/// A stereo sample stores its channels one after another, each a complete block sequence.
+/// The stream of one channel is a sequence of blocks, each a little-endian <c>u16</c> byte count followed by an
 /// LSB-first bit stream that decodes to at most 0x8000 bytes of sample data. Codes are deltas of
 /// a variable bit width; three escape forms change the width without producing a sample. Every
 /// block restarts at the maximum width with both integrators cleared. Bits read past a block's
@@ -26,7 +27,7 @@ public static class ItSampleDecompressor {
   /// <returns>Exactly <paramref name="lengthSamples"/> samples (empty when it is not positive).</returns>
   /// <exception cref="InvalidDataException">The stream is truncated or selects an impossible width.</exception>
   public static sbyte[] Decompress8(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)
-    => Decode<sbyte>(compressed, lengthSamples, it215);
+    => Decode<sbyte>(compressed, lengthSamples, 1, it215);
 
   /// <summary>Decodes an IT214/IT215-compressed 16-bit sample.</summary>
   /// <param name="compressed">Data starting at the sample pointer; may extend past the sample.</param>
@@ -35,13 +36,33 @@ public static class ItSampleDecompressor {
   /// <returns>Exactly <paramref name="lengthSamples"/> samples (empty when it is not positive).</returns>
   /// <exception cref="InvalidDataException">The stream is truncated or selects an impossible width.</exception>
   public static short[] Decompress16(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)
-    => Decode<short>(compressed, lengthSamples, it215);
+    => Decode<short>(compressed, lengthSamples, 1, it215);
+
+  /// <summary>
+  /// Decodes a compressed 8-bit sample of <paramref name="channels"/> channels. Each channel is a
+  /// complete block sequence of <paramref name="frames"/> samples, the second one starting where
+  /// the first one's last block ends.
+  /// </summary>
+  /// <returns><paramref name="frames"/> × <paramref name="channels"/> samples, interleaved by frame.</returns>
+  /// <exception cref="ArgumentOutOfRangeException"><paramref name="channels"/> is not 1 or 2.</exception>
+  /// <exception cref="InvalidDataException">The stream is truncated or selects an impossible width.</exception>
+  public static sbyte[] Decompress8(ReadOnlySpan<byte> compressed, int frames, int channels, bool it215)
+    => Decode<sbyte>(compressed, frames, channels, it215);
+
+  /// <summary>Decodes a compressed 16-bit sample of <paramref name="channels"/> channels, as <see cref="Decompress8(ReadOnlySpan{byte}, int, int, bool)"/>.</summary>
+  /// <returns><paramref name="frames"/> × <paramref name="channels"/> samples, interleaved by frame.</returns>
+  /// <exception cref="ArgumentOutOfRangeException"><paramref name="channels"/> is not 1 or 2.</exception>
+  /// <exception cref="InvalidDataException">The stream is truncated or selects an impossible width.</exception>
+  public static short[] Decompress16(ReadOnlySpan<byte> compressed, int frames, int channels, bool it215)
+    => Decode<short>(compressed, frames, channels, it215);
 
   /// <summary>Bytes of decoded sample data one block carries at most.</summary>
   private const int BlockBytes = 0x8000;
 
-  private static T[] Decode<T>(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)
+  private static T[] Decode<T>(ReadOnlySpan<byte> compressed, int lengthSamples, int channels, bool it215)
     where T : unmanaged, IBinaryInteger<T> {
+    ArgumentOutOfRangeException.ThrowIfLessThan(channels, 1);
+    ArgumentOutOfRangeException.ThrowIfGreaterThan(channels, 2);
     if (lengthSamples <= 0)
       return [];
 
@@ -51,18 +72,25 @@ public static class ItSampleDecompressor {
     // Walk the block headers first: a truncated stream (or a header length nowhere near the
     // data) is refused before the output — up to 4 GiB for a hostile length — is allocated.
     var position = 0;
-    for (var block = 0; block < blockCount; ++block)
+    for (var block = 0; block < blockCount * channels; ++block)
       position += 2 + PackedLength(compressed, position);
 
-    var output = new T[lengthSamples];
+    var output = new T[(long)lengthSamples * channels];
+    var plane = channels == 1 ? output : new T[lengthSamples];
     position = 0;
-    for (var produced = 0; produced < lengthSamples;) {
-      var packedBytes = PackedLength(compressed, position);
-      position += 2;
-      var count = Math.Min(samplesPerBlock, lengthSamples - produced);
-      DecodeBlock(compressed.Slice(position, packedBytes), output.AsSpan(produced, count), it215);
-      position += packedBytes;
-      produced += count;
+    for (var channel = 0; channel < channels; ++channel) {
+      for (var produced = 0; produced < lengthSamples;) {
+        var packedBytes = PackedLength(compressed, position);
+        position += 2;
+        var count = Math.Min(samplesPerBlock, lengthSamples - produced);
+        DecodeBlock(compressed.Slice(position, packedBytes), plane.AsSpan(produced, count), it215);
+        position += packedBytes;
+        produced += count;
+      }
+
+      if (channels > 1)
+        for (var i = 0; i < lengthSamples; ++i)
+          output[i * channels + channel] = plane[i];
     }
 
     return output;
