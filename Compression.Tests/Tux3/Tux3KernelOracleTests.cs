@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Compression.Registry;
 using FileSystem.Tux3;
 
 namespace Compression.Tests.Tux3;
@@ -70,6 +71,64 @@ public sealed class Tux3KernelOracleTests {
     File.WriteAllBytes(path, writer.Build());
     var got = Tux3KernelOracle.Read(path).Manifest["owned"];
     Assert.That((got.Mode, got.Uid, got.Gid, got.ModifiedTime), Is.EqualTo((0x1E9, 1234u, 5678u, 981_173_106L)));
+  }
+
+  /// <summary>The kernel's further writes after an edit: adds, an append, a link, a rename and removals.</summary>
+  private static string FurtherWrites(string removeFile) => string.Join('\n',
+    "mount -t tux3 /dev/vda /mnt || { echo MOUNTFAIL; exit 1; }",
+    "mkdir -p /mnt/after",
+    "i=0; while [ $i -lt 150 ]; do echo \"after $i\" > /mnt/after/a$i; i=$((i+1)); done",
+    "dd if=/dev/urandom of=/mnt/after/big bs=4096 count=25 2>/dev/null",
+    "echo appended-by-the-kernel >> /mnt/edited/small.txt",
+    "ln /mnt/edited/two-blocks.bin /mnt/after/second-name",
+    "mv /mnt/edited/renamed-file /mnt/after/moved-again",
+    $"rm /mnt/{removeFile} /mnt/edited/empty",
+    "umount /mnt || echo UMOUNTFAIL");
+
+  private static void AssertKernelAndReaderAgree(string path, string label, string? prelude = null) {
+    var mount = Tux3KernelOracle.Read(path, prelude);
+    Assert.That(mount.Complaints, Is.Empty, $"{label}: the kernel complained:\n" + string.Join('\n', mount.Complaints));
+    using var reader = new Tux3Reader(new MemoryStream(File.ReadAllBytes(path)));
+    Assert.Multiple(() => Tux3WriterTests.AssertMatches(reader, mount.Manifest, label));
+  }
+
+  [Test, Category("HappyPath")]
+  public void GivenAWriterVolumeEditedInPlace_WhenTheKernelMountsItAndWritesFurther_ThenKernelAndReaderAgreeAtEveryStep() {
+    Tux3KernelOracle.Require();
+    var path = Path.Combine(this._tmpDir, "edited-writer.img");
+    using (var image = new MemoryStream(Tux3WriterTests.EveryKind().Writer.Build())) {
+      Tux3EditorTests.StandardEdit(image, "sizes/f4096", "sizes/f1", "empty", "sizes/f100", "special");
+      File.WriteAllBytes(path, image.ToArray());
+    }
+    AssertKernelAndReaderAgree(path, "after our edit");
+    AssertKernelAndReaderAgree(path, "after the kernel wrote further", FurtherWrites("sizes/f0"));
+  }
+
+  [Test, Category("HappyPath")]
+  public void GivenTheKernelsVolumeEditedInPlace_WhenTheKernelMountsItWritesFurtherAndWeEditAgain_ThenKernelAndReaderAgreeAtEveryStep() {
+    Tux3KernelOracle.Require();
+    var path = Path.Combine(this._tmpDir, "edited-kernel.img");
+    using (var image = Tux3EditorTests.KernelVolume()) {
+      Tux3EditorTests.StandardEdit(image, "f_4097", "f_1", "dir/sub", "hard_100", "emptydir");
+      File.WriteAllBytes(path, image.ToArray());
+    }
+    AssertKernelAndReaderAgree(path, "after our edit");
+    AssertKernelAndReaderAgree(path, "after the kernel wrote further", FurtherWrites("f_0"));
+    using (var image = new MemoryStream()) {
+      image.Write(File.ReadAllBytes(path));
+      var descriptor = new Tux3FormatDescriptor();
+      descriptor.Add(image, [ArchiveInputInfo.InMemory("after/ours-again.bin", Random(20_000, 9)), ArchiveInputInfo.InMemory("after/a7", [7])]);
+      descriptor.Remove(image, ["after/a8", "many"]);
+      ((IWipeEmpty)descriptor).WipeUnusedSpace(image, wipeClusterTips: true, wipeDeletedEntries: true);
+      File.WriteAllBytes(path, image.ToArray());
+    }
+    AssertKernelAndReaderAgree(path, "after our second edit and a wipe of the free blocks");
+  }
+
+  private static byte[] Random(int size, int seed) {
+    var bytes = new byte[size];
+    new Random(seed).NextBytes(bytes);
+    return bytes;
   }
 
   [Test, Category("HappyPath")]

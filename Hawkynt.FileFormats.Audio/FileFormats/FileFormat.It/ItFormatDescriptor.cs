@@ -13,7 +13,7 @@ namespace FileFormat.It;
 /// Exposes an Impulse Tracker (IT) module as an archive of <c>FULL.it</c>, <c>metadata.ini</c>,
 /// a rendered <c>SONG.wav</c> (Kind <c>Track</c>; 44100 Hz stereo 16-bit), the packed
 /// <c>patterns/pattern_NN.bin</c> data, <c>instruments/NN_{name}.bin</c> instrument blocks, and
-/// each sample decoded to a playable mono WAV (<c>samples/NN_{name}.wav</c>) at its C5 speed.
+/// each sample decoded to a playable WAV, mono or stereo as stored (<c>samples/NN_{name}.wav</c>), at its C5 speed.
 /// IT214/IT215-compressed samples are decompressed via <see cref="ItSampleDecompressor"/>. The
 /// song is rendered by <see cref="ItPlayer"/> (NNA/virtual channels, envelopes, resonant filter,
 /// effects A..Z); rendering failures degrade gracefully to the non-rendered entries.
@@ -191,13 +191,13 @@ public sealed class ItFormatDescriptor : IFormatDescriptor, IArchiveFormatOperat
       var safeLabel = SanitizeFileName(label);
 
       // Decode (incl. IT214/IT215 decompression) to signed 16-bit PCM and surface a playable
-      // mono WAV at the sample's C5 speed.
-      var sample = ItSample.Parse(blob, smpHdrOff);
-      if (sample.Pcm.Length == 0) continue;
-      var pcm = new byte[sample.Pcm.Length * 2];
-      for (var i = 0; i < sample.Pcm.Length; ++i)
-        BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 2), sample.Pcm[i]);
-      var wav = PcmCodec.ToWavBlob(pcm, 1, sample.C5Speed, 16);
+      // WAV, mono or stereo as stored, at the sample's C5 speed.
+      var sample = ItSample.Parse(blob, smpHdrOff, BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(40, 2)));
+      if (sample.SourcePcm.Length == 0) continue;
+      var pcm = new byte[sample.SourcePcm.Length * 2];
+      for (var i = 0; i < sample.SourcePcm.Length; ++i)
+        BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 2), sample.SourcePcm[i]);
+      var wav = PcmCodec.ToWavBlob(pcm, sample.Channels, sample.C5Speed, 16);
       entries.Add(($"samples/{(s + 1):D2}_{safeLabel}.wav", "Sample", wav));
     }
 

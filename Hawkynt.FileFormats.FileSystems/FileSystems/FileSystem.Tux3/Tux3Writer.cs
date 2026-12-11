@@ -293,30 +293,37 @@ public sealed class Tux3Writer {
     output.Flush();
   }
 
-  private static byte[] NewLog(ulong previous) {
-    var log = new byte[BlockSize];
+  internal static byte[] NewLog(ulong previous, int blockSize = BlockSize) {
+    var log = new byte[blockSize];
     BinaryPrimitives.WriteUInt16BigEndian(log, MagicLog);
     BinaryPrimitives.WriteUInt64BigEndian(log.AsSpan(8), previous);
     return log;
   }
 
-  private static byte[] Balloc(ulong block, ulong count) {
+  private static byte[] Balloc(ulong block, ulong count) => CountRecord(LogBalloc, block, count);
+
+  /// <summary>A BALLOC-shaped record: code, 32-bit count, 48-bit block.</summary>
+  internal static byte[] CountRecord(byte code, ulong block, ulong count) {
     var record = new byte[11];
-    record[0] = LogBalloc;
+    record[0] = code;
     BinaryPrimitives.WriteUInt32BigEndian(record.AsSpan(1), checked((uint)count));
-    BinaryPrimitives.WriteUInt16BigEndian(record.AsSpan(5), (ushort)(block >> 32));
-    BinaryPrimitives.WriteUInt32BigEndian(record.AsSpan(7), (uint)block);
+    Put48(record.AsSpan(5), block);
     return record;
   }
 
+  internal static void Put48(Span<byte> at, ulong value) {
+    BinaryPrimitives.WriteUInt16BigEndian(at, (ushort)(value >> 32));
+    BinaryPrimitives.WriteUInt32BigEndian(at[2..], (uint)value);
+  }
+
   /// <summary>The kernel's device encoding: <c>major &lt;&lt; 8 | minor</c> while both fit, the wide form otherwise.</summary>
-  private static ulong EncodeDevice(ulong device) {
+  internal static ulong EncodeDevice(ulong device) {
     var major = device >> 20;
     var minor = device & 0xFFFFF;
     return major < 256 && minor < 256 ? major << 8 | minor : minor & 0xFF | major << 8 | (minor & ~0xFFUL) << 12;
   }
 
-  private static byte[] Attributes(int mode, uint uid, uint gid, long ctime, long size, uint? links, long? mtime, ulong? root, ulong? generic) {
+  internal static byte[] Attributes(int mode, uint uid, uint gid, long ctime, long size, uint? links, long? mtime, ulong? root, ulong? generic) {
     var bytes = new List<byte>();
     void Head(int kind) { bytes.Add((byte)(kind << 4)); bytes.Add(0); }
     void U16(int v) { bytes.Add((byte)(v >> 8)); bytes.Add((byte)v); }
@@ -329,6 +336,30 @@ public sealed class Tux3Writer {
     if (root is { } r) { Head(4); U64(r); }
     if (generic is { } g) { Head(9); U64(g); }
     return [.. bytes];
+  }
+
+  /// <summary>
+  /// One inode-tree leaf starting at <paramref name="leafBase" /> holding <paramref name="inodes" />
+  /// (ascending, all at or above the base); null when they do not fit a block.
+  /// </summary>
+  internal static byte[]? EncodeInodeLeaf(ulong leafBase, IReadOnlyList<(ulong Inum, byte[] Attributes)> inodes, int blockSize) {
+    var span = inodes.Count == 0 ? 0 : (int)(inodes[^1].Inum - leafBase + 1);
+    if (16 + 2 * span + inodes.Sum(static i => i.Attributes.Length) > blockSize || span > ushort.MaxValue) return null;
+    var leaf = new byte[blockSize];
+    BinaryPrimitives.WriteUInt16BigEndian(leaf, MagicIleaf);
+    BinaryPrimitives.WriteUInt16BigEndian(leaf.AsSpan(2), (ushort)span);
+    BinaryPrimitives.WriteUInt64BigEndian(leaf.AsSpan(8), leafBase);
+    var offset = 0;
+    var k = 0;
+    for (var i = 0; i < span; ++i) {
+      if (k < inodes.Count && inodes[k].Inum == leafBase + (ulong)i) {
+        var value = inodes[k++].Attributes;
+        offset += value.Length;
+        value.CopyTo(leaf.AsSpan(blockSize - offset));
+      }
+      BinaryPrimitives.WriteUInt16BigEndian(leaf.AsSpan(16 + 2 * i), (ushort)offset);
+    }
+    return leaf;
   }
 
   /// <summary>Inode leaves, each covering a run of inode numbers whose attributes fit one block.</summary>
@@ -369,36 +400,41 @@ public sealed class Tux3Writer {
     return result;
   }
 
+  private static byte[] DirectoryBlocks(List<(string Name, Node Target)> entries)
+    => EncodeDirectory([.. entries.Select(static e => (Encoding.UTF8.GetBytes(e.Name), e.Target.Inum, TypeOf(e.Target.Mode)))], BlockSize);
+
+  /// <summary>The directory-entry file type of a mode: 1 file, 2 directory, 3/4 character/block device, 5 FIFO, 6 socket, 7 symlink.</summary>
+  internal static byte TypeOf(int mode) => (mode & 0xF000) switch {
+    0x8000 => 1, 0x4000 => 2, 0x2000 => 3, 0x6000 => 4, 0x1000 => 5, 0xC000 => 6, 0xA000 => 7, _ => 0,
+  };
+
   /// <summary>Entry blocks: inode, record length, name length, file type, name; records never cross a block, and the last of a block reaches its end.</summary>
-  private static byte[] DirectoryBlocks(List<(string Name, Node Target)> entries) {
+  internal static byte[] EncodeDirectory(IReadOnlyList<(byte[] Name, ulong Inum, byte Type)> entries, int blockSize) {
     if (entries.Count == 0) return [];
     var blocks = new List<byte[]>();
-    var block = new byte[BlockSize];
+    var block = new byte[blockSize];
     var at = 0;
     var lastAt = -1;
-    foreach (var (name, target) in entries) {
-      var bytes = Encoding.UTF8.GetBytes(name);
+    foreach (var (bytes, inum, type) in entries) {
       var length = (12 + bytes.Length + 7) & ~7;
-      if (at + length > BlockSize) {
-        BinaryPrimitives.WriteUInt16BigEndian(block.AsSpan(lastAt + 8), (ushort)(BlockSize - lastAt));
+      if (at + length > blockSize) {
+        BinaryPrimitives.WriteUInt16BigEndian(block.AsSpan(lastAt + 8), (ushort)(blockSize - lastAt));
         blocks.Add(block);
-        block = new byte[BlockSize];
+        block = new byte[blockSize];
         at = 0;
       }
-      BinaryPrimitives.WriteUInt64BigEndian(block.AsSpan(at), target.Inum);
+      BinaryPrimitives.WriteUInt64BigEndian(block.AsSpan(at), inum);
       BinaryPrimitives.WriteUInt16BigEndian(block.AsSpan(at + 8), (ushort)length);
       block[at + 10] = (byte)bytes.Length;
-      block[at + 11] = (target.Mode & 0xF000) switch {
-        0x8000 => 1, 0x4000 => 2, 0x2000 => 3, 0x6000 => 4, 0x1000 => 5, 0xC000 => 6, 0xA000 => 7, _ => 0,
-      };
+      block[at + 11] = type;
       bytes.CopyTo(block, at + 12);
       lastAt = at;
       at += length;
     }
-    BinaryPrimitives.WriteUInt16BigEndian(block.AsSpan(lastAt + 8), (ushort)(BlockSize - lastAt));
+    BinaryPrimitives.WriteUInt16BigEndian(block.AsSpan(lastAt + 8), (ushort)(blockSize - lastAt));
     blocks.Add(block);
-    var data = new byte[blocks.Count * BlockSize];
-    for (var i = 0; i < blocks.Count; ++i) blocks[i].CopyTo(data, i * BlockSize);
+    var data = new byte[blocks.Count * blockSize];
+    for (var i = 0; i < blocks.Count; ++i) blocks[i].CopyTo(data, i * blockSize);
     return data;
   }
 }
