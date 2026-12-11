@@ -24,6 +24,18 @@ public enum StuffItXCompression {
   Iron,
 }
 
+/// <summary>The cipher <see cref="StuffItXWriter"/> puts over a password-protected stream.</summary>
+public enum StuffItXCipher {
+  /// <summary>Cipher 0 with a 32-byte key.</summary>
+  Aes256,
+  /// <summary>Cipher 1 with a 16-byte key.</summary>
+  Blowfish,
+  /// <summary>Cipher 2 (single DES, 8-byte key).</summary>
+  Des,
+  /// <summary>Cipher 3 with a 64-byte key.</summary>
+  Rc4,
+}
+
 /// <summary>The filter <see cref="StuffItXWriter"/> runs in front of the coder.</summary>
 public enum StuffItXPreprocess {
   /// <summary>No filter.</summary>
@@ -61,7 +73,10 @@ public static class StuffItXWriter {
 
   /// <summary>Writes a StuffIt X archive of <paramref name="inputs"/>.</summary>
   /// <param name="preprocess">The filter run in front of the coder.</param>
-  public static void Write(Stream output, IEnumerable<Input> inputs, StuffItXCompression compression = StuffItXCompression.Deflate, StuffItXPreprocess preprocess = StuffItXPreprocess.None) {
+  /// <param name="password">When set, the data stream is encrypted under <paramref name="cipher"/> (the catalog stays plain).</param>
+  /// <param name="cipher">The cipher of the one layer a password puts over the coded stream.</param>
+  public static void Write(Stream output, IEnumerable<Input> inputs, StuffItXCompression compression = StuffItXCompression.Deflate, StuffItXPreprocess preprocess = StuffItXPreprocess.None,
+      string? password = null, StuffItXCipher cipher = StuffItXCipher.Aes256) {
     ArgumentNullException.ThrowIfNull(output);
     ArgumentNullException.ThrowIfNull(inputs);
     var (method, encode) = compression switch {
@@ -78,10 +93,22 @@ public static class StuffItXWriter {
     // the English filter changes the length, so its coder must end by itself; Brimstone runs to a length
     if (preprocess == StuffItXPreprocess.English && compression == StuffItXCompression.Brimstone)
       throw new NotSupportedException("StuffIt X's English preprocessor needs a coder that marks its own end; Brimstone does not.");
+    (long Cipher, long KeyLength)? layer = password is null ? null : cipher switch {
+      StuffItXCipher.Aes256 => (0, 32),
+      StuffItXCipher.Blowfish => (1, 16),
+      StuffItXCipher.Des => (2, 8),
+      StuffItXCipher.Rc4 => (3, 64),
+      _ => throw new ArgumentOutOfRangeException(nameof(cipher)),
+    };
+    if (layer is { } l) {
+      var crypto = new StuffItXCrypto(password!, [l]);
+      var coder = encode;
+      encode = d => crypto.Encrypt(coder(d));
+    }
     switch (preprocess) {
-      case StuffItXPreprocess.None: WriteCoded(output, inputs, method, -1, encode); break;
-      case StuffItXPreprocess.English: WriteCoded(output, inputs, method, 0, d => encode(StuffItXEnglishEncoder.Encode(d))); break;
-      case StuffItXPreprocess.X86: WriteCoded(output, inputs, method, 2, d => encode(StuffItXX86.Encode(d))); break;
+      case StuffItXPreprocess.None: WriteCoded(output, inputs, method, -1, encode, cipher: layer); break;
+      case StuffItXPreprocess.English: WriteCoded(output, inputs, method, 0, d => encode(StuffItXEnglishEncoder.Encode(d)), cipher: layer); break;
+      case StuffItXPreprocess.X86: WriteCoded(output, inputs, method, 2, d => encode(StuffItXX86.Encode(d)), cipher: layer); break;
       default: throw new ArgumentOutOfRangeException(nameof(preprocess));
     }
   }
@@ -150,7 +177,8 @@ public static class StuffItXWriter {
   /// <paramref name="encode"/> makes from the joined file data; the stream's CRC-32 covers that
   /// data as given (or is left out). Lets tests hand The Unarchiver payloads in codings this writer cannot produce.
   /// </summary>
-  internal static void WriteCoded(Stream output, IEnumerable<Input> inputs, long method, long preprocess, Func<byte[], byte[]> encode, bool checksum = true) {
+  internal static void WriteCoded(Stream output, IEnumerable<Input> inputs, long method, long preprocess, Func<byte[], byte[]> encode, bool checksum = true,
+      (long Cipher, long KeyLength)? cipher = null) {
     var objects = Objects(inputs);
     var w = new BitWriter();
     w.Bytes("StuffIt!"u8);
@@ -190,7 +218,7 @@ public static class StuffItXWriter {
     List<(int, long)> algorithms = checksum ? [(2, 0)] : []; // 0 = CRC-32
     if (method >= 0) algorithms.Insert(0, (1, method));
     if (preprocess >= 0) algorithms.Add((3, preprocess));
-    Element(w, ElementData, [(1, streamId), (5, plain.Length)], algorithms);
+    Element(w, ElementData, [(1, streamId), (5, plain.Length)], algorithms, cipher);
     Blocks(w, plain.Length == 0 ? [] : encode(plain));
     if (checksum) {
       w.P2(4);
@@ -256,7 +284,8 @@ public static class StuffItXWriter {
     return w.ToArray();
   }
 
-  private static void Element(BitWriter w, int type, List<(int Key, long Value)> attributes, List<(int Key, long Value)> algorithms) {
+  private static void Element(BitWriter w, int type, List<(int Key, long Value)> attributes, List<(int Key, long Value)> algorithms,
+      (long Cipher, long KeyLength)? cipher = null) {
     w.Bits(1, 1);
     w.P2((ulong)type);
     foreach (var (k, v) in attributes) {
@@ -267,6 +296,12 @@ public static class StuffItXWriter {
     foreach (var (k, v) in algorithms) {
       w.P2((ulong)k);
       w.P2((ulong)v);
+    }
+    if (cipher is { } c) {
+      // key 4: the cipher, then its key length
+      w.P2(4);
+      w.P2((ulong)c.Cipher);
+      w.P2((ulong)c.KeyLength);
     }
     w.P2(0);
   }

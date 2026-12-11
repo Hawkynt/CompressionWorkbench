@@ -91,8 +91,9 @@ public class StuffItXWriterTests {
   }
 
   [Test, Category("Exception")]
-  public void GivenPassword_WhenCreatedThroughTheDescriptor_ThenRefused()
-    => Assert.That(() => new StuffItXFormatDescriptor().Create(new MemoryStream(), [ArchiveInputInfo.InMemory("a", [1])], new FormatCreateOptions { Password = "x" }),
+  public void GivenPasswordAndAnUnknownCipher_WhenCreatedThroughTheDescriptor_ThenRefused()
+    => Assert.That(() => new StuffItXFormatDescriptor().Create(new MemoryStream(), [ArchiveInputInfo.InMemory("a", [1])],
+        new FormatCreateOptions { Password = "x", EncryptionMethod = "twofish" }),
       Throws.InstanceOf<NotSupportedException>());
 
   [TestCase("store")]

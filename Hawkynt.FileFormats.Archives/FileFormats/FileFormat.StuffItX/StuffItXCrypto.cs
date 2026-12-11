@@ -125,6 +125,49 @@ internal sealed class StuffItXCrypto {
     return data;
   }
 
+  /// <summary>
+  /// Puts every layer on a coded stream, the first record innermost, each behind a fresh random
+  /// prefix, and the password check in front: the inverse of <see cref="Decrypt"/>.
+  /// </summary>
+  internal byte[] Encrypt(byte[] plain) {
+    var data = plain;
+    foreach (var layer in this.Layers) {
+      var prefix = System.Security.Cryptography.RandomNumberGenerator.GetBytes(layer.PrefixSize);
+      var body = (byte[])data.Clone();
+      if (layer.Cipher == 3) {
+        var key = new byte[layer.Key.Length + prefix.Length];
+        layer.Key.CopyTo(key, 0);
+        prefix.CopyTo(key, layer.Key.Length);
+        new Rc4(key.AsSpan(0, Math.Min(key.Length, 256))).Transform(body);
+      } else
+        EncryptCfb(BlockEncryptor(layer), prefix, body);
+      data = [.. prefix, .. body];
+    }
+
+    return [this._verifier[0], this._verifier[1], .. data];
+  }
+
+  private static Action<Span<byte>> BlockEncryptor(Layer layer) => layer.Cipher switch {
+    0 => Aes(layer.Key),
+    1 => new Blowfish(layer.Key).Encrypt,
+    2 => new TripleDes([.. layer.Key, .. layer.Key]).Encrypt,
+    var c => throw new NotSupportedException($"StuffIt X encryption {c} is not supported."),
+  };
+
+  /// <summary>Full-block cipher feedback, encrypting: the next block's keystream is this ciphertext block.</summary>
+  private static void EncryptCfb(Action<Span<byte>> encrypt, ReadOnlySpan<byte> iv, Span<byte> data) {
+    var size = iv.Length;
+    Span<byte> feedback = stackalloc byte[size];
+    iv.CopyTo(feedback);
+    for (var offset = 0; offset < data.Length; offset += size) {
+      var n = Math.Min(size, data.Length - offset);
+      var block = data.Slice(offset, n);
+      encrypt(feedback);
+      for (var i = 0; i < n; ++i) block[i] ^= feedback[i];
+      if (n == size) block.CopyTo(feedback);
+    }
+  }
+
   /// <summary>Removes one layer: its prefix, then the deciphered rest.</summary>
   private static byte[] Strip(Layer layer, byte[] data) {
     var prefixSize = layer.PrefixSize;
@@ -139,13 +182,7 @@ internal sealed class StuffItXCrypto {
       new Rc4(key.AsSpan(0, Math.Min(key.Length, 256))).Transform(body);
       return body;
     }
-    Action<Span<byte>> encrypt = layer.Cipher switch {
-      0 => Aes(layer.Key),
-      1 => new Blowfish(layer.Key).Encrypt,
-      2 => new TripleDes([.. layer.Key, .. layer.Key]).Encrypt,
-      var c => throw new NotSupportedException($"StuffIt X encryption {c} is not supported."),
-    };
-    DecryptCfb(encrypt, prefix, body);
+    DecryptCfb(BlockEncryptor(layer), prefix, body);
     return body;
   }
 
