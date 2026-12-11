@@ -215,9 +215,9 @@ still readable as a pseudo-archive — see the carried-data model below.
 | `Hes` | PC Engine HES | R | — | — | — | — | — | PC Engine HES render via HuC6280+PSG |
 | `Hps` | HPS (GameCube HALPST stream) | WORM | — | — | — | — | — | GameCube HALPST linked DSP-ADPCM blocks |
 | `Ircam` | IRCAM / BICSF (.sf) | WORM | — | — | — | — | — | IRCAM/BICSF integer + float channels |
-| `It` | IT (Impulse Tracker) | R | — | — | — | — | — | Impulse Tracker IT render + IT214/215 samples |
+| `It` | IT (Impulse Tracker) | R | — | — | — | — | — | Impulse Tracker IT render + IT214/215 samples, stereo samples (plain or compressed) as stereo WAV |
 | `Iti` | Impulse Tracker Instrument | R | — | — | — | — | — | Impulse Tracker instrument |
-| `Its` | Impulse Tracker Sample | R | — | — | — | — | — | Impulse Tracker sample; compression boundaries documented in source |
+| `Its` | Impulse Tracker Sample | R | — | — | — | — | — | Impulse Tracker sample, mono or stereo, plain or IT214/215-compressed; compression boundaries documented in source |
 | `Kss` | KSS (MSX/SMS music) | R | — | — | — | — | — | MSX KSS render via Z80+AY; extension-chip limits documented in source |
 | `Lpc10` | FS-1015 LPC-10 | WORM | — | — | — | — | — | Raw LPC-10e @ 8 kHz |
 | `MacSnd` | Mac 'snd ' resource | R | — | — | — | — | — | Classic Mac `snd ` resource |

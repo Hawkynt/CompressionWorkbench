@@ -12,6 +12,9 @@ internal static class ItReferenceVectors {
 
   public static readonly string[] Modules = ["tute.it", "1kb.it", "pms_are1.it", "chipdisko2.it", "what_if_i_took_you.it"];
 
+  /// <summary>OpenMPT's own test module: an 8-bit IT215 and a 16-bit stereo IT215 sample (no libxmp digests).</summary>
+  public static readonly string[] OpenMptModules = ["test.mptm"];
+
   public static byte[] Load(string name) {
     using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("ItVectors." + name)
       ?? throw new FileNotFoundException("Embedded IT vector missing: " + name);
@@ -21,7 +24,9 @@ internal static class ItReferenceVectors {
   }
 
   /// <summary>One compressed sample of a module, as its IMPS header describes it.</summary>
-  public readonly record struct Sample(string Module, int Index, int HeaderOffset, int Length, bool Is16, bool It215, int DataPointer, int C5Speed);
+  public readonly record struct Sample(string Module, int Index, int HeaderOffset, int Length, bool Is16, bool It215, int DataPointer, int C5Speed, bool Stereo = false) {
+    public int Channels => this.Stereo ? 2 : 1;
+  }
 
   public static IEnumerable<Sample> CompressedSamples(string module, byte[] blob) {
     var orders = BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(32));
@@ -32,23 +37,32 @@ internal static class ItReferenceVectors {
       var header = (int)BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(table + i * 4));
       var flags = blob[header + 18];
       var length = (int)BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(header + 48));
-      if ((flags & 0x09) != 0x09 || length == 0)
+      // Cvt bit 7 is OpenMPT's external sample: the data is a file path, not samples.
+      if ((flags & 0x09) != 0x09 || length == 0 || (blob[header + 46] & 0x80) != 0)
         continue;
       yield return new Sample(module, i, header, length, (flags & 0x02) != 0, (blob[header + 46] & 0x04) != 0,
         (int)BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(header + 72)),
-        (int)BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(header + 60)));
+        (int)BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(header + 60)),
+        (flags & 0x04) != 0);
     }
   }
 
-  /// <summary>Decodes with the decoder under test and returns signed little-endian PCM bytes.</summary>
+  /// <summary>
+  /// Decodes with the decoder under test and returns signed little-endian PCM bytes; a stereo
+  /// sample comes out as IT stores it plain: every left sample, then every right sample.
+  /// </summary>
   public static byte[] DecodeToBytes(byte[] blob, in Sample s) {
     var stream = blob.AsSpan(s.DataPointer);
-    if (!s.Is16)
-      return Array.ConvertAll(ItSampleDecompressor.Decompress8(stream, s.Length, s.It215), v => unchecked((byte)v));
-    var pcm = ItSampleDecompressor.Decompress16(stream, s.Length, s.It215);
-    var bytes = new byte[pcm.Length * 2];
-    for (var i = 0; i < pcm.Length; ++i)
-      BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(i * 2), pcm[i]);
+    var width = s.Is16 ? 2 : 1;
+    var bytes = new byte[s.Length * s.Channels * width];
+    var pcm8 = s.Is16 ? [] : ItSampleDecompressor.Decompress8(stream, s.Length, s.Channels, s.It215);
+    var pcm16 = s.Is16 ? ItSampleDecompressor.Decompress16(stream, s.Length, s.Channels, s.It215) : [];
+    for (var c = 0; c < s.Channels; ++c)
+      for (var i = 0; i < s.Length; ++i) {
+        var at = (c * s.Length + i) * width;
+        if (s.Is16) BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(at), pcm16[i * s.Channels + c]);
+        else bytes[at] = unchecked((byte)pcm8[i * s.Channels + c]);
+      }
     return bytes;
   }
 
@@ -57,10 +71,11 @@ internal static class ItReferenceVectors {
     blockStarts = [];
     var perBlock = s.Is16 ? 0x4000 : 0x8000;
     var position = s.DataPointer;
-    for (var done = 0; done < s.Length; done += perBlock) {
-      blockStarts.Add(position - s.DataPointer);
-      position += 2 + BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(position));
-    }
+    for (var channel = 0; channel < s.Channels; ++channel)
+      for (var done = 0; done < s.Length; done += perBlock) {
+        blockStarts.Add(position - s.DataPointer);
+        position += 2 + BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(position));
+      }
     return position - s.DataPointer;
   }
 }
@@ -168,6 +183,33 @@ public class ItSampleReferenceVectorTests {
     Assert.That(module.Samples[last.Index].Pcm, Is.Empty);
   }
 
+  [Test, Category("HappyPath")]
+  public void GivenOpenMptsTestModule_WhenItsStereoSampleIsDecoded_ThenItMatchesOpenMptsOwnExpectations() {
+    var blob = ItReferenceVectors.Load("test.mptm");
+    var stereo = ItReferenceVectors.CompressedSamples("test.mptm", blob).Single(s => s.Stereo);
+    Assert.That((stereo.Index, stereo.Length, stereo.Is16, stereo.It215), Is.EqualTo((1, 16, true, true)));
+
+    var pcm = ItSampleDecompressor.Decompress16(blob.AsSpan(stereo.DataPointer), stereo.Length, 2, stereo.It215);
+
+    // OpenMPT test.cpp (TestLoadMPTMFile): interleaved values 4..10 of "Stereo / 16-Bit" are -32768.
+    Assert.That(pcm, Has.Length.EqualTo(32));
+    Assert.That(pcm[4..11], Is.All.EqualTo((short)-32768));
+    // The right channel's sequence ends exactly where the sample's data ends: the next sample starts there.
+    var span = ItReferenceVectors.CompressedSpan(blob, stereo, out var blocks);
+    Assert.That(blocks, Has.Count.EqualTo(2));
+    Assert.That(span, Is.GreaterThan(blocks[1]));
+  }
+
+  [Test, Category("HappyPath")]
+  public void GivenOpenMptsTestModule_WhenParsed_ThenTheStereoSampleKeepsBothChannels() {
+    var blob = ItReferenceVectors.Load("test.mptm");
+
+    var sample = ItModule.Parse(blob).Samples[1];
+
+    Assert.That((sample.Channels, sample.SourcePcm.Length, sample.Pcm.Length), Is.EqualTo((2, 32, 16)));
+    Assert.That(sample.Pcm[2], Is.EqualTo((short)-32768), "the downmix of two -32768 samples");
+  }
+
   private static void DecodeOnly(byte[] data, in ItReferenceVectors.Sample s) {
     if (s.Is16) ItSampleDecompressor.Decompress16(data, s.Length, s.It215);
     else ItSampleDecompressor.Decompress8(data, s.Length, s.It215);
@@ -187,8 +229,8 @@ public class ItSampleReferenceVectorTests {
 public sealed class ItSampleLibopenmptOracleTests {
 
   private static IEnumerable<TestCaseData> AllSamples()
-    => ItReferenceVectors.Modules.SelectMany(m => ItReferenceVectors.CompressedSamples(m, ItReferenceVectors.Load(m))
-      .Select(s => new TestCaseData(m, s.Index).SetName($"Libopenmpt_{m}_{s.Index}_{(s.Is16 ? 16 : 8)}bit_{(s.It215 ? "it215" : "it214")}")));
+    => ItReferenceVectors.Modules.Concat(ItReferenceVectors.OpenMptModules).SelectMany(m => ItReferenceVectors.CompressedSamples(m, ItReferenceVectors.Load(m))
+      .Select(s => new TestCaseData(m, s.Index).SetName($"Libopenmpt_{m}_{s.Index}_{(s.Is16 ? 16 : 8)}bit_{(s.Stereo ? "stereo_" : "")}{(s.It215 ? "it215" : "it214")}")));
 
   [Test]
   [TestCaseSource(nameof(AllSamples))]

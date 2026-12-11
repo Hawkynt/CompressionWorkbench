@@ -155,6 +155,7 @@ format,Daa,DAA (PowerISO),Archive,,.daa,Y,Y,Y,Y
 format,Dar,Disk ARchive (DAR),Archive,,.dar,Y,Y,Y,Y
 format,Dbm,DBM (DigiBooster Pro),Audio,,.dbm,Y,Y,,
 format,Dbx,Outlook Express DBX,Archive,,.dbx,Y,Y,,
+format,Dcs,DCS (Amiga Disk Archiver),Archive,,.dcs,Y,Y,,
 format,Dcx,DCX (multi-image PCX),Archive,,.dcx,Y,Y,,
 format,Deb,DEB,Archive,,.deb,Y,Y,Y,Y
 format,Density,Density,Stream,,.density,,Y,Y,
@@ -630,7 +631,7 @@ format,Tta,True Audio (TTA),Audio,,.tta,Y,Y,Y,
 format,Ttc,TTC (TrueType collection),Archive,,.ttc,Y,Y,Y,
 format,Ttf,TTF (TrueType font — glyphs),Archive,,.ttf,Y,Y,,
 format,Tux2,TUX2,Archive,Y,.tux2,Y,Y,Y,Y
-format,Tux3,TUX3,Archive,Y,.tux3,Y,Y,Y,
+format,Tux3,TUX3,Archive,Y,.tux3,Y,Y,Y,Y
 format,Txw,TXW (Yamaha TX16W),Audio,,.txw,Y,Y,Y,
 format,U8,Nintendo U8,Archive,,.u8;.arc,Y,Y,Y,Y
 format,Ubifs,UBIFS,Archive,Y,.ubifs;.ubi;.img,Y,Y,Y,Y

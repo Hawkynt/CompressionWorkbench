@@ -113,12 +113,25 @@ have been produced, whatever bytes follow.
 `ItSample.cs` catches exceptions and falls back to an empty sample; the decoder itself must
 not swallow them.
 
-## 6. Stereo (hypothesis — not confirmed against the original tracker)
+## 6. Stereo
 
-OpenMPT stores the two channels of a compressed stereo sample one after another, each a full
-block sequence of `lengthSamples` samples. The current callers ignore the stereo flag for
-compressed samples; the replacement need not add stereo support, but if it does, it must be
-pinned by a real IT file with a compressed stereo sample.
+A compressed stereo sample (`Flags` 0x04) stores its two channels one after another, each a
+complete block sequence of `lengthSamples` samples: the right channel's first block header
+follows the left channel's last block. Every block of either channel starts from cleared
+integrators. `ItSampleDecompressor.Decompress8` / `Decompress16` with `channels: 2` return the
+frames interleaved, left first.
+
+Plain (uncompressed) stereo samples are stored the same way round: every left sample, then every
+right sample. Impulse Tracker before 2.14 left the stereo flag set on imported mono samples, so
+the flag counts only when the module's `Cwt/v` is 0x0214 or later.
+
+Evidence: OpenMPT writes stereo samples this way (`soundlib/ITCompression.cpp`, BSD-3-Clause,
+revision `f794c3368efa2243679b0a44bb1d5cf8bad6ab0f`, decodes one channel after the other; MPTM
+files always compress stereo samples). Its own test module `test/test.mptm` carries a 16-bit
+stereo IT215 sample ("Stereo / 16-Bit", 16 frames). Our decode matches OpenMPT's `test.cpp`
+expectation (interleaved values 4..10 are -32768), and libopenmpt renders a module holding the
+compressed stream exactly as it renders one holding our decoded PCM stored plain
+(`ItSampleLibopenmptOracleTests`).
 
 ## 7. Reference vectors to capture
 
