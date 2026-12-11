@@ -21834,6 +21834,75 @@ Implements `IDisposable`.
 | `Dispose` | `void Dispose()` |  |
 | `Finish` | `void Finish()` | Flushes the RMAP index and all resource records to the underlying stream. |
 
+### Namespace `FileFormat.Lhf`
+
+[`LhfDecoder`](#lhfdecoder) · [`LhfEntry`](#lhfentry) · [`LhfFormatDescriptor`](#lhfformatdescriptor) · [`LhfReader`](#lhfreader)
+
+#### `LhfDecoder`
+
+The LhF 1.03 compressor's decoder: blocks of canonical-Huffman-coded literals and matches over a 32 KiB window, read as big-endian 16-bit words, most-significant bit first.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Decode` | `static byte[] Decode(ReadOnlySpan<byte> source, int size)` | Unpacks `source` into exactly `size` bytes. |
+
+#### `LhfEntry`
+
+One entry of an LhF archive.
+
+Implements `IEquatable<LhfEntry>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LhfEntry` | `LhfEntry(string Name, string Comment, byte Protection, long Size, long StoredSize, bool IsStored, bool IsDirectory, uint RawDate, int DataOffset)` | One entry of an LhF archive. |
+| `Comment` | `string Comment { get; init; }` | The AmigaDOS file note, or `null`. |
+| `DataOffset` | `int DataOffset { get; init; }` | Offset of the entry data in the archive. |
+| `IsDirectory` | `bool IsDirectory { get; init; }` | The entry is a directory. |
+| `IsStored` | `bool IsStored { get; init; }` | The data is kept uncompressed. |
+| `LastModified` | `DateTime? LastModified { get; }` | The modification time, or `null` when the packed date is not a valid date. |
+| `Name` | `string Name { get; init; }` | Path inside the archive, `/`-separated. |
+| `Protection` | `byte Protection { get; init; }` | The low eight AmigaDOS protection bits. |
+| `RawDate` | `uint RawDate { get; init; }` | The packed date word as stored. |
+| `Size` | `long Size { get; init; }` | Unpacked size. |
+| `StoredSize` | `long StoredSize { get; init; }` | Bytes the entry occupies in the archive. |
+
+#### `LhfFormatDescriptor`
+
+Amiga LhF 1.03 archive (Stefan Pampin, 1993; magic `LhF\0`): files stored or packed with LhF's own LZ/Huffman coder. Read-only. LhF names its archives ".f", which Freeze also uses, so detection is by magic. References: `docs/LHF-ON-DISK.md` — layout and coder, checked against LhF 1.03 output`https://github.com/MacPaw/XADMaster` — libxad's LhF client (`libxad/clients/LhF.c`)
+
+Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LhfFormatDescriptor` | `LhfFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` |  |
+| `Category` | `FormatCategory Category { get; }` |  |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` |  |
+| `DefaultExtension` | `string DefaultExtension { get; }` |  |
+| `Description` | `string Description { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` |  |
+| `Family` | `AlgorithmFamily Family { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` |  |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
+
+#### `LhfReader`
+
+Reads an Amiga LhF 1.03 archive (magic `LhF\0`): a flat list of files, each stored or packed with LhF's own LZ/Huffman coder, with AmigaDOS protection bits, file notes and dates.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LhfReader` | `LhfReader(Stream stream)` | Reads the entry list. |
+| `Entries` | `IReadOnlyList<LhfEntry> Entries { get; }` | The entries in archive order. |
+| `UsedLength` | `long UsedLength { get; }` | The end offset for the entry walk, as the header records it (`0x7FFFFFFF` from LhF 1.03). |
+| `DecodeDate` | `static DateTime? DecodeDate(uint value)` | Decodes the packed date word, low bits first: seconds (6), minutes (6), hours (5), day of month minus one (5), month (4), years since 1976. This is the date LhF 1.03 itself lists; LhF stores dates after 28 February 2000 one day late (see docs/LHF-ON-DISK.md), which is kept as stored. |
+| `Extract` | `byte[] Extract(LhfEntry entry)` | Returns the unpacked bytes of `entry`. |
+| `IsLhf` | `static bool IsLhf(ReadOnlySpan<byte> data)` | Returns true when `data` starts with the LhF magic. |
+
 ### Namespace `FileFormat.Lit`
 
 [`LitFormatDescriptor`](#litformatdescriptor)
