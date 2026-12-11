@@ -385,10 +385,10 @@ Obsidium,exe,executable,,,,,,,,Y,1,,,,,,MISSING,Obsidium,not implemented: runtim
 NeoLite,exe,executable,,,,,,,,Y,1,,,,,,MISSING,NeoLite,no descriptor; an ExecutablePackerHandler detects it; no section holds a single compressed image
 exe32pack,exe,executable,,,,,,,,Y,1,,,,,,MISSING,exe32pack,no descriptor; an ExecutablePackerHandler locates the payload; the custom LZ is not decoded
 eXPressor,exe,executable,,,,,,,,Y,1,,,,,,MISSING,eXPressor,no descriptor; an ExecutablePackerHandler unpacks part of the corpus (57 of 110 verified) and locates the rest
-BeRoEXEPacker,exe,executable,,,,,,,,Y,1,,,,,,MISSING,BeRoEXEPacker,no descriptor; an ExecutablePackerHandler unpacks it (LZMA or aPLib body; 123 of 127 corpus samples verified)
-RLPack,exe,executable,,,,,,,,Y,1,,,,,,MISSING,RLPack,no descriptor; an ExecutablePackerHandler unpacks it (LZMA or aPLib per section; 115 of 125 corpus samples verified)
-WinUpack (Upack),exe,executable,,,,,,,,Y,1,,,,,,MISSING,Upack,no descriptor; an ExecutablePackerHandler unpacks it (range coder + call/jump filter; 107 of 108 corpus samples verified)
-PECompact,exe,executable,,,,,,,,Y,1,,,,,,MISSING,PECompact,"no descriptor; the ExecutablePackerHandler decompresses PECompact 2 LZMA payloads, lays the sections out at their RVAs and reverses the call/jump filter: 125 of 127 PackingData samples decompress and the code section is byte-identical to the original for 102 of 107 (docs/PECOMPACT-ON-DISK.md)"
+BeRoEXEPacker,exe,executable,,,,,,,,Y,1,,BeRoExePacker,Y,,,READ-ONLY-BUT-SOURCES-WRITE,BeRoEXEPacker,"BeRoExePacker descriptor lists what the handler recovers (LZMA or aPLib body; 123 of 127 corpus samples verified); packed executables are not written (not a goal)"
+RLPack,exe,executable,,,,,,,,Y,1,,RlPack,Y,,,READ-ONLY-BUT-SOURCES-WRITE,RLPack,"RlPack descriptor lists what the handler recovers (LZMA or aPLib per section; 115 of 125 corpus samples verified); packed executables are not written (not a goal)"
+WinUpack (Upack),exe,executable,,,,,,,,Y,1,,WinUpack,Y,,,READ-ONLY-BUT-SOURCES-WRITE,Upack,"WinUpack descriptor lists what the handler recovers (range coder + call/jump filter; 107 of 108 corpus samples verified); packed executables are not written (not a goal)"
+PECompact,exe,executable,,,,,,,,Y,1,,PeCompact,Y,,,READ-ONLY-BUT-SOURCES-WRITE,PECompact,"PeCompact descriptor lists what the handler recovers; the handler decompresses PECompact 2 LZMA payloads, lays the sections out at their RVAs and reverses the call/jump filter: 125 of 127 PackingData samples decompress and the code section is byte-identical to the original for 102 of 107 (docs/PECOMPACT-ON-DISK.md)"
 Flash SWF (incl. compressed SWFc),swf,media,R,,R,,R,,,,3,,Swf,Y,Y,,OK,,
 Flash Video (FLV),flv,media,R,,,,,,,,1,,Flv,Y,Y,,OK,,
 GIF,gif,media,,,,R,,,,,1,,Gif,Y,,,OK,,
