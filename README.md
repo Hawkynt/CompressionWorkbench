@@ -87,7 +87,7 @@ project is trying to become.
 ## 📦 Installation
 
 ```bash
-dotnet add package CompressionWorkbench.Core
+dotnet add package Hawkynt.Compression.Core
 ```
 
 The CLI and the desktop workbench come from the [latest release](../../releases/latest); the
@@ -161,18 +161,19 @@ root-level "supported formats" list.
 ### 🧾 Coverage against other tools
 
 [`docs/catalogue/`](docs/catalogue/GAPS.md) compares the registry with the format lists of 7-Zip,
-libarchive, XADMaster/The Unarchiver, binwalk, [Universal Extractor 2](https://github.com/Bioruebe/UniExtract2), PRONOM and Wikipedia (snapshot
-of 2026-10-19). The table below is from that snapshot:
+libarchive, XADMaster/The Unarchiver, binwalk, [Universal Extractor 2](https://github.com/Bioruebe/UniExtract2), PRONOM, Wikipedia (snapshot
+of 2026-10-19) and the German Wikipedia's list of compression programs (added 2026-11-13). The table
+below counts the rows of [`reference-formats.csv`](docs/catalogue/reference-formats.csv) as it stands:
 
 | Measure | Value |
 | --- | ---: |
-| Formats, codecs and filesystems listed by at least one source | 525 |
-| … mapped to a descriptor or building block here | 288 (54.9 %) |
-| … of those listed by three or more sources | 66 of 67 |
-| Mapped, but the reader covers only part of the format | 43 |
-| Read here, but only another tool writes them | 23 |
-| Listed by a source, missing here | 237 |
-| Registry ids no source lists | 458 |
+| Formats, codecs and filesystems listed by at least one source | 586 |
+| … mapped to a descriptor or building block here | 432 (73.7 %) |
+| … of those listed by three or more sources | 77 of 77 |
+| Mapped, but the reader covers only part of the format | 59 |
+| Read here, but only another tool writes them | 29 |
+| Listed by a source, missing here | 154 |
+| Registry ids no source lists | 444 |
 
 [GAPS.md](docs/catalogue/GAPS.md) ranks the missing formats, lists the partial readers with the limit
 each one hits, and compares the shell's features with 7-Zip File Manager, WinRAR and PeaZip. The data
@@ -232,6 +233,8 @@ Install only the domains you need. The format ecosystem is split between this re
 | Package | Repository | Owns |
 | --- | --- | --- |
 | [`Hawkynt.Compression.Core`](Compression.Core/README.md) | CompressionWorkbench | Compression primitives and `IBuildingBlock` registry |
+| [`Hawkynt.Algorithms.Checksums`](Hawkynt.Algorithms.Checksums/README.md) | CompressionWorkbench | Checksums, CRCs, parity/error-detection codes and check-digit validators; a dependency of Core |
+| [`Hawkynt.Algorithms.Hashing`](Hawkynt.Algorithms.Hashing/README.md) | CompressionWorkbench | Cryptographic and non-cryptographic hash functions; a dependency of Core |
 | [`Hawkynt.FileFormats.Audio`](Hawkynt.FileFormats.Audio/README.md) | CompressionWorkbench | Audio codecs, containers, trackers/chiptunes and game audio |
 | [`Hawkynt.FileFormats.Archives`](Hawkynt.FileFormats.Archives/README.md) | CompressionWorkbench | Compression streams, archives, software/document/game/scientific containers and archive-style adapters |
 | [`Hawkynt.FileFormats.FileSystems`](Hawkynt.FileFormats.FileSystems/README.md) | CompressionWorkbench | Filesystems, disk-image containers, firmware/retro disk formats |
@@ -546,6 +549,8 @@ The repository separates algorithms, registries, format packages and presentatio
 than making every project know every format:
 
 ```text
+Hawkynt.Algorithms.Checksums, Hawkynt.Algorithms.Hashing
+      |
 Compression.Core
       |
 Compression.Registry <--- source-generated descriptor registration
