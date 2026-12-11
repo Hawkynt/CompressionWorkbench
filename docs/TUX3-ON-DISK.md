@@ -160,6 +160,39 @@ exist until the kernel first writes. The writer produces the same shape:
 Inodes are numbered from 64 in the order objects are added; every object gets the volume's creation
 time as ctime.
 
+## Editing in place
+
+An edit is committed the way the kernel commits a delta: one more log block at the end of the chain
+(its previous-block word the old chain head; the superblock's chain head and count updated), and
+nothing the volume already holds overwritten but the superblock, written last.
+
+* **Free space** is what the kernel's replay arrives at: the bitmap inode's data (none on a volume
+  that was never unified), then the live records — `BALLOC` sets, `BFREE`/`BFREE_RELOG` clear,
+  `BFREE_ON_UNIFY` leaves set until the next unify, `LEAF_REDIRECT` sets the new block and clears the
+  old, `BNODE_REDIRECT` sets the new and keeps the old until unify, `LEAF_FREE`/`BNODE_FREE`/
+  `BNODE_MERGE` clear, `BNODE_ROOT` and `BNODE_SPLIT` set the node they make — and finally every log
+  block of the chain. The replay checks each change (allocating a used block or freeing a free one
+  fails the mount), so the map has to be exact; new blocks are taken first-fit from `nextblock`.
+* **Bodies** (a written file or symlink, a directory whose entries changed) go to new blocks — one
+  run behind a direct root where one fits, else a data leaf over the runs — each run logged as
+  `BALLOC`. The body it replaces is released: `BFREE` for its runs, `LEAF_FREE` for its data leaves,
+  `BNODE_FREE` for its index nodes. Freed blocks are not reused within the same delta.
+* **Inode leaves** that change are written whole to new blocks and logged as `LEAF_REDIRECT old new`;
+  a leaf that overflows splits at an inode boundary, the extra leaves logged `BALLOC` and
+  `BNODE_ADD parent child base`. The index nodes above them are never written: each is logged
+  `BNODE_REDIRECT old new`, root first, and its parent's entry `BNODE_UPDATE parent child key` (the
+  key the entry already holds), exactly as the kernel redirects a path before changing it; a
+  redirected root becomes the superblock's inode-tree root. A one-leaf tree that splits gets a new
+  root through `BNODE_ROOT`.
+* **Inodes**: new ones are numbered after the highest in use; `usedinodes` counts inode numbers in
+  use (it starts at 64) and moves by the inodes added and removed. Changed inodes keep every attribute
+  they carry; ctime (and mtime, unless given) become the edit's time; link counts follow the
+  namespace; a moved directory's parent attribute follows it.
+* **Refused**: a volume with orphan inodes pending (an orphan tree, or `ORPHAN_ADD` records not yet
+  matched), a change to an inode carrying extended attributes or immediate data, and an edit that
+  needs an index node to split or more blocks than are free. Should the edited volume not read back,
+  the previous superblock is restored, which undoes the edit.
+
 ## Kernel oracle
 
 The kernel is linux-tux3, branch `hirofumi`, commit `e1c4179dd161` (Linux 5.16 with `fs/tux3`;
@@ -181,7 +214,8 @@ over the nodes it reads, walks the inode tree, and lists every directory, file, 
 link below the root with mode, owner, size, times and link count; it extracts file bytes (holes as
 zeros) and symlink targets. Anything that does not parse is refused (`InvalidDataException`), never
 guessed. The 2014-05-06 and 2012-12-20 revisions keep their metadata-only view. `Tux3Writer`
-creates new volumes as described under "Writing"; volumes are not edited in place.
+creates new volumes as described under "Writing", and `Tux3Editor` adds, replaces, removes and
+renames in place as described under "Editing in place".
 
 Checked against volumes the tux3 user tools made: `tux3 mkfs`, files written by `tux3 write`, a hard
 link and a symlink by `tux3 link` and `tux3 symlink`, and a directory tree (a 150-entry directory

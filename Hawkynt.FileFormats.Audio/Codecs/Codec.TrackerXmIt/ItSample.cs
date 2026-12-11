@@ -6,7 +6,9 @@ namespace Codec.TrackerXmIt;
 /// <summary>
 /// A parsed IT sample (IMPS header) with its PCM expanded to signed 16-bit. Handles 8/16-bit,
 /// signed/unsigned, and IT214/IT215 compression via <see cref="ItSampleDecompressor"/>. Stereo
-/// samples (flag 0x04) are downmixed to mono for the engine (documented limitation).
+/// samples (flag 0x04, honoured from tracker version 2.14 on) store their left channel, then their
+/// right channel, plain or as two block sequences; <see cref="SourcePcm"/> keeps both channels and
+/// <see cref="Pcm"/> is their mono downmix for the engine.
 /// </summary>
 public sealed class ItSample {
 
@@ -70,6 +72,10 @@ public sealed class ItSample {
   /// Provides the pcm value.
   /// </summary>
   public short[] Pcm = [];
+  /// <summary>Channels of the stored sample: 2 for a stereo sample, else 1.</summary>
+  public int Channels = 1;
+  /// <summary>The stored sample as signed 16-bit PCM, interleaved by frame when <see cref="Channels"/> is 2.</summary>
+  public short[] SourcePcm = [];
   /// <summary>
   /// Provides the vibrato speed and vibrato depth and vibrato rate and vibrato type value.
   /// </summary>
@@ -78,7 +84,11 @@ public sealed class ItSample {
   /// <summary>
   /// Parses the value from the supplied data.
   /// </summary>
-  public static ItSample Parse(byte[] blob, int off) {
+  /// <param name="blob">The whole module.</param>
+  /// <param name="off">Offset of the IMPS header.</param>
+  /// <param name="createdWith">The module's tracker version (Cwt/v). Impulse Tracker before 2.14
+  /// left the stereo flag set on imported mono samples, so the flag counts only from 0x0214 on.</param>
+  public static ItSample Parse(byte[] blob, int off, int createdWith = 0x0214) {
     var s = new ItSample();
     if (off <= 0 || off + 80 > blob.Length) return s;
     if (!(blob[off] == 'I' && blob[off + 1] == 'M' && blob[off + 2] == 'P' && blob[off + 3] == 'S'))
@@ -109,7 +119,7 @@ public sealed class ItSample {
 
     var hasData = (flags & 0x01) != 0;
     var is16 = (flags & 0x02) != 0;
-    var stereo = (flags & 0x04) != 0;
+    var stereo = (flags & 0x04) != 0 && createdWith >= 0x0214;
     var compressed = (flags & 0x08) != 0;
     s.Loop = (flags & 0x10) != 0;
     s.SustainLoop = (flags & 0x20) != 0;
@@ -121,46 +131,58 @@ public sealed class ItSample {
     if (!hasData || length <= 0 || dataPtr <= 0 || dataPtr >= blob.Length)
       return s;
 
+    var channels = stereo ? 2 : 1;
     if (compressed) {
       try {
         var stream = blob.AsSpan(dataPtr, blob.Length - dataPtr);
-        s.Pcm = is16
-          ? ItSampleDecompressor.Decompress16(stream, length, it215)
-          : Array.ConvertAll(ItSampleDecompressor.Decompress8(stream, length, it215), v => (short)(v << 8));
+        s.SourcePcm = is16
+          ? ItSampleDecompressor.Decompress16(stream, length, channels, it215)
+          : Array.ConvertAll(ItSampleDecompressor.Decompress8(stream, length, channels, it215), v => (short)(v << 8));
       } catch {
-        s.Pcm = [];
+        s.SourcePcm = [];
       }
-      return s;
-    }
+    } else
+      s.SourcePcm = DecodePcm(blob, dataPtr, length, is16, signed, channels);
 
-    s.Pcm = DecodePcm(blob, dataPtr, length, is16, signed, stereo);
+    if (s.SourcePcm.Length > 0) s.Channels = channels;
+    s.Pcm = Downmix(s.SourcePcm, s.Channels);
     return s;
   }
 
-  private static short[] DecodePcm(byte[] blob, int dataPtr, int length, bool is16, bool signed, bool stereo) {
-    var channels = stereo ? 2 : 1;
-    var bytesPerFrame = (is16 ? 2 : 1) * channels;
-    var available = (blob.Length - dataPtr) / bytesPerFrame;
-    var frames = Math.Min(length, available);
-    var pcm = new short[frames];
+  /// <summary>Plain PCM; a stereo sample holds all left samples, then all right samples.</summary>
+  private static short[] DecodePcm(byte[] blob, int dataPtr, int length, bool is16, bool signed, int channels) {
+    var bytesPerSample = is16 ? 2 : 1;
+    var available = (blob.Length - dataPtr) / bytesPerSample;
+    // The right channel starts after all left samples; a cut-short sample keeps only the frames
+    // whose right sample is present.
+    var frames = (int)Math.Max(0, Math.Min(length, (long)available - (long)(channels - 1) * length));
+    var pcm = new short[frames * channels];
 
-    for (var i = 0; i < frames; ++i) {
-      long acc = 0;
-      for (var c = 0; c < channels; ++c) {
+    for (var c = 0; c < channels; ++c)
+      for (var i = 0; i < frames; ++i) {
         short v;
         if (is16) {
-          var o = dataPtr + (i * channels + c) * 2;
+          var o = dataPtr + ((long)c * length + i) * 2;
           var raw = (ushort)(blob[o] | (blob[o + 1] << 8));
           v = signed ? unchecked((short)raw) : unchecked((short)(raw - 32768));
         } else {
-          var o = dataPtr + i * channels + c;
+          var o = dataPtr + (long)c * length + i;
           var raw = blob[o];
           v = signed ? (short)(unchecked((sbyte)raw) << 8) : (short)((raw - 128) << 8);
         }
-        acc += v;
+        pcm[i * channels + c] = v;
       }
-      pcm[i] = (short)(acc / channels);
-    }
     return pcm;
+  }
+
+  private static short[] Downmix(short[] interleaved, int channels) {
+    if (channels == 1) return interleaved;
+    var mono = new short[interleaved.Length / channels];
+    for (var i = 0; i < mono.Length; ++i) {
+      var acc = 0;
+      for (var c = 0; c < channels; ++c) acc += interleaved[i * channels + c];
+      mono[i] = (short)(acc / channels);
+    }
+    return mono;
   }
 }

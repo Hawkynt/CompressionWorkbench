@@ -3140,12 +3140,13 @@ A software player for Impulse Tracker (`.it`) modules that renders the song to i
 
 #### `ItSample`
 
-A parsed IT sample (IMPS header) with its PCM expanded to signed 16-bit. Handles 8/16-bit, signed/unsigned, and IT214/IT215 compression via `ItSampleDecompressor`. Stereo samples (flag 0x04) are downmixed to mono for the engine (documented limitation).
+A parsed IT sample (IMPS header) with its PCM expanded to signed 16-bit. Handles 8/16-bit, signed/unsigned, and IT214/IT215 compression via `ItSampleDecompressor`. Stereo samples (flag 0x04, honoured from tracker version 2.14 on) store their left channel, then their right channel, plain or as two block sequences; `SourcePcm` keeps both channels and `Pcm` is their mono downmix for the engine.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `ItSample` | `ItSample()` |  |
 | `C5Speed` | `int C5Speed` | Provides the c 5 speed value. |
+| `Channels` | `int Channels` | Channels of the stored sample: 2 for a stereo sample, else 1. |
 | `DefaultPan` | `int DefaultPan` | Provides the default pan value. |
 | `DefaultVolume` | `int DefaultVolume` | Provides the default volume value. |
 | `GlobalVolume` | `int GlobalVolume` | Provides the global volume value. |
@@ -3155,6 +3156,7 @@ A parsed IT sample (IMPS header) with its PCM expanded to signed 16-bit. Handles
 | `Name` | `string Name` | Provides the name value. |
 | `Pcm` | `short[] Pcm` | Provides the pcm value. |
 | `PingPong` | `bool PingPong` | Provides the ping pong value. |
+| `SourcePcm` | `short[] SourcePcm` | The stored sample as signed 16-bit PCM, interleaved by frame when `Channels` is 2. |
 | `SustainEnd` | `int SustainEnd` | Provides the sustain end value. |
 | `SustainLoop` | `bool SustainLoop` | Provides the sustain loop value. |
 | `SustainPingPong` | `bool SustainPingPong` | Provides the sustain ping pong value. |
@@ -3164,7 +3166,7 @@ A parsed IT sample (IMPS header) with its PCM expanded to signed 16-bit. Handles
 | `VibratoRate` | `int VibratoRate` | Provides the vibrato speed and vibrato depth and vibrato rate and vibrato type value. |
 | `VibratoSpeed` | `int VibratoSpeed` | Provides the vibrato speed and vibrato depth and vibrato rate and vibrato type value. |
 | `VibratoType` | `int VibratoType` | Provides the vibrato speed and vibrato depth and vibrato rate and vibrato type value. |
-| `Parse` | `static ItSample Parse(byte[] blob, int off)` | Parses the value from the supplied data. |
+| `Parse` | `static ItSample Parse(byte[] blob, int off, int createdWith = 532)` | Parses the value from the supplied data. |
 
 #### `ItSampleDecompressor`
 
@@ -3172,7 +3174,9 @@ Decoder for Impulse Tracker compressed samples (IT 2.14 single-delta and IT 2.15
 
 | Member | Signature | Summary |
 | --- | --- | --- |
+| `Decompress16` | `static short[] Decompress16(ReadOnlySpan<byte> compressed, int frames, int channels, bool it215)` | Decodes a compressed 16-bit sample of `channels` channels, as `Decompress8`. |
 | `Decompress16` | `static short[] Decompress16(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)` | Decodes an IT214/IT215-compressed 16-bit sample. |
+| `Decompress8` | `static sbyte[] Decompress8(ReadOnlySpan<byte> compressed, int frames, int channels, bool it215)` | Decodes a compressed 8-bit sample of `channels` channels. Each channel is a complete block sequence of `frames` samples, the second one starting where the first one's last block ends. |
 | `Decompress8` | `static sbyte[] Decompress8(ReadOnlySpan<byte> compressed, int lengthSamples, bool it215)` | Decodes an IT214/IT215-compressed 8-bit sample. |
 
 #### `TrackerRender`
@@ -14448,6 +14452,52 @@ Reads Outlook Express 5/6 DBX files: a 0x24BC-byte header, a B-tree of index nod
 | `ReadFolders` | `IReadOnlyList<DbxFolder> ReadFolders()` | The folder tree of Folders.dbx, in index-tree order. |
 | `ReadMessages` | `IReadOnlyList<DbxMessage> ReadMessages()` | The messages of a mail folder, in index-tree order. |
 
+### Namespace `FileFormat.Dcs`
+
+[`DcsFormatDescriptor`](#dcsformatdescriptor) · [`DcsReader`](#dcsreader)
+
+#### `DcsFormatDescriptor`
+
+Amiga DCS (Device Compression System, ParCon Software) archive (".dcs"): an 880 KiB floppy packed cylinder by cylinder with XPK. Read-only: `disk.adf` is the floppy image. References: `docs/DCS-ON-DISK.md` — layout measured on DCS 0.10 output`https://github.com/MacPaw/XADMaster` — libxad's DCS client (`libxad/clients/DCS.c`)
+
+Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `DcsFormatDescriptor` | `DcsFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` |  |
+| `Category` | `FormatCategory Category { get; }` |  |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` |  |
+| `DefaultExtension` | `string DefaultExtension { get; }` |  |
+| `Description` | `string Description { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` |  |
+| `Family` | `AlgorithmFamily Family { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` |  |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
+
+#### `DcsReader`
+
+Reads an Amiga DCS (Device Compression System) archive and rebuilds its floppy image.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `DcsReader` | `DcsReader(Stream stream)` | Reads the header and walks the cylinder records. |
+| `CylinderSize` | `const int CylinderSize` | Bytes in one cylinder: 2 tracks × 11 sectors × 512 bytes. |
+| `Cylinders` | `const int Cylinders` | Cylinders on a DD floppy. |
+| `HeaderSize` | `const int HeaderSize` | Bytes in the file header. |
+| `RecordHeaderSize` | `const int RecordHeaderSize` | Bytes in a cylinder record header. |
+| `EncryptionPasses` | `int EncryptionPasses { get; }` | Encryption passes recorded in the header (0 = not encrypted). |
+| `HighCylinder` | `int HighCylinder { get; }` | Last cylinder in the archive. |
+| `LowCylinder` | `int LowCylinder { get; }` | First cylinder in the archive. |
+| `Packers` | `IReadOnlyList<string> Packers { get; }` | Names of the XPK sub-libraries the cylinders use. |
+| `ExtractDisk` | `byte[] ExtractDisk()` | Rebuilds the 880 KiB floppy; cylinders outside the archive are zero. |
+| `IsDcs` | `static bool IsDcs(ReadOnlySpan<byte> data)` | Returns true when `data` starts like a DCS archive. |
+
 ### Namespace `FileFormat.Deb`
 
 [`DebCompression`](#debcompression) · [`DebConstants`](#debconstants) · [`DebEntry`](#debentry) · [`DebFormatDescriptor`](#debformatdescriptor) · [`DebReader`](#debreader) · [`DebWriter`](#debwriter)
@@ -21174,7 +21224,7 @@ Writes a little-endian (VAX, magic `64 A3 01 00`) IRCAM/BICSF file: the 1024-byt
 
 #### `ItFormatDescriptor`
 
-Exposes an Impulse Tracker (IT) module as an archive of `FULL.it`, `metadata.ini`, a rendered `SONG.wav` (Kind `Track`; 44100 Hz stereo 16-bit), the packed `patterns/pattern_NN.bin` data, `instruments/NN_{name}.bin` instrument blocks, and each sample decoded to a playable mono WAV (`samples/NN_{name}.wav`) at its C5 speed. IT214/IT215-compressed samples are decompressed via `ItSampleDecompressor`. The song is rendered by `ItPlayer` (NNA/virtual channels, envelopes, resonant filter, effects A..Z); rendering failures degrade gracefully to the non-rendered entries.
+Exposes an Impulse Tracker (IT) module as an archive of `FULL.it`, `metadata.ini`, a rendered `SONG.wav` (Kind `Track`; 44100 Hz stereo 16-bit), the packed `patterns/pattern_NN.bin` data, `instruments/NN_{name}.bin` instrument blocks, and each sample decoded to a playable WAV, mono or stereo as stored (`samples/NN_{name}.wav`), at its C5 speed. IT214/IT215-compressed samples are decompressed via `ItSampleDecompressor`. The song is rendered by `ItPlayer` (NNA/virtual channels, envelopes, resonant filter, effects A..Z); rendering failures degrade gracefully to the non-rendered entries.
 
 Implements `IArchiveFormatOperations`, `IArchiveInMemoryExtract`, `IFormatDescriptor`.
 
@@ -21257,13 +21307,13 @@ Implements `IArchiveFormatOperations`, `IArchiveInMemoryExtract`, `IFormatDescri
 
 #### `ItsSampleDecoder`
 
-Decodes an Impulse Tracker 80-byte `IMPS` sample header (the same structure used both for standalone `.its` files and embedded inside `.it` / `.iti`) into a playable mono WAV. Shared by `ItsFormatDescriptor` and the ITI instrument descriptor (which scans for `IMPS` blocks).
+Decodes an Impulse Tracker 80-byte `IMPS` sample header (the same structure used both for standalone `.its` files and embedded inside `.it` / `.iti`) into a playable WAV, mono or stereo as stored. Shared by `ItsFormatDescriptor` and the ITI instrument descriptor (which scans for `IMPS` blocks).
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `FallbackSampleRate` | `const int FallbackSampleRate` | Defines the fallback sample rate constant value. |
 | `HeaderSize` | `const int HeaderSize` | Defines the header size constant value. |
-| `BuildWav` | `static byte[] BuildWav(byte[] blob, in ParsedSample s)` | Builds a playable mono WAV from a parsed IMPS sample. 8-bit samples are rebiased to WAV's unsigned 8-bit (signed-8 → +128, already-unsigned → pass through); 16-bit signed is passed through, 16-bit unsigned is rebiased to signed. IT214/IT215-compressed samples are decompressed via `ItSampleDecompressor` (the decoded values are always signed, so the `cvt` signed flag is ignored for compressed data). Returns null when there is no usable data or decompression fails. |
+| `BuildWav` | `static byte[] BuildWav(byte[] blob, in ParsedSample s)` | Builds a playable WAV (mono, or stereo for a stereo sample) from a parsed IMPS sample. 8-bit samples are rebiased to WAV's unsigned 8-bit (signed-8 → +128, already-unsigned → pass through); 16-bit signed is passed through, 16-bit unsigned is rebiased to signed. IT214/IT215-compressed samples are decompressed via `ItSampleDecompressor` (the decoded values are always signed, so the `cvt` signed flag is ignored for compressed data). Returns null when there is no usable data or decompression fails. |
 | `ReadAsciiTrim` | `static string ReadAsciiTrim(byte[] blob, int offset, int length)` | Reads the ascii trim from the supplied input. |
 | `SanitizeFileName` | `static string SanitizeFileName(string name)` | Performs the sanitize file name operation. |
 | `TryParse` | `static bool TryParse(byte[] blob, int headerOff, out ParsedSample result)` | Reads the IMPS header at `headerOff`. The sample pointer is treated as a file-absolute offset (the .it / .its convention); a zero / out-of-range pointer leaves `ByteLength` at 0. Returns false when there is no valid header. |
@@ -21276,9 +21326,10 @@ Implements `IEquatable<ParsedSample>`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `ParsedSample` | `ParsedSample(string Name, string DosName, int SampleRate, int Bits, bool Signed, bool Compressed, int DataOffset, int ByteLength, int LengthSamples, bool It215)` | Parsed header fields plus the resolved on-disk PCM data range. |
+| `ParsedSample` | `ParsedSample(string Name, string DosName, int SampleRate, int Bits, bool Signed, bool Compressed, int DataOffset, int ByteLength, int LengthSamples, bool It215, int Channels = 1)` | Parsed header fields plus the resolved on-disk PCM data range. |
 | `Bits` | `int Bits { get; init; }` |  |
 | `ByteLength` | `int ByteLength { get; init; }` |  |
+| `Channels` | `int Channels { get; init; }` |  |
 | `Compressed` | `bool Compressed { get; init; }` |  |
 | `DataOffset` | `int DataOffset { get; init; }` |  |
 | `DosName` | `string DosName { get; init; }` |  |

@@ -157,15 +157,10 @@ internal static partial class DarEditor {
   /// </summary>
   private static DarWriter.Item Keep(DarArchive source, DarEntry e, Dictionary<ulong, DarWriter.Kept> inodes) {
     string? why = null;
-    var version = source.Trailer;
     if (e.Status != DarSavedStatus.Saved)
       why = $"its data is not in this archive ({e.Status})";
     else if (e.HardLinkLabel is not null && e.Kind != DarEntryKind.File)
       why = $"it is a hard-linked {e.Kind}";
-    else if (e.Ea is not null && !version.AtLeast(10, 1))
-      why = $"it has extended attributes, whose layout is measured from format 10.1 on, not in format {version.Major}.{version.Minor}";
-    else if (e.FsaFamilies is not null && !version.AtLeast(11, 3))
-      why = $"it has file-system specific attributes, whose layout is measured in format 11.3, not in format {version.Major}.{version.Minor}";
     else if (e.Kind is not (DarEntryKind.Directory or DarEntryKind.File or DarEntryKind.Symlink))
       why = $"it is a {e.Kind}";
     else if ((e.RawDataFlags & DarArchive.DataDeltaSignature) != 0)

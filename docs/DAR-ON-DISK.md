@@ -521,8 +521,7 @@ are numbered again from label 0, the first name the edited catalogue meets carri
 file. Removing the name dar had written the inode under is fine; the inode moves to the next.
 
 Refused, with the archive untouched: entries whose data is not in the archive (differential
-archives), devices, pipes and sockets, hard-linked entries other than files, EA blocks of formats
-before 10.1 and FSA records of formats before 11.3 (layouts not measured there), a root directory
+archives), devices, pipes and sockets, hard-linked entries other than files, a root directory
 with saved attributes (dar never writes one), delta signatures, formats before 9, lzo as the
 archive's compression, and an edit through a slice the edited set would no longer have.
 
@@ -536,6 +535,15 @@ replaces a file, adds one, removes one and removes the name dar wrote the hard-l
 `dar -t` (and `--sequential-read` with tape marks), and `dar -x` restores a tree whose contents,
 modes, file times, `getfattr` EAs, `lsattr` flags and hard-link groups equal the source edited the
 same way (`DarEditAttributesOracleTests`) [measured].
+
+The EA and FSA blocks, the inode fields that point at them and the hard-link records are the same
+in the older formats an edit accepts. dar 2.5.22 (format 9.0), 2.6.0 (10.0), 2.6.16 (10.1),
+2.7.0 (11.0), 2.7.1 (11.1) and 2.7.10 (11.2), built from the source tarballs with libext2fs so
+that they save Linux FSA (`./configure --disable-shared … --disable-libargon2-linking`, installed
+under `/opt/cwb-dar-fsa/<release>`), archived the same ext4 tree; our edit turns each into a
+format 11.3 archive with the blocks carried over as they were, and dar 2.7.13 tests it and
+restores the edited tree with the same contents, modes, times, EAs, `lsattr` flags and link
+groups as above [measured].
 
 ## Sources
 

@@ -32,15 +32,27 @@ public class DarEditAttributesOracleTests {
       if (!FsInteropToolbox.WslHasTool(tool))
         Assert.Ignore($"'{tool}' is not installed (sudo apt-get install -y attr e2fsprogs).");
     this._tmp = DarFixtures.TempDirectory("editattr");
+    // WSL stops an idle distribution and empties /tmp when it starts again; the edits between the
+    // shell steps (an argon2 key derivation takes a while) must not let that happen to the scratch tree
+    if (OperatingSystem.IsWindows())
+      this._keepAlive = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("wsl.exe", "-e sleep 1800") {
+        UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+      });
     var made = FsInteropToolbox.RunWsl("mktemp -d /tmp/cwb-darattr-XXXXXX");
     Assert.That(made.ExitCode, Is.Zero, made.StdErr);
     this._scratch = made.StdOut.Trim();
   }
 
+  private System.Diagnostics.Process? _keepAlive;
+
   [TearDown]
   public void TearDown() {
     if (this._scratch is { Length: > 0 } scratch)
       FsInteropToolbox.RunWsl(FsInteropToolbox.RemoveScratch($"'{scratch}'"));
+    if (this._keepAlive is { } keepAlive) {
+      try { keepAlive.Kill(); } catch (InvalidOperationException) { /* already gone */ }
+      keepAlive.Dispose();
+    }
     try { if (this._tmp != null) Directory.Delete(this._tmp, recursive: true); } catch { /* best effort */ }
   }
 
@@ -127,13 +139,38 @@ public class DarEditAttributesOracleTests {
   [TestCase("-zxz -at", TestName = "GivenDarXzArchiveOfAnExt4Tree_WhenWeEditIt_ThenDarRestoresContentAndAttributes")]
   [TestCase("-s 16k -zlz4", TestName = "GivenDarLz4SliceSetOfAnExt4Tree_WhenWeEditIt_ThenDarRestoresContentAndAttributes")]
   [TestCase("-K aes", TestName = "GivenDarAesArchiveOfAnExt4Tree_WhenWeEditItWithThePassword_ThenDarRestoresContentAndAttributes")]
-  public void DarArchiveOfAnExt4TreeEdited(string options) {
+  public void DarArchiveOfAnExt4TreeEdited(string options) => this.EditAndRestore(DarBinary, options, null);
+
+  /// <summary>
+  /// Older dar releases, built from source with EA and Linux FSA support into
+  /// <c>/opt/cwb-dar-fsa/&lt;release&gt;</c> (<c>ReferenceVectors/make-legacy-fixtures.sh</c> builds
+  /// them without), write each older archive format; our edit turns it into format 11.3, which
+  /// the current dar must restore with every EA, FSA flag and hard link intact.
+  /// </summary>
+  [TestCase("2.5.22", 9, 0)]
+  [TestCase("2.6.0", 10, 0)]
+  [TestCase("2.6.16", 10, 1)]
+  [TestCase("2.7.0", 11, 0)]
+  [TestCase("2.7.1", 11, 1)]
+  [TestCase("2.7.10", 11, 2)]
+  public void GivenOlderDarReleaseArchiveOfAnExt4Tree_WhenWeEditIt_ThenDarRestoresContentAndAttributes(string release, int major, int minor) {
+    var creator = $"/opt/cwb-dar-fsa/{release}/bin/dar";
+    if (FsInteropToolbox.RunWsl($"test -x {creator}").ExitCode != 0)
+      Assert.Ignore($"dar {release} with EA/FSA support is not built at {creator}.");
+    this.EditAndRestore(creator, "", (major, minor));
+  }
+
+  private void EditAndRestore(string creator, string options, (int Major, int Minor)? format) {
     var src = this.BuildSource();
     var basePath = Path.Combine(this._tmp, "theirs");
     var key = KeyArgument(options);
     var darOptions = key.Length > 0 ? key : options;
-    var create = this.Bash($"{DarBinary} -Q -c {FsInteropToolbox.WinToWsl(basePath)} {darOptions} -R '{src}'");
+    var create = this.Bash($"{creator} -Q -c {FsInteropToolbox.WinToWsl(basePath)} {darOptions} -R '{src}'");
     Assert.That(create.ExitCode, Is.Zero, $"dar -c failed:\n{create.StdOut}\n{create.StdErr}");
+    if (format is { } expected)
+      using (var fs = File.OpenRead(basePath + ".1.dar"))
+      using (var set = DarSliceSet.Open(fs))
+        Assert.That((DarArchive.Read(set.Archive).Trailer.Major, DarArchive.Read(set.Archive).Trailer.Minor), Is.EqualTo(expected), "the archive format that release writes");
     var slices = Enumerable.Range(1, 1000).Select(n => $"{basePath}.{n}.dar").TakeWhile(File.Exists).ToArray();
     if (options.Contains("-s "))
       Assert.That(slices, Has.Length.GreaterThan(1), "the archive should span several slices");
