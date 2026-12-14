@@ -2,6 +2,12 @@
 
   <PropertyGroup>
     <RootNamespace>Hawkynt.Algorithms.Checksums</RootNamespace>
+    <!-- net8.0 as well as net10.0: Hawkynt.Compression.Core and the assemblies it depends on are
+         consumed by net8.0 packages (Hawkynt.FileFormats.Images of PNGCrushCS), and a net8.0
+         project cannot reference a net10.0-only assembly. TargetFramework is cleared so the
+         solution-wide default in Directory.Build.props does not turn this into a single-TFM build. -->
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
 
     <IsPackable>true</IsPackable>
     <Title>Hawkynt Algorithms Checksums</Title>

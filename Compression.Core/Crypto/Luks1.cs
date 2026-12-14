@@ -303,7 +303,10 @@ public sealed class Luks1SectorCipher : IDisposable {
     };
     Aes? essiv = null;
     if (iv == IvKind.Essiv) {
-      var essivKey = CryptographicOperations.HashData(Luks1Header.HashFor(ivText[6..]), key);
+      // IncrementalHash rather than CryptographicOperations.HashData, which only exists from .NET 9.
+      using var essivHash = IncrementalHash.CreateHash(Luks1Header.HashFor(ivText[6..]));
+      essivHash.AppendData(key);
+      var essivKey = essivHash.GetHashAndReset();
       if (essivKey.Length is not (16 or 24 or 32))
         throw new NotSupportedException($"LUKS: ESSIV hash '{ivText[6..]}' gives no valid AES key length.");
       essiv = NewAes(essivKey);

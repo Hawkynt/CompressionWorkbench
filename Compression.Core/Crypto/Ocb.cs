@@ -12,14 +12,14 @@ public sealed class Ocb {
   /// <summary>Block and tag size in bytes.</summary>
   public const int BlockSize = 16;
 
-  private readonly Action<Span<byte>> _encrypt;
-  private readonly Action<Span<byte>> _decrypt;
+  private readonly BlockTransform _encrypt;
+  private readonly BlockTransform _decrypt;
   private readonly byte[] _lStar = new byte[BlockSize];
   private readonly byte[] _lDollar = new byte[BlockSize];
   private readonly List<byte[]> _l = [];
 
   /// <summary>OCB over a cipher that encrypts and decrypts one 16-byte block in place.</summary>
-  public Ocb(Action<Span<byte>> encrypt, Action<Span<byte>> decrypt) {
+  public Ocb(BlockTransform encrypt, BlockTransform decrypt) {
     ArgumentNullException.ThrowIfNull(encrypt);
     ArgumentNullException.ThrowIfNull(decrypt);
     this._encrypt = encrypt;
