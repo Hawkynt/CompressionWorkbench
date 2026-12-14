@@ -75,6 +75,7 @@ public class CompressionRatioGateTests {
       ["BB_DeltaRle"] = "run-length coder over differences; a repeating phrase contains no runs",
       ["BB_842"] = "fixed template coder with a short window; a 45-byte phrase exceeds its reach",
       ["BB_Tunstall"] = "variable-to-fixed code with one-byte codewords; gains little on this phrase",
+      ["BB_CcittG4"] = "bilevel image coder; a phrase that does not divide the row length repeats nothing row to row",
     };
     result.Remove("BB_Shoco"); // Shoco does compress the phrase, just not the run
     return result;
