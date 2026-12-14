@@ -33,7 +33,7 @@ public sealed class Crc32 : IChecksum {
   /// </summary>
   /// <param name="polynomial">The reflected polynomial. Defaults to <see cref="Ieee"/>.</param>
   public Crc32(uint polynomial = Crc32.Ieee) {
-    this._tables = CrcTableGenerator.GenerateSlicingTables(polynomial);
+    this._tables = Crc32.TablesFor(polynomial);
     this._polynomial = polynomial;
     this._crc = 0xFFFFFFFFu;
   }
@@ -60,36 +60,46 @@ public sealed class Crc32 : IChecksum {
   /// Updates the checksum with the supplied data.
   /// </summary>
   /// <inheritdoc />
-  public void Update(ReadOnlySpan<byte> data) {
+  public void Update(ReadOnlySpan<byte> data) => this._crc = Crc32.Update(this._crc, data, this._polynomial, this._tables);
+
+  private static uint Update(uint crc, ReadOnlySpan<byte> data, uint polynomial, uint[][] tables) {
 #if NET7_0_OR_GREATER
     // Hardware-accelerated path for CRC-32C (Castagnoli polynomial).
-    if (this._polynomial == Castagnoli) {
-      if (Sse42.IsSupported) {
-        this._crc = UpdateCrc32CSse42(this._crc, data);
-        return;
-      }
-      if (ArmCrc.IsSupported) {
-        this._crc = UpdateCrc32CArm(this._crc, data);
-        return;
-      }
+    if (polynomial == Castagnoli) {
+      if (Sse42.IsSupported)
+        return UpdateCrc32CSse42(crc, data);
+      if (ArmCrc.IsSupported)
+        return UpdateCrc32CArm(crc, data);
     }
 
     // PCLMULQDQ-accelerated CRC-32 (IEEE polynomial) on x86/x64.
-    if (this._polynomial == Ieee && Pclmulqdq.IsSupported && Sse41.IsSupported) {
-      this._crc = UpdateCrc32IeePclmulqdq(this._crc, data, this._tables);
-      return;
-    }
+    if (polynomial == Ieee && Pclmulqdq.IsSupported && Sse41.IsSupported)
+      return UpdateCrc32IeePclmulqdq(crc, data, tables);
 
     // Hardware-accelerated CRC-32 (IEEE polynomial) on ARM.
-    if (this._polynomial == Ieee && ArmCrc.IsSupported) {
-      this._crc = UpdateCrc32Arm(this._crc, data);
-      return;
-    }
+    if (polynomial == Ieee && ArmCrc.IsSupported)
+      return UpdateCrc32Arm(crc, data);
 #endif
 
     // Software fallback: slicing-by-4.
-    this._crc = UpdateSlicingBy4(this._crc, data, this._tables);
+    return UpdateSlicingBy4(crc, data, tables);
   }
+
+  // The two standard polynomials' tables are built once per process instead of once per instance:
+  // 4 KiB and a few thousand shifts are many times the cost of checksumming a PNG chunk header.
+  private static class IeeeTables {
+    internal static readonly uint[][] Value = CrcTableGenerator.GenerateSlicingTables(Crc32.Ieee);
+  }
+
+  private static class CastagnoliTables {
+    internal static readonly uint[][] Value = CrcTableGenerator.GenerateSlicingTables(Crc32.Castagnoli);
+  }
+
+  private static uint[][] TablesFor(uint polynomial) => polynomial switch {
+    Crc32.Ieee => IeeeTables.Value,
+    Crc32.Castagnoli => CastagnoliTables.Value,
+    _ => CrcTableGenerator.GenerateSlicingTables(polynomial)
+  };
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static uint UpdateSlicingBy4(uint crc, ReadOnlySpan<byte> data, uint[][] tables) {
@@ -120,7 +130,6 @@ public sealed class Crc32 : IChecksum {
   /// SSE4.2 CRC-32C acceleration: uses the hardware CRC32 instruction for the Castagnoli polynomial.
   /// Processes 8 bytes per iteration on x64, 4 bytes on x86.
   /// </summary>
-  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static uint UpdateCrc32CSse42(uint crc, ReadOnlySpan<byte> data) {
     var i = 0;
 
@@ -152,7 +161,6 @@ public sealed class Crc32 : IChecksum {
   /// <summary>
   /// ARM CRC32C acceleration: uses the hardware CRC32C instruction for the Castagnoli polynomial.
   /// </summary>
-  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static uint UpdateCrc32CArm(uint crc, ReadOnlySpan<byte> data) {
     var i = 0;
 
@@ -183,7 +191,6 @@ public sealed class Crc32 : IChecksum {
   /// Algorithm based on Intel's CRC whitepaper and zlib/Chromium's crc32_simd.c.
   /// Falls back to slicing-by-4 for the tail.
   /// </summary>
-  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static uint UpdateCrc32IeePclmulqdq(uint crc, ReadOnlySpan<byte> data, uint[][] tables) {
     var i = 0;
 
@@ -284,7 +291,6 @@ public sealed class Crc32 : IChecksum {
   /// <summary>
   /// ARM CRC32 acceleration: uses the hardware CRC32 instruction for the IEEE polynomial.
   /// </summary>
-  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static uint UpdateCrc32Arm(uint crc, ReadOnlySpan<byte> data) {
     var i = 0;
 
@@ -315,11 +321,7 @@ public sealed class Crc32 : IChecksum {
   /// </summary>
   /// <param name="data">The data to checksum.</param>
   /// <returns>The CRC-32 value.</returns>
-  public static uint Compute(ReadOnlySpan<byte> data) {
-    var crc = new Crc32();
-    crc.Update(data);
-    return crc.Value;
-  }
+  public static uint Compute(ReadOnlySpan<byte> data) => Crc32.Compute(data, Crc32.Ieee);
 
   /// <summary>
   /// Computes the CRC-32 of the given data with the specified polynomial.
@@ -327,9 +329,6 @@ public sealed class Crc32 : IChecksum {
   /// <param name="data">The data to checksum.</param>
   /// <param name="polynomial">The reflected polynomial.</param>
   /// <returns>The CRC-32 value.</returns>
-  public static uint Compute(ReadOnlySpan<byte> data, uint polynomial) {
-    var crc = new Crc32(polynomial);
-    crc.Update(data);
-    return crc.Value;
-  }
+  public static uint Compute(ReadOnlySpan<byte> data, uint polynomial)
+    => Crc32.Update(0xFFFFFFFFu, data, polynomial, Crc32.TablesFor(polynomial)) ^ 0xFFFFFFFFu;
 }
