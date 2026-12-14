@@ -182,7 +182,7 @@ Implements `IBuildingBlock`.
 
 ### Namespace `Compression.Core.Crypto`
 
-[`AesBlockCipher`](#aesblockcipher) · [`AesCryptor`](#aescryptor) · [`AesKeyWrap`](#aeskeywrap) · [`AntiForensicSplitter`](#antiforensicsplitter) · [`Argon2`](#argon2) · [`Argon2.Variant`](#argon2variant) · [`BlockEncryptor128`](#blockencryptor128) · [`Blowfish`](#blowfish) · [`Camellia`](#camellia) · [`Cast5`](#cast5) · [`ChaCha20`](#chacha20) · [`Eax`](#eax) · [`Eax.SpanAction`](#eaxspanaction) · [`Ed25519`](#ed25519) · [`KeyDerivation`](#keyderivation) · [`Kuznyechik`](#kuznyechik) · [`Luks1Header`](#luks1header) · [`Luks1KeySlot`](#luks1keyslot) · [`Luks1SectorCipher`](#luks1sectorcipher) · [`ManagedAes`](#managedaes) · [`Ocb`](#ocb) · [`Poly1305`](#poly1305) · [`Rar15Cipher`](#rar15cipher) · [`Rar20Cipher`](#rar20cipher) · [`Rc4`](#rc4) · [`Scrypt`](#scrypt) · [`Serpent`](#serpent) · [`TripleDes`](#tripledes) · [`Twofish`](#twofish) · [`X25519`](#x25519)
+[`AesBlockCipher`](#aesblockcipher) · [`AesCryptor`](#aescryptor) · [`AesKeyWrap`](#aeskeywrap) · [`AntiForensicSplitter`](#antiforensicsplitter) · [`Argon2`](#argon2) · [`Argon2.Variant`](#argon2variant) · [`BlockEncryptor128`](#blockencryptor128) · [`BlockTransform`](#blocktransform) · [`Blowfish`](#blowfish) · [`Camellia`](#camellia) · [`Cast5`](#cast5) · [`ChaCha20`](#chacha20) · [`Eax`](#eax) · [`Eax.SpanAction`](#eaxspanaction) · [`Ed25519`](#ed25519) · [`KeyDerivation`](#keyderivation) · [`Kuznyechik`](#kuznyechik) · [`Luks1Header`](#luks1header) · [`Luks1KeySlot`](#luks1keyslot) · [`Luks1SectorCipher`](#luks1sectorcipher) · [`ManagedAes`](#managedaes) · [`Ocb`](#ocb) · [`Poly1305`](#poly1305) · [`Rar15Cipher`](#rar15cipher) · [`Rar20Cipher`](#rar20cipher) · [`Rc4`](#rc4) · [`Scrypt`](#scrypt) · [`Serpent`](#serpent) · [`TripleDes`](#tripledes) · [`Twofish`](#twofish) · [`X25519`](#x25519)
 
 #### `AesBlockCipher`
 
@@ -258,6 +258,14 @@ Encrypts 128-bit blocks in ECB fashion: `output` receives the encryption of ever
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `BlockEncryptor128` | `void BlockEncryptor128(ReadOnlySpan<byte> input, Span<byte> output)` | Encrypts 128-bit blocks in ECB fashion: `output` receives the encryption of every 16-byte block of `input` (same length, a multiple of 16). |
+
+#### `BlockTransform`
+
+Encrypts or decrypts one cipher block in place.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `BlockTransform` | `void BlockTransform(Span<byte> block)` | Encrypts or decrypts one cipher block in place. |
 
 #### `Blowfish`
 
@@ -451,7 +459,7 @@ OCB authenticated encryption (RFC 7253, OCB3) over a 128-bit block cipher with 1
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Ocb` | `Ocb(Action<Span<byte>> encrypt, Action<Span<byte>> decrypt)` | OCB over a cipher that encrypts and decrypts one 16-byte block in place. |
+| `Ocb` | `Ocb(BlockTransform encrypt, BlockTransform decrypt)` | OCB over a cipher that encrypts and decrypts one 16-byte block in place. |
 | `BlockSize` | `const int BlockSize` | Block and tag size in bytes. |
 | `Decrypt` | `void Decrypt(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> associated, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, Span<byte> plaintext)` | Decrypts `ciphertext` into `plaintext` and checks `tag`. |
 | `Encrypt` | `void Encrypt(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> associated, ReadOnlySpan<byte> plaintext, Span<byte> ciphertext, Span<byte> tag)` | Encrypts `plaintext` into `ciphertext` (same length) and writes the 16-byte tag. |
@@ -565,10 +573,10 @@ Implements `IEquatable<OpenPgpBlockCipher>`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `OpenPgpBlockCipher` | `OpenPgpBlockCipher(int BlockSize, Action<Span<byte>> Encrypt, Action<Span<byte>> Decrypt)` | A keyed block cipher as OpenPGP uses it: block size and in-place single-block transforms. |
+| `OpenPgpBlockCipher` | `OpenPgpBlockCipher(int BlockSize, BlockTransform Encrypt, BlockTransform Decrypt)` | A keyed block cipher as OpenPGP uses it: block size and in-place single-block transforms. |
 | `BlockSize` | `int BlockSize { get; init; }` |  |
-| `Decrypt` | `Action<Span<byte>> Decrypt { get; init; }` |  |
-| `Encrypt` | `Action<Span<byte>> Encrypt { get; init; }` |  |
+| `Decrypt` | `BlockTransform Decrypt { get; init; }` |  |
+| `Encrypt` | `BlockTransform Encrypt { get; init; }` |  |
 
 #### `OpenPgpKey`
 

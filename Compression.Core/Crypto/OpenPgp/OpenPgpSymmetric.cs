@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 namespace Compression.Core.Crypto.OpenPgp;
 
 /// <summary>A keyed block cipher as OpenPGP uses it: block size and in-place single-block transforms.</summary>
-public sealed record OpenPgpBlockCipher(int BlockSize, Action<Span<byte>> Encrypt, Action<Span<byte>> Decrypt);
+public sealed record OpenPgpBlockCipher(int BlockSize, BlockTransform Encrypt, BlockTransform Decrypt);
 
 /// <summary>
 /// OpenPGP's symmetric algorithms (RFC 9580 section 9.3) and its CFB mode (section 5.7 and
