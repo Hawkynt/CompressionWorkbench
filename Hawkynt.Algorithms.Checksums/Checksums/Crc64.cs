@@ -9,6 +9,11 @@ public sealed class Crc64 : IChecksum {
   /// </summary>
   public const ulong Ecma182 = 0xC96C5795D7870F42UL;
 
+  // Built once per process: 8 KiB of tables per instance is many times the cost of a short update.
+  private static class Ecma182Tables {
+    internal static readonly ulong[][] Value = CrcTableGenerator.GenerateSlicingTables(Crc64.Ecma182);
+  }
+
   private readonly ulong[][] _tables;
   private ulong _crc;
 
@@ -17,7 +22,7 @@ public sealed class Crc64 : IChecksum {
   /// </summary>
   /// <param name="polynomial">The reflected polynomial. Defaults to <see cref="Ecma182"/>.</param>
   public Crc64(ulong polynomial = Crc64.Ecma182) {
-    this._tables = CrcTableGenerator.GenerateSlicingTables(polynomial);
+    this._tables = polynomial == Crc64.Ecma182 ? Ecma182Tables.Value : CrcTableGenerator.GenerateSlicingTables(polynomial);
     this._crc = 0xFFFFFFFFFFFFFFFFUL;
   }
 

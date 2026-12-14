@@ -114,4 +114,37 @@ public class Crc32Tests {
     // CRC-32C of "123456789" = 0xE3069283
     Assert.That(castagnoli, Is.EqualTo(0xE3069283u));
   }
+
+  [Category("HappyPath")]
+  [Test]
+  public void Instances_SharingStandardTables_StayIndependent() {
+    var data = Encoding.ASCII.GetBytes("123456789");
+    var first = new Crc32();
+    var second = new Crc32();
+    var castagnoli = new Crc32(Crc32.Castagnoli);
+    first.Update(data);
+    castagnoli.Update(data);
+    second.Update(data.AsSpan(0, 4));
+    second.Update(data.AsSpan(4));
+
+    Assert.That(first.Value, Is.EqualTo(0xCBF43926u));
+    Assert.That(second.Value, Is.EqualTo(0xCBF43926u));
+    Assert.That(castagnoli.Value, Is.EqualTo(0xE3069283u));
+    Assert.That(Crc32.Compute(data, Crc32.Castagnoli), Is.EqualTo(0xE3069283u));
+  }
+
+  [Category("HappyPath")]
+  [Test]
+  public void Compute_OtherPolynomial_MatchesInstance() {
+    // CRC-32K (Koopman), reflected: tables built per call rather than taken from the cache.
+    const uint koopman = 0xEB31D82Eu;
+    var data = new byte[1000];
+    new Random(3).NextBytes(data);
+    var crc = new Crc32(koopman);
+    foreach (var b in data)
+      crc.Update(b);
+
+    Assert.That(Crc32.Compute(data, koopman), Is.EqualTo(crc.Value));
+    Assert.That(Crc32.Compute(data, koopman), Is.Not.EqualTo(Crc32.Compute(data)));
+  }
 }

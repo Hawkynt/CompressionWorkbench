@@ -65,5 +65,10 @@ public sealed class Crc16 : IChecksum {
     return (ushort)crc.Value;
   }
 
-  private static ushort[] GenerateTable(ushort polynomial) => CrcTableGenerator.Generate(polynomial);
+  // The ARC table is built once per process rather than for every instance and every Compute call.
+  private static class ArcTable {
+    internal static readonly ushort[] Value = CrcTableGenerator.Generate(Crc16.Arc);
+  }
+
+  private static ushort[] GenerateTable(ushort polynomial) => polynomial == Crc16.Arc ? ArcTable.Value : CrcTableGenerator.Generate(polynomial);
 }

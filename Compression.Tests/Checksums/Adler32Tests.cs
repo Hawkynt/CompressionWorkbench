@@ -74,4 +74,34 @@ public class Adler32Tests {
 
     Assert.That(bulk, Is.EqualTo(byByte.Value));
   }
+
+  [Category("Boundary")]
+  [Test]
+  public void Compute_AllMaximalBytes_EveryLengthAcrossVectorWidths_MatchesByteByByte() {
+    // 0xFF everywhere drives every lane sum to its bound; lengths cover each tail size of the
+    // 16- and 32-byte paths and blocks just around Nmax.
+    var data = new byte[3 * 5552 + 64];
+    Array.Fill(data, (byte)0xFF);
+    foreach (var length in Enumerable.Range(0, 100).Concat(Enumerable.Range(5552 - 40, 80)).Concat([data.Length])) {
+      var reference = new Adler32();
+      foreach (var b in data.AsSpan(0, length))
+        reference.Update(b);
+
+      Assert.That(Adler32.Compute(data.AsSpan(0, length)), Is.EqualTo(reference.Value), $"length {length}");
+    }
+  }
+
+  [Category("Boundary")]
+  [Test]
+  public void Update_SplitAtEveryOffset_MatchesBulk() {
+    var data = new byte[200];
+    new Random(7).NextBytes(data);
+    var expected = Adler32.Compute(data);
+    for (var split = 0; split <= data.Length; ++split) {
+      var adler = new Adler32();
+      adler.Update(data.AsSpan(0, split));
+      adler.Update(data.AsSpan(split));
+      Assert.That(adler.Value, Is.EqualTo(expected), $"split {split}");
+    }
+  }
 }
