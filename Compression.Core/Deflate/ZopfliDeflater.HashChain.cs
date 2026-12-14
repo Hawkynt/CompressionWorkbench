@@ -107,6 +107,14 @@ public static partial class ZopfliDeflater {
 
       var hash = this._Hash(pos);
       var chainPos = this._head[hash];
+
+      // Every position is inserted, in ascending order, before any search runs, so a chain read from
+      // its head starts with the positions at and after pos - none of which can be a match source.
+      // Walking past them one link at a time made each search linear in the input on repetitive data
+      // (a page of white is one hash chain), and a parse of it quadratic. pos's own link is exactly
+      // where that walk would have arrived: the latest earlier position with the same hash.
+      if (chainPos >= pos)
+        chainPos = this._prev[pos];
       var matchCount = 0;
       var bestLength = MIN_MATCH - 1;
       var limit = Math.Max(0, pos - WINDOW_SIZE);
