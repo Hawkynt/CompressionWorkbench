@@ -8,10 +8,10 @@ public static class Sha512Family {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(224, 256, 32),
-    new(384, 512, 128)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(224, 256, 32),
+    new HashSizeRange(384, 512, 128)
+  );
 
   private static readonly ulong[] K = [
     0x428A2F98D728AE22UL, 0x7137449123EF65CDUL, 0xB5C0FBCFEC4D3B2FUL, 0xE9B5DBA58189DBBCUL,

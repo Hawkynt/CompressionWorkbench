@@ -523,6 +523,10 @@ public static class Vin {
 
 /// <summary>ABA routing transit number check digit.</summary>
 public static class AbaRouting {
+  // A static array, not a span over a constant: the older target frameworks build that span through
+  // RuntimeHelpers, which FrameworkExtensions.Backports also declares, and the compiler fails on the clash.
+  private static readonly int[] AbaWeights = [3, 7, 1, 3, 7, 1, 3, 7];
+
   /// <summary>
   /// Generates the Aba Routing check digit for the supplied value.
   /// </summary>
@@ -530,7 +534,7 @@ public static class AbaRouting {
     if (firstEightDigits.Length != 8)
       throw new ArgumentException("ABA routing payload must contain 8 digits.", nameof(firstEightDigits));
 
-    ReadOnlySpan<int> weights = [3, 7, 1, 3, 7, 1, 3, 7];
+    var weights = AbaWeights;
     var sum = 0;
     for (var i = 0; i < 8; ++i)
       sum += DecimalDigit(firstEightDigits[i]) * weights[i];

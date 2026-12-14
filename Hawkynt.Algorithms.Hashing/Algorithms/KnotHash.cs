@@ -23,10 +23,10 @@ public static class KnotHash {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
     HashSizeRange.Exact(256),
-    new(384, 512, 128)
-  ];
+    new HashSizeRange(384, 512, 128)
+  );
 
   /// <summary>
   /// Computes the Knot Hash hash of the supplied data.

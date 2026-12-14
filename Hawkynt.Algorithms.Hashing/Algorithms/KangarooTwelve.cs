@@ -21,7 +21,7 @@ public static class KangarooTwelve {
     var combined = new byte[checked(data.Length + personalization.Length + personalEncoding.Length)];
     data.CopyTo(combined);
     personalization.CopyTo(combined.AsSpan(data.Length));
-    personalEncoding.CopyTo(combined.AsSpan(data.Length + personalization.Length));
+    personalEncoding.AsSpan().CopyTo(combined.AsSpan(data.Length + personalization.Length));
 
     var tree = new KeccakP12Sponge();
     if (combined.Length <= ChunkBytes) {

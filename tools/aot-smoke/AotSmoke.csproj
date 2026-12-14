@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Published with Native AOT on CI against the freshly packed packages, then run. It proves every
+    package restores, trims and compiles ahead of time for a consumer, and that a call into each
+    one still works after trimming. Not part of the solution: it references the packages, not the
+    projects, so it only builds once dist-nuget holds them (PackageVersion selects the build).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+    <SmokePackageVersion Condition="'$(SmokePackageVersion)' == ''">0.0.0-ci</SmokePackageVersion>
+    <RestoreAdditionalProjectSources>$(MSBuildThisFileDirectory)..\..\dist-nuget</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Hawkynt.Algorithms.Checksums" Version="$(SmokePackageVersion)" />
+    <PackageReference Include="Hawkynt.Algorithms.Hashing" Version="$(SmokePackageVersion)" />
+    <PackageReference Include="Hawkynt.Compression.Core" Version="$(SmokePackageVersion)" />
+    <PackageReference Include="Hawkynt.FileFormats.Archives" Version="$(SmokePackageVersion)" />
+    <PackageReference Include="Hawkynt.FileFormats.Audio" Version="$(SmokePackageVersion)" />
+    <PackageReference Include="Hawkynt.FileFormats.FileSystems" Version="$(SmokePackageVersion)" />
+  </ItemGroup>
+
+</Project>

@@ -16,7 +16,7 @@ public static class SkinnyHash {
   /// <summary>
   /// Creates a <see cref="SkinnyHash"/> containing exactly one bit size.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [HashSizeRange.Exact(256)];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(HashSizeRange.Exact(256));
 
   /// <summary>
   /// Computes the Skinny Hash hash of the supplied data.
