@@ -5,10 +5,10 @@ public static class Ripemd {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(128, 160, 32),
-    new(256, 320, 64)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(128, 160, 32),
+    new HashSizeRange(256, 320, 64)
+  );
 
   /// <summary>
   /// Computes the RIPEMD hash of the supplied data.
@@ -25,10 +25,10 @@ public static class Echo {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(224, 256, 32),
-    new(384, 512, 128)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(224, 256, 32),
+    new HashSizeRange(384, 512, 128)
+  );
 
   /// <summary>
   /// Computes the Echo hash of the supplied data.
@@ -45,10 +45,10 @@ public static class Luffa {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(224, 256, 32),
-    new(384, 512, 128)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(224, 256, 32),
+    new HashSizeRange(384, 512, 128)
+  );
 
   /// <summary>
   /// Computes the Luffa hash of the supplied data.
@@ -75,10 +75,10 @@ public static class HamsiFamily {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(224, 256, 32),
-    new(384, 512, 128)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(224, 256, 32),
+    new HashSizeRange(384, 512, 128)
+  );
 
   /// <summary>
   /// Computes the Hamsi Family hash of the supplied data.
@@ -98,7 +98,7 @@ public static class Lsh256Family {
   /// <summary>
   /// Gets the new value.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [new(224, 256, 32)];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(new HashSizeRange(224, 256, 32));
 
   /// <summary>
   /// Computes the LSH-256 Family hash of the supplied data.
@@ -115,7 +115,7 @@ public static class Lsh512Family {
   /// <summary>
   /// Gets the new value.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [new(256, 512, 128)];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(new HashSizeRange(256, 512, 128));
 
   /// <summary>
   /// Computes the LSH-512 Family hash of the supplied data.

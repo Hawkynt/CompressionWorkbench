@@ -91,7 +91,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
           dotnet-quality: 'preview'
 
       # MSBuild does not reliably propagate $(Configuration) across solution-tree
@@ -179,6 +181,18 @@ jobs:
           dotnet pack Hawkynt.FileFormats.Archives/Hawkynt.FileFormats.Archives.csproj       --configuration Release --output dist-nuget -p:Version=0.0.0-ci
           dotnet pack Hawkynt.FileFormats.FileSystems/Hawkynt.FileFormats.FileSystems.csproj --configuration Release --output dist-nuget -p:Version=0.0.0-ci
           ls -la dist-nuget/
+
+      # A consumer's view of every package: tools/aot-smoke restores them from dist-nuget, is
+      # published with Native AOT (trim and AOT analysis over the package code included), and the
+      # native binary then calls into each package. Checksums and Hashing are packed here because
+      # the step above only packs the packages that bundle assemblies.
+      - name: Native AOT smoke test of the packages
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          dotnet pack Hawkynt.Algorithms.Checksums/Hawkynt.Algorithms.Checksums.csproj --configuration Release --output dist-nuget -p:Version=0.0.0-ci
+          dotnet pack Hawkynt.Algorithms.Hashing/Hawkynt.Algorithms.Hashing.csproj     --configuration Release --output dist-nuget -p:Version=0.0.0-ci
+          dotnet publish tools/aot-smoke/AotSmoke.csproj --configuration Release --runtime linux-x64 --output aot-smoke
+          ./aot-smoke/AotSmoke
 
       # avbtool judges vbmeta images; no distribution packages it, so the script is fetched at a
       # pinned AOSP revision and checked against that revision's SHA-256. googlesource answers

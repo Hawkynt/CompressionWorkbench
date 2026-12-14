@@ -15,7 +15,7 @@ public static class Tiger {
   /// <summary>
   /// Creates a <see cref="Tiger"/> containing exactly one bit size.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [HashSizeRange.Exact(192)];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(HashSizeRange.Exact(192));
 
   private const ulong InitialA = 0x0123456789ABCDEFUL;
   private const ulong InitialB = 0xFEDCBA9876543210UL;

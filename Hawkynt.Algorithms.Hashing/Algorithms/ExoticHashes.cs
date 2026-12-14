@@ -169,7 +169,7 @@ public static class ChcHash {
     Span<byte> finalInput = stackalloc byte[BlockBytes * 2];
     var finalLength = remaining + padding.Length;
     data[offset..].CopyTo(finalInput);
-    padding.CopyTo(finalInput[remaining..]);
+    padding.AsSpan().CopyTo(finalInput[remaining..]);
     for (var i = 0; i < finalLength; i += BlockBytes)
       Compress(state, finalInput.Slice(i, BlockBytes));
 

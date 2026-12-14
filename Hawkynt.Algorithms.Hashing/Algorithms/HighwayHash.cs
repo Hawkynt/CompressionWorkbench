@@ -8,11 +8,11 @@ public static class HighwayHash {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
     HashSizeRange.Exact(64),
     HashSizeRange.Exact(128),
     HashSizeRange.Exact(256)
-  ];
+  );
 
   /// <summary>
   /// Computes the Highway Hash hash of the supplied data.

@@ -269,12 +269,28 @@ internal static class GeneralizedChecksumCore {
 
   private static byte[] ToFixedBigEndian(BigInteger value, int outputBytes) {
     var result = new byte[outputBytes];
+#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
     var byteCount = value.GetByteCount(isUnsigned: true);
     if (byteCount > outputBytes)
       throw new InvalidOperationException("Checksum value exceeds the requested output width.");
 
     if (!value.TryWriteBytes(result.AsSpan(outputBytes - byteCount), out var bytesWritten, isUnsigned: true, isBigEndian: true) || bytesWritten != byteCount)
       throw new InvalidOperationException("Unable to serialize checksum value.");
+#else
+    // ToByteArray is little-endian two's complement: a non-negative value may carry one extra
+    // zero byte for the sign, which the unsigned form drops.
+    var littleEndian = value.ToByteArray();
+    var byteCount = littleEndian.Length;
+    while (byteCount > 1 && littleEndian[byteCount - 1] == 0)
+      --byteCount;
+    if (value.IsZero)
+      byteCount = 1;
+    if (byteCount > outputBytes)
+      throw new InvalidOperationException("Checksum value exceeds the requested output width.");
+
+    for (var i = 0; i < byteCount; ++i)
+      result[outputBytes - 1 - i] = littleEndian[i];
+#endif
 
     return result;
   }

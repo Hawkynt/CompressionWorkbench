@@ -1,4 +1,6 @@
+#if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
+#endif
 
 namespace Compression.Core.Checksums;
 
@@ -56,11 +58,13 @@ public sealed class Adler32 : IChecksum {
     while (remaining > 0) {
       var blockLen = Math.Min(remaining, Adler32.Nmax);
 
+#if NET8_0_OR_GREATER
       if (Vector256.IsHardwareAccelerated && blockLen >= 32)
         UpdateSimd(data.Slice(offset, blockLen), ref a, ref b);
       else if (Vector128.IsHardwareAccelerated && blockLen >= 16)
         UpdateSimd128(data.Slice(offset, blockLen), ref a, ref b);
       else
+#endif
         for (var i = 0; i < blockLen; ++i) {
           a += data[offset + i];
           b += a;
@@ -76,6 +80,7 @@ public sealed class Adler32 : IChecksum {
     bRef = b;
   }
 
+#if NET8_0_OR_GREATER
   // Sum of n chunks of W bytes x_k, starting from a0 and b0, with S(x) the byte sum and
   // P(x) = W*x[0] + (W-1)*x[1] + ... + 1*x[W-1]:
   //   a = a0 + sum S(x_k)
@@ -125,6 +130,8 @@ public sealed class Adler32 : IChecksum {
 
     Finish(block, chunks * width, width, chunks, Vector128.Sum(sums), Vector128.Sum(prefixSums), Vector128.Sum(weighted), ref a, ref b);
   }
+
+#endif
 
   private static void Finish(ReadOnlySpan<byte> block, int done, int width, int chunks, uint sum, uint prefixSum, uint weighted, ref uint a, ref uint b) {
     // The combination can pass 2^32 within a block, so it is formed in 64 bits and reduced.

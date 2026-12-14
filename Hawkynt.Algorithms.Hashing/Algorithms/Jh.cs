@@ -15,10 +15,10 @@ public static class Jh {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(224, 256, 32),
-    new(384, 512, 128)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(224, 256, 32),
+    new HashSizeRange(384, 512, 128)
+  );
 
   private static readonly uint[] InitialState = [
     0x17AA003EU,0x10E8B833U,0x6B8A92DDU,0xBB4F5D87U,

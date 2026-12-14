@@ -10,10 +10,10 @@ public static class Fugue {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(224, 256, 32),
-    new(384, 512, 128)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(224, 256, 32),
+    new HashSizeRange(384, 512, 128)
+  );
 
   private static readonly uint[] Iv224 = [0xf4c9120dU, 0x6286f757U, 0xee39e01cU, 0xe074e3cbU, 0xa1127c62U, 0x9a43d215U, 0xbd8d679aU];
   private static readonly uint[] Iv256 = [0xe952bddeU, 0x6671135fU, 0xe0d4f668U, 0xd2b0b594U, 0xf96c621dU, 0xfbf929deU, 0x9149e899U, 0x34f8c248U];
@@ -166,11 +166,17 @@ public static class Fugue {
     s[4]^=s[0]; s[9]^=s[0]; s[18]^=s[0]; s[27]^=s[0];
   }
 
+  // Static arrays, not spans over constants: the older target frameworks build such a span through
+  // RuntimeHelpers, which FrameworkExtensions.Backports also declares, and the compiler fails on the clash.
+  private static readonly int[] Indices2 = [1,2,3,4,15,16,17,18];
+  private static readonly int[] Indices3 = [1,2,3,4,12,13,14,15,24,25,26,27];
+  private static readonly int[] Indices4 = [1,2,3,4,9,10,11,12,18,19,20,21,27,28,29,30];
+
   private static byte[] Extract(uint[] s, int bits, int family) {
-    ReadOnlySpan<int> indices = family switch {
-      2 => [1,2,3,4,15,16,17,18],
-      3 => [1,2,3,4,12,13,14,15,24,25,26,27],
-      _ => [1,2,3,4,9,10,11,12,18,19,20,21,27,28,29,30]
+    var indices = family switch {
+      2 => Indices2,
+      3 => Indices3,
+      _ => Indices4
     };
     var result = new byte[bits / 8];
     for (var i = 0; i < result.Length / 4; ++i)

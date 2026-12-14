@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Numerics;
 
 namespace Compression.Core.Checksums;
 
@@ -177,12 +178,12 @@ public sealed class Blake2b {
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static void G(ref ulong a, ref ulong b, ref ulong c, ref ulong d, ulong x, ulong y) {
     a = a + b + x;
-    d = ulong.RotateRight(d ^ a, 32);
+    d = BitOperations.RotateRight(d ^ a, 32);
     c += d;
-    b = ulong.RotateRight(b ^ c, 24);
+    b = BitOperations.RotateRight(b ^ c, 24);
     a = a + b + y;
-    d = ulong.RotateRight(d ^ a, 16);
+    d = BitOperations.RotateRight(d ^ a, 16);
     c += d;
-    b = ulong.RotateRight(b ^ c, 63);
+    b = BitOperations.RotateRight(b ^ c, 63);
   }
 }

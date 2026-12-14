@@ -1,22 +1,38 @@
 namespace Hawkynt.Algorithms.Hashing;
 
 internal static class HashSizeSets {
-  internal static readonly IReadOnlyList<HashSizeRange> Bits32 = [HashSizeRange.Exact(32)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits64 = [HashSizeRange.Exact(64)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits128 = [HashSizeRange.Exact(128)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits160 = [HashSizeRange.Exact(160)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits192 = [HashSizeRange.Exact(192)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits224 = [HashSizeRange.Exact(224)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits256 = [HashSizeRange.Exact(256)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits320 = [HashSizeRange.Exact(320)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits384 = [HashSizeRange.Exact(384)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits512 = [HashSizeRange.Exact(512)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits32And64 = [new(32, 64, 32)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits32And128 = [HashSizeRange.Exact(32), HashSizeRange.Exact(128)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits64And128 = [new(64, 128, 64)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits128To256 = [new(128, 256, 32)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits224To512 = [new(224, 256, 32), new(384, 512, 128)];
-  internal static readonly IReadOnlyList<HashSizeRange> Bits8To512 = [new(8, 512, 8)];
+  internal static readonly IReadOnlyList<HashSizeRange> Bits32 = HashSizeSets.Of(HashSizeRange.Exact(32));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits64 = HashSizeSets.Of(HashSizeRange.Exact(64));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits128 = HashSizeSets.Of(HashSizeRange.Exact(128));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits160 = HashSizeSets.Of(HashSizeRange.Exact(160));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits192 = HashSizeSets.Of(HashSizeRange.Exact(192));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits224 = HashSizeSets.Of(HashSizeRange.Exact(224));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits256 = HashSizeSets.Of(HashSizeRange.Exact(256));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits320 = HashSizeSets.Of(HashSizeRange.Exact(320));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits384 = HashSizeSets.Of(HashSizeRange.Exact(384));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits512 = HashSizeSets.Of(HashSizeRange.Exact(512));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits32And64 = HashSizeSets.Of(new HashSizeRange(32, 64, 32));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits32And128 = HashSizeSets.Of(HashSizeRange.Exact(32), HashSizeRange.Exact(128));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits64And128 = HashSizeSets.Of(new HashSizeRange(64, 128, 64));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits128To256 = HashSizeSets.Of(new HashSizeRange(128, 256, 32));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits224To512 = HashSizeSets.Of(new HashSizeRange(224, 256, 32), new HashSizeRange(384, 512, 128));
+  internal static readonly IReadOnlyList<HashSizeRange> Bits8To512 = HashSizeSets.Of(new HashSizeRange(8, 512, 8));
+
+  // .NET Framework 3.5 and 4.0 have no IReadOnlyList; FrameworkExtensions.Backports declares it, but
+  // arrays there do not implement it, so those frameworks wrap the array.
+  internal static IReadOnlyList<HashSizeRange> Of(params HashSizeRange[] ranges)
+#if NET45_OR_GREATER || NETSTANDARD || NETCOREAPP
+    => ranges;
+#else
+    => new ReadOnlyArray(ranges);
+
+  private sealed class ReadOnlyArray(HashSizeRange[] items) : IReadOnlyList<HashSizeRange> {
+    public HashSizeRange this[int index] => items[index];
+    public int Count => items.Length;
+    public IEnumerator<HashSizeRange> GetEnumerator() => ((IEnumerable<HashSizeRange>)items).GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => items.GetEnumerator();
+  }
+#endif
 }
 
 // Static extension members keep compatibility wrappers source-compatible while making the same
