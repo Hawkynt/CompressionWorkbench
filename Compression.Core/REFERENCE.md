@@ -6670,6 +6670,71 @@ Pixel layouts recognised by `Split`.
 | `Rgba` | `1` | 4 bytes per pixel: R, G, B, A. |
 | `Grayscale` | `2` | 1 byte per pixel: luminance. |
 
+### Namespace `Compression.Core.Image.Ccitt`
+
+[`CcittFillOrder`](#ccittfillorder) · [`CcittG3Decoder`](#ccittg3decoder) · [`CcittG3Encoder`](#ccittg3encoder) · [`CcittG4BuildingBlock`](#ccittg4buildingblock) · [`CcittG4Decoder`](#ccittg4decoder) · [`CcittG4Encoder`](#ccittg4encoder)
+
+#### `CcittFillOrder`
+
+Turns a fax stream whose bits run from the bottom of each byte into one that runs from the top.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Reverse` | `static byte[] Reverse(ReadOnlySpan<byte> coded)` | Returns a copy of the coding with every byte's bits turned over. |
+
+#### `CcittG3Decoder`
+
+Decodes CCITT Group 3 1D (Modified Huffman, ITU-T T.4) compressed data to raw 1bpp scanlines.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Decode` | `static byte[] Decode(byte[] compressedData, int width, int height)` | Decodes Group 3 1D compressed bytes to 1bpp pixel data. |
+| `Decode` | `static byte[] Decode(byte[] compressedData, int width, int height, out int rowsDecoded)` | Decodes, reporting how many rows the coding actually held. |
+| `MeasureWidth` | `static int MeasureWidth(byte[] compressedData)` | Measures how wide a line is by adding up the runs of the first one. |
+
+#### `CcittG3Encoder`
+
+Encodes raw 1bpp scanlines to CCITT Group 3 1D (Modified Huffman, ITU-T T.4) compressed data.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Encode` | `static byte[] Encode(byte[] pixelData, int width, int height, bool leadingEndOfLine = false, bool returnToControl = false)` | Encodes 1bpp pixel data to Group 3 1D compressed bytes. |
+
+#### `CcittG4BuildingBlock`
+
+Exposes CCITT Group 4 (ITU-T T.6) as a benchmarkable building block, reading the input as a bilevel raster of `RowBits`-pixel rows.
+
+Implements `IBuildingBlock`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `CcittG4BuildingBlock` | `CcittG4BuildingBlock()` |  |
+| `RowBits` | `const int RowBits` | Pixels per row of the raster the input is read as. |
+| `RowBytes` | `const int RowBytes` | Bytes per row of the raster the input is read as. |
+| `Description` | `string Description { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Family` | `AlgorithmFamily Family { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `Compress` | `byte[] Compress(ReadOnlySpan<byte> data)` |  |
+| `Decompress` | `byte[] Decompress(ReadOnlySpan<byte> data)` |  |
+
+#### `CcittG4Decoder`
+
+Decodes CCITT Group 4 (T.6) compressed data to raw 1bpp scanlines.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Decode` | `static byte[] Decode(byte[] compressedData, int width, int height)` | Decodes Group 4 compressed bytes to 1bpp pixel data. |
+| `Decode` | `static byte[] Decode(byte[] compressedData, int width, int height, out int rowsDecoded)` | Decodes, reporting how many rows the coding actually held. |
+
+#### `CcittG4Encoder`
+
+Encodes raw 1bpp scanlines to CCITT Group 4 (T.6) compressed data.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Encode` | `static byte[] Encode(byte[] pixelData, int width, int height)` | Encodes 1bpp pixel data to Group 4 compressed bytes. |
+
 ### Namespace `Compression.Core.Layout`
 
 [`AscendingBlockOrder`](#ascendingblockorder) · [`BlockMapView`](#blockmapview) · [`BlockOrderReading`](#blockorderreading) · [`ClusterMove`](#clustermove) · [`DefragPlan`](#defragplan) · [`DefragPlanner`](#defragplanner) · [`DefragPlannerExecutor`](#defragplannerexecutor) · [`DefragStaging`](#defragstaging) · [`DefragStagingBuffer`](#defragstagingbuffer) · [`ExtentLayoutPlanner`](#extentlayoutplanner) · [`ExtentMove`](#extentmove) · [`FilesystemDefragmentor`](#filesystemdefragmentor) · [`FilesystemFilePlacer`](#filesystemfileplacer) · [`FilesystemLayoutOptimizer`](#filesystemlayoutoptimizer) · [`FilesystemScrambler`](#filesystemscrambler) · [`LayoutOptimizerAdapter`](#layoutoptimizeradapter) · [`LiveExtent`](#liveextent) · [`MediaGeometry`](#mediageometry) · [`MediaProjection`](#mediaprojection) · [`PlacementPlanner`](#placementplanner) · [`PlatterWedge`](#platterwedge) · [`PlatterWedgeLayout`](#platterwedgelayout) · [`ScramblePlanner`](#scrambleplanner) · [`SectorCache`](#sectorcache) · [`StackedPlatterWedge`](#stackedplatterwedge)
