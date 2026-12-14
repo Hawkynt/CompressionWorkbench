@@ -713,7 +713,7 @@ Circular buffer that supports byte-by-byte writing and distance/length copying (
 
 ### Namespace `Compression.Core.Deflate`
 
-[`Deflate64BuildingBlock`](#deflate64buildingblock) · [`Deflate64Compressor`](#deflate64compressor) · [`Deflate64Constants`](#deflate64constants) · [`Deflate64Decompressor`](#deflate64decompressor) · [`DeflateBuildingBlock`](#deflatebuildingblock) · [`DeflateCompressionLevel`](#deflatecompressionlevel) · [`DeflateCompressor`](#deflatecompressor) · [`DeflateConstants`](#deflateconstants) · [`DeflateDecompressor`](#deflatedecompressor) · [`DeflateHuffmanTable`](#deflatehuffmantable) · [`DeflateLevelOption`](#deflateleveloption) · [`MsZipCompressor`](#mszipcompressor) · [`MsZipDecompressor`](#mszipdecompressor) · [`RawDeflateStream`](#rawdeflatestream) · [`ZopfliBuildingBlock`](#zopflibuildingblock)
+[`Deflate64BuildingBlock`](#deflate64buildingblock) · [`Deflate64Compressor`](#deflate64compressor) · [`Deflate64Constants`](#deflate64constants) · [`Deflate64Decompressor`](#deflate64decompressor) · [`DeflateBuildingBlock`](#deflatebuildingblock) · [`DeflateCompressionLevel`](#deflatecompressionlevel) · [`DeflateCompressor`](#deflatecompressor) · [`DeflateConstants`](#deflateconstants) · [`DeflateDecompressor`](#deflatedecompressor) · [`DeflateHuffmanTable`](#deflatehuffmantable) · [`DeflateLevelOption`](#deflateleveloption) · [`MsZipCompressor`](#mszipcompressor) · [`MsZipDecompressor`](#mszipdecompressor) · [`RawDeflateStream`](#rawdeflatestream) · [`ZopfliBuildingBlock`](#zopflibuildingblock) · [`ZopfliDeflater`](#zopflideflater)
 
 #### `Deflate64BuildingBlock`
 
@@ -931,6 +931,14 @@ Implements `IBuildingBlock`.
 | `Id` | `string Id { get; }` |  |
 | `Compress` | `byte[] Compress(ReadOnlySpan<byte> data)` |  |
 | `Decompress` | `byte[] Decompress(ReadOnlySpan<byte> data)` |  |
+
+#### `ZopfliDeflater`
+
+Zopfli-class DEFLATE encoder producing standard zlib-wrapped output.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Compress` | `static byte[] Compress(ReadOnlySpan<byte> data, bool hyper, int iterations = 15)` | Compress data to zlib-wrapped DEFLATE format |
 
 ### Namespace `Compression.Core.Dictionary.Ace`
 
