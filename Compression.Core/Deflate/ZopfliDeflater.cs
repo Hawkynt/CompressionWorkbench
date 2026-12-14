@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
+using Compression.Core.Checksums;
 
 namespace Compression.Core.Deflate;
 
@@ -31,7 +32,7 @@ public static partial class ZopfliDeflater {
     var inputLength = input.Length;
 
     // Compute Adler-32 checksum of uncompressed data
-    var adler = _ComputeAdler32(data);
+    var adler = Adler32.Compute(data);
 
     // Handle empty input
     if (inputLength == 0) {
@@ -623,30 +624,5 @@ public static partial class ZopfliDeflater {
     result[offset + 3] = (byte)adler32;
 
     return result;
-  }
-
-  /// <summary>Compute Adler-32 checksum</summary>
-  private static uint _ComputeAdler32(ReadOnlySpan<byte> data) {
-    const uint MOD_ADLER = 65521;
-    uint a = 1, b = 0;
-
-    const int CHUNK_SIZE = 5552;
-    var remaining = data.Length;
-    var offset = 0;
-
-    while (remaining > 0) {
-      var chunkSize = Math.Min(remaining, CHUNK_SIZE);
-      for (var i = 0; i < chunkSize; ++i) {
-        a += data[offset + i];
-        b += a;
-      }
-
-      a %= MOD_ADLER;
-      b %= MOD_ADLER;
-      offset += chunkSize;
-      remaining -= chunkSize;
-    }
-
-    return (b << 16) | a;
   }
 }
