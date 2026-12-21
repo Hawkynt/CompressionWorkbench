@@ -19,8 +19,22 @@ public class StuffItXExpanderOracleTests {
     new("hello.txt", "hello sitx for StuffIt Expander\n"u8.ToArray(), When),
     new("docs/fox.txt", System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog.\n", 300))), When),
     new("docs/deep/noise.bin", Noise(70_001), When), // more than one 64 KiB block
+    new("docs/words.txt", Words(90_000), When), // text a Burrows-Wheeler coder wins on, so Blend picks Cyanide
     new("empty dir", null, When),
   ];
+
+  /// <summary>Pseudo-random English-like text: words drawn from a small vocabulary.</summary>
+  internal static byte[] Words(int n) {
+    string[] vocabulary = ["the", "archive", "stream", "block", "of", "and", "a", "coder", "data", "stuffit", "expander", "rank",
+      "symbol", "model", "is", "to", "in", "with", "byte", "file", "folder", "sorted", "context", "range"];
+    var random = new Random(5);
+    var sb = new System.Text.StringBuilder(n + 16);
+    while (sb.Length < n) {
+      sb.Append(vocabulary[random.Next(vocabulary.Length)]);
+      sb.Append(random.Next(12) == 0 ? ".\n" : " ");
+    }
+    return System.Text.Encoding.ASCII.GetBytes(sb.ToString(0, n));
+  }
 
   private static byte[] Noise(int n) {
     var b = new byte[n];
@@ -32,12 +46,13 @@ public class StuffItXExpanderOracleTests {
   internal sealed record Case(string Name, Func<byte[]> Write, string? Password = null);
 
   /// <summary>
-  /// Every coder Expander accepts from us, unencrypted. It refuses our Cyanide streams (and Blend,
-  /// which may pick Cyanide) with "stuffit_format_err", so those are not in the set.
+  /// Every coder we write, unencrypted and under AES-256, and every cipher over a stored and a
+  /// Deflate stream.
   /// </summary>
   internal static IEnumerable<Case> Set() {
     var coders = new[] { StuffItXCompression.Store, StuffItXCompression.Deflate, StuffItXCompression.Darkhorse,
-      StuffItXCompression.Brimstone, StuffItXCompression.Iron, StuffItXCompression.Obscured };
+      StuffItXCompression.Brimstone, StuffItXCompression.Cyanide, StuffItXCompression.Blend, StuffItXCompression.Iron,
+      StuffItXCompression.Obscured };
     foreach (var c in coders)
       yield return new($"plain-{c}".ToLowerInvariant(), () => Write(c));
     // Every cipher over a stored and a coded stream, and AES-256 over every coder.
@@ -68,6 +83,16 @@ public class StuffItXExpanderOracleTests {
     }
 
     Assert.That(Directory.GetFiles(dir, "*.sitx"), Has.Length.GreaterThanOrEqualTo(Set().Count()));
+  }
+
+  [Test]
+  public void GivenTheSetsText_WhenBlendCodesIt_ThenSomeSegmentIsCyanide() {
+    using var r = new StuffItXReader(new MemoryStream(Write(StuffItXCompression.Blend)));
+    var (payload, _) = r.StreamPayload(r.StreamIds.Single());
+    // a segment header: 0x77, coding 2 (Cyanide), big-endian size, then Cyanide's leading byte 0x16
+    var cyanide = Enumerable.Range(0, payload.Length - 7).Any(i => payload[i] == 0x77 && payload[i + 1] == 2
+      && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(i + 2)) is > 0 and <= 0x10000 && payload[i + 6] == 0x16);
+    Assert.That(cyanide, Is.True, "the oracle set should make Blend choose Cyanide for a segment");
   }
 
   private static IEnumerable<TestCaseData> Names() => Set().Select(c => new TestCaseData(c.Name).SetName("Expander_" + c.Name));
