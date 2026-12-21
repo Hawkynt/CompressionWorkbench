@@ -8,7 +8,8 @@ namespace FileSystem.Refs;
 /// <param name="Label">The volume label (up to 32 UTF-16 code units).</param>
 /// <param name="Created">The format time; now when null.</param>
 /// <param name="Seed">Seeds the volume's identifiers (signature, GUIDs, serial); random when null.</param>
-public sealed record RefsFormatOptions(long Bytes, string Label = "", DateTime? Created = null, int? Seed = null);
+/// <param name="IntegrityStreams">Integrity streams on for the root directory, so new files and directories inherit them (Format-Volume -SetIntegrityStreams $true).</param>
+public sealed record RefsFormatOptions(long Bytes, string Label = "", DateTime? Created = null, int? Seed = null, bool IntegrityStreams = false);
 
 /// <summary>
 /// Creates an empty ReFS 3.7 volume with 4 KiB clusters, laid out as Windows Server 2022 lays out
@@ -25,6 +26,7 @@ public sealed record RefsFormatOptions(long Bytes, string Label = "", DateTime? 
 /// Everything else is refused before a byte is written.
 /// </remarks>
 public static class RefsVolumeFormatter {
+  private const uint IntegrityAttribute = 0x8000;
   private const int ClusterSize = 4096;
   private const int PageSize = 16384;
   private const int PageClusters = PageSize / ClusterSize;
@@ -59,7 +61,7 @@ public static class RefsVolumeFormatter {
 
     var random = options.Seed is { } seed ? new Random(seed) : new Random();
     var identity = new Identity(random, options.Created ?? DateTime.UtcNow);
-    var volume = new VolumeBuilder(identity, options.Label);
+    var volume = new VolumeBuilder(identity, options.Label, options.IntegrityStreams);
     volume.Build();
     // A target that held anything starts again from zeros.
     target.SetLength(0);
@@ -114,7 +116,7 @@ public static class RefsVolumeFormatter {
     public byte[] Bytes { get; set; } = [];
   }
 
-  private sealed class VolumeBuilder(Identity identity, string label) {
+  private sealed class VolumeBuilder(Identity identity, string label, bool integrity) {
     private readonly Dictionary<ulong, Page> _pages = [];
     private readonly List<(long Offset, byte[] Bytes)> _writes = [];
 
@@ -203,8 +205,13 @@ public static class RefsVolumeFormatter {
       }
       foreach (var (flags, key, value) in RefsFormatConstants.SystemDirectory)
         systemDirectory.Rows.Add(new Row(Convert.FromHexString(key), this.Times(value), flags));
-      foreach (var (flags, key, value) in RefsFormatConstants.RootDirectory)
-        root.Rows.Add(new Row(Convert.FromHexString(key), this.Times(value), flags));
+      foreach (var (flags, key, value) in RefsFormatConstants.RootDirectory) {
+        var bytes = this.Times(value);
+        // With integrity streams the root directory's header carries the integrity attribute
+        // (0x8000 at 0x48), measured on the volume Format-Volume -SetIntegrityStreams made.
+        if (integrity && key == "10000000") W32(bytes, 0x48, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0x48)) | IntegrityAttribute);
+        root.Rows.Add(new Row(Convert.FromHexString(key), bytes, flags));
+      }
       foreach (var (flags, key, value) in RefsFormatConstants.SystemVolumeInformation)
         svi.Rows.Add(new Row(Convert.FromHexString(key), this.Times(value), flags));
 
@@ -256,7 +263,8 @@ public static class RefsVolumeFormatter {
         (0x7, upcase, 0, 0), (0x8, upcaseCopy, 0, 0), (0x9, logInfo, 0, 0), (0xA, logInfoCopy, 0, 0), (0xD, emptyD, 0, 0x1),
         (0x500, volumeInfo, 0, 0x10000000E), (0x501, volumeInfoCopy, 0, 0x10000000E), (0x520, systemDirectory, 0x500, 0x10000000A),
         (0x530, security, 0, 0x10000000E), (0x540, empty540, 0, 0x10000000A), (0x541, empty541, 0, 0x10000000A),
-        (0x600, root, 1, 0x10000000E), (0x701, svi, 1, 0x10000000E),
+        // Setting the root's integrity attribute is one more logged change to both directories.
+        (0x600, root, 1, integrity ? 0x10000000FUL : 0x10000000E), (0x701, svi, 1, integrity ? 0x10000000FUL : 0x10000000E),
       };
       this._objects = objects;
       this._objectsCopy = objectsCopy;

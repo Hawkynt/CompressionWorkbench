@@ -34,6 +34,7 @@ namespace FileSystem.Refs;
 internal static class RefsInPlaceMkdir {
   private const int HeaderInnerNode = 0xA8;       // the embedded node inside a directory header value
   private const uint Hidden = 0x2;
+  private const uint IntegrityAttribute = 0x8000;
   private const uint SystemFile = 0x4;
   /// <summary>Read-only, hidden, system and archive: attribute bits a new directory does not take from its template.</summary>
   private const uint PlainDirectoryMask = 0x1 | Hidden | SystemFile | 0x20;
@@ -92,6 +93,11 @@ internal static class RefsInPlaceMkdir {
         && rows.FirstOrDefault(static r => r.Key.Length == 4 && BinaryPrimitives.ReadUInt32LittleEndian(r.Key) == 0x10) is { } parentHeader
         && parentHeader.Value.Length >= 0x58)
       parentHeader.Value.AsSpan(0x50, 8).CopyTo(header.AsSpan(0x50));
+    // A directory made in an integrity directory is one too (on ReFS 3.7 the attribute 0x8000 sits
+    // in the directory header at 0x48): a fresh integrity volume's only template, System Volume
+    // Information, does not carry it.
+    if (legacy && rows.FirstOrDefault(static r => r.Key.Length == 4 && BinaryPrimitives.ReadUInt32LittleEndian(r.Key) == 0x10) is { Value.Length: >= 0x4C } parentDirectory)
+      attributes |= BinaryPrimitives.ReadUInt32LittleEndian(parentDirectory.Value.AsSpan(0x48)) & IntegrityAttribute;
     if (legacy) {
       BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x48), attributes);
       BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(0x80), 1);

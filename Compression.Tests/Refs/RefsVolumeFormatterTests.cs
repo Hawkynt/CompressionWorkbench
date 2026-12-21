@@ -204,10 +204,12 @@ public sealed class RefsVolumeFormatterTests {
     Assert.That(stream.Length, Is.Zero);
   }
 
-  [Test, Category("ExternalFsInterop")]
-  public void GivenTheEmptyVolumeWindowsFormatted_WhenComparedWithOurs_ThenEveryRowAndPageHeaderMatches() {
+  [Category("ExternalFsInterop")]
+  [TestCase("empty", false)]
+  [TestCase("emptyintegrity", true)]
+  public void GivenTheEmptyVolumeWindowsFormatted_WhenComparedWithOurs_ThenEveryRowAndPageHeaderMatches(string variant, bool integrity) {
     var dir = Environment.GetEnvironmentVariable("CWB_REFS_EMPTY_DIR");
-    var path = dir is null ? null : Path.Combine(dir, "refs-edits-windows-2022", "empty", "base.refs");
+    var path = dir is null ? null : Path.Combine(dir, "refs-edits-windows-2022", variant, "base.refs");
     if (path is null || !File.Exists(path)) Assert.Ignore("CWB_REFS_EMPTY_DIR does not hold the empty volume Windows Server 2022 formatted.");
     using var windows = File.OpenRead(path);
     var mw = RefsMetadataReader.Open(windows);
@@ -215,7 +217,7 @@ public sealed class RefsVolumeFormatterTests {
     var mounted = DateTime.FromFileTimeUtc(BinaryPrimitives.ReadInt64LittleEndian(
       mw.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(mw, ""), true).First(static r => r.Key.Length == 4).Value.AsSpan(0x28)));
     using var ours = new MemoryStream();
-    RefsVolumeFormatter.Format(ours, new RefsFormatOptions(new FileInfo(path).Length, "CWB", mounted, 1));
+    RefsVolumeFormatter.Format(ours, new RefsFormatOptions(new FileInfo(path).Length, "CWB", mounted, 1, integrity));
     var mo = RefsMetadataReader.Open(ours);
     var differences = new List<string>();
     void Compare(string label, RefsMetadataReader m1, RefsPageReference r1, RefsMetadataReader m2, RefsPageReference r2, bool virtualAddresses, Func<string, int, bool> ignore) {
@@ -230,17 +232,30 @@ public sealed class RefsVolumeFormatterTests {
     }
     // Object-table rows: their checksums (0x48..0x50) follow the pages' contents, which carry the
     // volume's own identifiers; past the declared trailer Windows leaves whatever its buffer held.
-    bool ObjectRow(string key, int i) => i is >= 0x48 and < 0x50 || i >= 0xD0 || (i >= 0xC8 && !key.EndsWith("0600000000000000", StringComparison.Ordinal) && !key.EndsWith("0107000000000000", StringComparison.Ordinal) && !key.EndsWith("2005000000000000", StringComparison.Ordinal));
-    for (var root = 0; root < 13; ++root)
+    // On the integrity volume Windows placed the pages elsewhere than on the plain one (our layout
+    // follows the plain one), so there the page addresses in the object rows (0x20..0x40) and the
+    // allocators' bitmaps differ by placement alone, and System Volume Information's security
+    // descriptor (table 0x530, its header +0x50) names the formatting machine's own group.
+    bool ObjectRow(string key, int i) => i is >= 0x48 and < 0x50 || (integrity && i is >= 0x20 and < 0x40) || i >= 0xD0 || (i >= 0xC8 && !key.EndsWith("0600000000000000", StringComparison.Ordinal) && !key.EndsWith("0107000000000000", StringComparison.Ordinal) && !key.EndsWith("2005000000000000", StringComparison.Ordinal));
+    for (var root = 0; root < 13; ++root) {
+      if (integrity && root is 1 or 2) continue;
       Compare($"root {root}", mw, mw.Roots[root], mo, mo.Roots[root], root is not (7 or 8 or 12),
         root is 0 or 5 ? ObjectRow : static (_, _) => false);
+    }
     var wo = mw.WalkRoot(0).ToDictionary(static r => BinaryPrimitives.ReadUInt64LittleEndian(r.Key.AsSpan(8)));
     var oo = mo.WalkRoot(0).ToDictionary(static r => BinaryPrimitives.ReadUInt64LittleEndian(r.Key.AsSpan(8)));
     foreach (var (oid, row) in wo) {
       if (!oo.TryGetValue(oid, out var mine)) { differences.Add($"object 0x{oid:X} missing"); continue; }
+      if (integrity && oid == 0x530) continue;
+      if (integrity && oid == 0x701) {
+        Compare("object 0x701", mw, RefsPageReference.Parse(row.Value.AsSpan(0x20)), mo, RefsPageReference.Parse(mine.Value.AsSpan(0x20)), true,
+          static (key, i) => key == "10000000" && i is >= 0x50 and < 0x54);
+        continue;
+      }
       // The volume information's format time (0x90) is the time Windows formatted, not the one it last mounted.
       Compare($"object 0x{oid:X}", mw, RefsPageReference.Parse(row.Value.AsSpan(0x20)), mo, RefsPageReference.Parse(mine.Value.AsSpan(0x20)), true,
-        oid is 0x500 or 0x501 ? static (key, i) => key == "2005000000000000" && i is >= 0x90 and < 0x98 : static (_, _) => false);
+        // (On the integrity volume 0xA0, a later time, was set when the integrity attribute was.)
+        oid is 0x500 or 0x501 ? (key, i) => key == "2005000000000000" && (i is >= 0x90 and < 0x98 || (integrity && i is >= 0xA0 and < 0xA8)) : static (_, _) => false);
     }
     Assert.That(differences, Is.Empty);
   }
