@@ -120,6 +120,10 @@ public static class RefsVolumeFormatter {
     if (options.Bytes < Geometry || options.Bytes >= Geometry + (long)(profile.ClustersPerContainer * (ulong)profile.ClusterSize))
       throw new NotSupportedException($"ReFS: only a volume of 15 containers (960 MiB) is made so far, from {Geometry} bytes up to one container more; the rest of a larger target stays unused, as Windows leaves it.");
     if (options.Label.Length > 32) throw new ArgumentException("ReFS: the label is longer than 32 characters.", nameof(options));
+    // Windows Server 2022 and 2025 found the cluster checksums of files written to a 64 KiB
+    // integrity volume made this way corrupt (run 50727614918); no such volume was measured.
+    if (options.IntegrityStreams && profile.ClusterSize != 4096)
+      throw new NotSupportedException("ReFS: integrity streams are made on 4 KiB clusters only.");
 
     var random = options.Seed is { } seed ? new Random(seed) : new Random();
     var identity = new Identity(random, options.Created ?? DateTime.UtcNow);
@@ -209,7 +213,9 @@ public static class RefsVolumeFormatter {
       var parentChild = this.Add(SystemRoot(0x3, at["parentChild"], virtualAddress: true, nodeFlags: 0x200, schema: 0xE040, clock: 0xC));
       var empty541 = this.Add(ObjectRoot(0x541, at["541"], clock: 0x8, field18: 4, schema: 0x160, nodeOffset: 0x138));
       var volumeInfoCopy = this.Add(ObjectRoot(0x501, at["volume2"], clock: 0xA, field18: 0, schema: 0x150, nodeOffset: 0x138));
-      var root = this.Add(DirectoryRoot(0x600, at["root"], clock: 0xB, nodeOffsetFlags: 0));
+      // A directory whose new children get integrity streams has 1 in its table descriptor (0x66),
+      // as the metadata directory has; Windows' integrity volume's root has it.
+      var root = this.Add(DirectoryRoot(0x600, at["root"], clock: 0xB, nodeOffsetFlags: integrity ? (ushort)1 : (ushort)0));
       var objects = this.Add(SystemRoot(0x2, at["objects"], virtualAddress: true, nodeFlags: 0x200, schema: 0xE030, clock: 0xC,
         header: Fields((0x78, 1UL), (0x88, 0x701UL))));
       var objectsCopy = this.Add(SystemRoot(0x4, at["objects2"], virtualAddress: true, nodeFlags: 0x200, schema: 0xE030, clock: 0xC,

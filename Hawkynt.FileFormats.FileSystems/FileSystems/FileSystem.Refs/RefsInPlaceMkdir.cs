@@ -109,6 +109,11 @@ internal static class RefsInPlaceMkdir {
       BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x48), BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(0x48)) & ~PlainDirectoryMask);
     }
     var page = BuildPage(template.Page, template.HeaderRowOffset, header, virtualLcns, oid);
+    // Windows reports a directory as an integrity one by its table descriptor's word at 0x66
+    // (1 on the integrity volume's directories, 0 on the plain one's); a fresh volume's template
+    // (System Volume Information) has 0.
+    if (inheritsIntegrity && BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(0x50)) > 8)
+      BinaryPrimitives.WriteUInt16LittleEndian(page.AsSpan(0x66), (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(page.AsSpan(0x66)) | 1));
 
     var objectValue = template.ObjectValue.ToArray();
     for (var i = 0; i < 4; ++i)

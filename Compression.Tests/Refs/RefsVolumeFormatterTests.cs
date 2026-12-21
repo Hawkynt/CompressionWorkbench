@@ -69,6 +69,51 @@ public sealed class RefsVolumeFormatterTests {
   }
 
   [Test]
+  public void GivenIntegrityStreamsOn64KiBClusters_WhenFormatted_ThenItIsRefused()
+    => Assert.Throws<NotSupportedException>(() => RefsVolumeFormatter.Format(new MemoryStream(), new RefsFormatOptions(RefsVolumeFormatter.Geometry, IntegrityStreams: true, ClusterSize: 65536)));
+
+  [TestCase(512)]
+  [TestCase(8192)]
+  public void GivenAnotherClusterSize_WhenFormatted_ThenItIsRefused(int clusterSize)
+    => Assert.Throws<NotSupportedException>(() => RefsVolumeFormatter.Format(new MemoryStream(), new RefsFormatOptions(RefsVolumeFormatter.Geometry, ClusterSize: clusterSize)));
+
+  [TestCase(4096, false)]
+  [TestCase(4096, true)]
+  [TestCase(65536, false)]
+  public void GivenAFreshVolumeOfAClusterSize_WhenDirectoriesAndFilesAreMade_ThenTheyAreReadBack(int clusterSize, bool integrity) {
+    using var stream = new MemoryStream();
+    RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 5, IntegrityStreams: integrity, ClusterSize: clusterSize));
+    stream.Position = 0;
+    var fresh = RefsMetadataReader.Open(stream);
+    Assert.Multiple(() => {
+      Assert.That(fresh.ClusterSize, Is.EqualTo(clusterSize));
+      Assert.That(fresh.Header.TotalClusters, Is.EqualTo((ulong)(RefsVolumeFormatter.Geometry / clusterSize)));
+      Assert.That(new RefsMetadataGraph(stream, fresh).FindStaleReferences(), Is.Empty, "fresh");
+    });
+    var descriptor = new RefsFormatDescriptor();
+    var files = new Dictionary<string, byte[]> {
+      ["top.txt"] = "hello"u8.ToArray(),
+      ["a/b/deep.bin"] = Enumerable.Range(0, 200000).Select(static i => (byte)(i * 7)).ToArray(),
+    };
+    foreach (var dir in new[] { "a", "a/b" }) descriptor.Add(stream, [new Compression.Registry.ArchiveInputInfo(dir, dir, true)]);
+    foreach (var (name, data) in files) descriptor.Add(stream, [Compression.Registry.ArchiveInputInfo.InMemory(name, data)]);
+    stream.Position = 0;
+    var metadata = RefsMetadataReader.Open(stream);
+    Assert.That(new RefsMetadataGraph(stream, metadata).FindStaleReferences(), Is.Empty);
+    var outDir = Path.Combine(Path.GetTempPath(), "cwb_refs_geo_" + Guid.NewGuid().ToString("N")[..8]);
+    try {
+      stream.Position = 0;
+      descriptor.Extract(stream, outDir, null, null);
+      Assert.Multiple(() => {
+        foreach (var (name, data) in files)
+          Assert.That(File.ReadAllBytes(Path.Combine(outDir, name.Replace('/', Path.DirectorySeparatorChar))), Is.EqualTo(data), name);
+      });
+    } finally {
+      try { Directory.Delete(outDir, recursive: true); } catch { /* best effort */ }
+    }
+  }
+
+  [Test]
   public void GivenAFreshIntegrityVolume_WhenADirectoryAndAFileAreMade_ThenBothAreIntegrityStreams() {
     using var stream = new MemoryStream();
     RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 7, IntegrityStreams: true));
@@ -86,6 +131,8 @@ public sealed class RefsVolumeFormatterTests {
       Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(rootRows.Single(static r => r.Key.Length == 4).Value.AsSpan(0x48)), Is.EqualTo(0x8000u), "root header");
       Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(nameRow.Value.AsSpan(0x40)), Is.EqualTo(0x10008000u), "name row attributes");
       Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(header.Value.AsSpan(0x48)), Is.EqualTo(0x8000u), "directory header attributes, as Windows writes them");
+      Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(metadata.TryReadReferencedPage(RefsInPlaceRename.ResolveDirectoryRoot(metadata, ""), true)!.AsSpan(0x66)), Is.EqualTo(1), "root table descriptor");
+      Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(metadata.TryReadReferencedPage(RefsInPlaceRename.ResolveDirectoryRoot(metadata, "a"), true)!.AsSpan(0x66)), Is.EqualTo(1), "directory table descriptor");
       Assert.That(file.Extents.All(static e => (e.Flags >> 16) > 0x18), Is.True, "the file's extent entries carry cluster checksums");
       Assert.That(new RefsMetadataGraph(stream, metadata).FindStaleReferences(), Is.Empty);
     });

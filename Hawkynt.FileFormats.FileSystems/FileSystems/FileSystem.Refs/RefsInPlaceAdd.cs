@@ -129,7 +129,14 @@ internal static class RefsInPlaceAdd {
     BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(t.Block + 24), newAlloc);
     BinaryPrimitives.WriteUInt32LittleEndian(value.AsSpan(t.Block - 0x10), 1);
     var crcs = t.First.IsIntegrity ? RefsExtentLeaf.ClusterCrcs(data, metadata.ClusterSize, 0, (int)clusterCount) : null;
-    value = RefsExtentLeaf.Write(value, t.Leaf, [new RefsExtent(vstart, t.First.Flags, 0u, (uint)clusterCount, crcs)], normalized);
+    List<RefsExtent> newEntries = [new RefsExtent(vstart, t.First.Flags, 0u, (uint)clusterCount, crcs)];
+    // On ReFS 3.7 an integrity stream whose checksums outgrow the record's leaf keeps its entries
+    // in a page of their own, as when it grows (RefsInPlaceResize.MoveEntriesToPage).
+    RefsInPlaceResize.ExtentPage? extentPage = null;
+    if (crcs is not null && !RefsExtentLeaf.FitsLegacy(value, t.Leaf, newEntries))
+      (value, extentPage) = RefsInPlaceResize.MoveEntriesToPage(metadata, graph, tree.LeafFor(nameKey, collation), value, t.Leaf, t.Block - 0x10, newEntries, run, normalized);
+    else
+      value = RefsExtentLeaf.Write(value, t.Leaf, newEntries, normalized);
 
     var idKey = RefsDirectoryRows.IdKey(fileNumber);
     var idValue = RefsDirectoryRows.IdValue(name);
@@ -167,6 +174,13 @@ internal static class RefsInPlaceAdd {
       BinaryPrimitives.WriteUInt64LittleEndian(headerValue.AsSpan(0x80), fileNumber);
     }
 
+    if (extentPage is not null) {
+      // The page is claimed first; the allocator it changed is read afresh for the data run.
+      extentPage.Allocation.Claim(image, metadata, extentPage.Bytes);
+      metadata = RefsMetadataReader.Open(image);
+      graph = new RefsMetadataGraph(image, metadata);
+      allocator = new RefsAllocatorWriter(metadata, graph, RefsAllocatorTier.Medium, physicalAddressing: true);
+    }
     allocator.SetAllocated(run, allocated: true);
     if (crcs is not null) RefsExtentLeaf.WritePadded(image, metadata.ClusterSize, run, data);
     else RefsInPlaceOverwrite.Apply(image, metadata.ClusterSize, run, data);

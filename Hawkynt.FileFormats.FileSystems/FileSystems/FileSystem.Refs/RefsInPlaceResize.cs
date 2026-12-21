@@ -164,31 +164,41 @@ internal static class RefsInPlaceResize {
     W64(value, block + 24, newAlloc);
     W32(value, countField, (uint)entries.Count);
     ExtentPage? extentPage = null;
-    if (integrity && !RefsExtentLeaf.FitsLegacy(value, leaf, entries)) {
-      // ReFS 3.7 keeps the record's leaf at its size; Windows Server 2022 moves the entries
-      // that outgrow it into a page of their own and records the extent tree's depth (1) 8
-      // bytes before the extent count.
-      if (U64(value, countField - 8) != 0)
-        throw new NotSupportedException($"ReFS: the extent table of '{normalized}' is not laid out as this editor expects.");
-      var allocation = RefsMetadataPageAllocation.Plan(metadata, graph, graph.GetPageSlots(row.PhysicalPageLcn), exclude: allocate);
-      var page = RefsExtentLeaf.BuildPage(graph.ReadPage(row.PhysicalPageLcn), entries, metadata.PageSize)
-        ?? throw new NotSupportedException($"ReFS: the extent entries of '{normalized}' do not fit one page.");
-      page = allocation.Stamp(page);
-      var reference = new byte[0x30];
-      for (var i = 0; i < 4; ++i) W64(reference, i * 8, i < allocation.Virtual.Count ? allocation.Virtual[i] : 0);
-      reference[0x22] = 2;
-      reference[0x23] = 8;
-      W32(reference, 0x24, 8);
-      RefsChecksum.RefreshPageReference(reference, page);
-      W64(value, countField - 8, 1);
-      value = RefsExtentLeaf.WriteIndirect(value, leaf, reference);
-      extentPage = new ExtentPage(allocation, page);
-    } else {
+    if (integrity && !RefsExtentLeaf.FitsLegacy(value, leaf, entries))
+      (value, extentPage) = MoveEntriesToPage(metadata, graph, row.PhysicalPageLcn, value, leaf, countField, entries, allocate, normalized);
+    else
       value = RefsExtentLeaf.Write(value, leaf, entries, normalized);
-    }
     if (!RefsPageEditor.CanReplaceValue(graph, row, value.Length))
       throw new NotSupportedException("ReFS: the directory page cannot take the rewritten row.");
     return new Plan(row, value, clusters, allocate, free, allocator, integrity, extentPage);
+  }
+
+  /// <summary>
+  /// <paramref name="value"/> with <paramref name="entries"/> moved out of the ReFS 3.7 record's
+  /// fixed leaf into a page of their own, as Windows Server 2022 moves them (see
+  /// <see cref="RefsExtentLeaf.BuildPage"/> and <see cref="RefsExtentLeaf.WriteIndirect"/>): the
+  /// page goes to a free page of the Medium Allocator row holding <paramref name="directoryPage"/>
+  /// (passing over <paramref name="exclude"/>), and the extent tree's depth, 8 bytes before the
+  /// extent count at <paramref name="countField"/>, becomes 1. Nothing is written; the page is
+  /// claimed with <see cref="RefsMetadataPageAllocation.Claim"/>.
+  /// </summary>
+  internal static (byte[] Value, ExtentPage Page) MoveEntriesToPage(RefsMetadataReader metadata, RefsMetadataGraph graph, ulong directoryPage, byte[] value, int leaf, int countField,
+      IReadOnlyList<RefsExtent> entries, IReadOnlyCollection<ulong> exclude, string name) {
+    if (U64(value, countField - 8) != 0)
+      throw new NotSupportedException($"ReFS: the extent table of '{name}' is not laid out as this editor expects.");
+    var allocation = RefsMetadataPageAllocation.Plan(metadata, graph, graph.GetPageSlots(directoryPage), exclude: exclude);
+    var page = RefsExtentLeaf.BuildPage(graph.ReadPage(directoryPage), entries, metadata.PageSize)
+      ?? throw new NotSupportedException($"ReFS: the extent entries of '{name}' do not fit one page.");
+    page = allocation.Stamp(page);
+    var reference = new byte[0x30];
+    for (var i = 0; i < 4; ++i) W64(reference, i * 8, i < allocation.Virtual.Count ? allocation.Virtual[i] : 0);
+    reference[0x22] = 2;
+    reference[0x23] = 8;
+    W32(reference, 0x24, 8);
+    RefsChecksum.RefreshPageReference(reference, page);
+    var result = value.ToArray();
+    W64(result, countField - 8, 1);
+    return (RefsExtentLeaf.WriteIndirect(result, leaf, reference), new ExtentPage(allocation, page));
   }
 
   public static void Apply(Stream image, RefsMetadataReader metadata, RefsMetadataGraph graph, Plan plan, byte[] data) {
