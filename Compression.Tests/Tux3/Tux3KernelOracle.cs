@@ -16,9 +16,9 @@ internal static class Tux3KernelOracle {
 
   internal static void Require() {
     if (!FsInteropToolbox.WslAvailable && OperatingSystem.IsWindows())
-      Assert.Ignore("WSL is not available on this machine.");
+      Compression.Tests.Support.KernelOracles.Unavailable("WSL is not available on this machine.");
     if (!_available.Value)
-      Assert.Ignore("The linux-tux3 kernel oracle is not built (CWB_TUX3_BZIMAGE; see docs/TUX3-ON-DISK.md, \"Kernel oracle\").");
+      Compression.Tests.Support.KernelOracles.Unavailable("The linux-tux3 kernel oracle is not built (CWB_TUX3_BZIMAGE; see docs/TUX3-ON-DISK.md, \"Kernel oracle\").");
   }
 
   /// <summary>What the kernel made of an image: its manifest, its complaints and the whole log.</summary>
@@ -35,11 +35,13 @@ internal static class Tux3KernelOracle {
       var manifest = Path.Combine(ScriptDirectory, "manifest.sh");
       File.WriteAllText(guestPath, (prelude ?? "").ReplaceLineEndings("\n") + "\n" + File.ReadAllText(manifest).ReplaceLineEndings("\n"));
       var script = FsInteropToolbox.WinToWsl(Path.Combine(ScriptDirectory, "kernel-run.sh"));
-      var run = FsInteropToolbox.RunWsl($"CWB_TUX3_KERNEL_TIMEOUT=300 bash {script} {FsInteropToolbox.WinToWsl(image)} {FsInteropToolbox.WinToWsl(guestPath)}",
-        TimeSpan.FromSeconds(480));
+      // CWB_TUX3_KERNEL_TIMEOUT (seconds) raises the guest's time limit, e.g. on a runner without KVM.
+      var timeout = int.TryParse(Environment.GetEnvironmentVariable("CWB_TUX3_KERNEL_TIMEOUT"), out var seconds) && seconds > 0 ? seconds : 300;
+      var run = FsInteropToolbox.RunWsl($"CWB_TUX3_KERNEL_TIMEOUT={timeout} bash {script} {FsInteropToolbox.WinToWsl(image)} {FsInteropToolbox.WinToWsl(guestPath)}",
+        TimeSpan.FromSeconds(timeout + 180));
       var log = run.StdOut + "\n" + run.StdErr;
-      if (run.TimedOut) Assert.Ignore("infrastructure: the Linux environment did not return in time.");
-      if (run.ExitCode == 2) Assert.Ignore("infrastructure: the tux3 guest kernel did not boot:\n" + log);
+      if (run.TimedOut) Compression.Tests.Support.KernelOracles.Unavailable("infrastructure: the Linux environment did not return in time.");
+      if (run.ExitCode == 2) Compression.Tests.Support.KernelOracles.Unavailable("infrastructure: the tux3 guest kernel did not boot:\n" + log);
       Assert.That(run.ExitCode, Is.EqualTo(0), "the kernel run failed:\n" + log);
       Assert.That(log, Does.Not.Contain("MOUNTFAIL"), "the kernel refused to mount the volume:\n" + log);
       // The kernel warns on every sync without waiting ("sync_fs wait==0 is unsupported"); that says

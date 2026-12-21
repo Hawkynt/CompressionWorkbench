@@ -27,9 +27,9 @@ internal static class Reiser4ShortKeyOracle {
 
   internal static void Require() {
     if (!FsInteropToolbox.WslAvailable && OperatingSystem.IsWindows())
-      Assert.Ignore("WSL is not available on this machine.");
+      Compression.Tests.Support.KernelOracles.Unavailable("WSL is not available on this machine.");
     if (!_available.Value)
-      Assert.Ignore("The short-key Reiser4 oracle is not built (a REISER4_LARGE_KEY=0 kernel at CWB_REISER4_SHORT_BZIMAGE and a fixed " +
+      Compression.Tests.Support.KernelOracles.Unavailable("The short-key Reiser4 oracle is not built (a REISER4_LARGE_KEY=0 kernel at CWB_REISER4_SHORT_BZIMAGE and a fixed " +
         "reiser4progs at CWB_REISER4_SHORT_PROGS; see docs/REISER4-NATIVE-PROFILE.md, \"Short keys\").");
   }
 
