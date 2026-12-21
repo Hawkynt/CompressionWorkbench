@@ -35,6 +35,7 @@ internal static class RefsInPlaceMkdir {
   private const int HeaderInnerNode = 0xA8;       // the embedded node inside a directory header value
   private const uint Hidden = 0x2;
   private const uint IntegrityAttribute = 0x8000;
+  private const uint DirectoryAttribute = 0x10000000;
   private const uint SystemFile = 0x4;
   /// <summary>Read-only, hidden, system and archive: attribute bits a new directory does not take from its template.</summary>
   private const uint PlainDirectoryMask = 0x1 | Hidden | SystemFile | 0x20;
@@ -96,10 +97,13 @@ internal static class RefsInPlaceMkdir {
     // A directory made in an integrity directory is one too (on ReFS 3.7 the attribute 0x8000 sits
     // in the directory header at 0x48): a fresh integrity volume's only template, System Volume
     // Information, does not carry it.
-    if (legacy && rows.FirstOrDefault(static r => r.Key.Length == 4 && BinaryPrimitives.ReadUInt32LittleEndian(r.Key) == 0x10) is { Value.Length: >= 0x4C } parentDirectory)
-      attributes |= BinaryPrimitives.ReadUInt32LittleEndian(parentDirectory.Value.AsSpan(0x48)) & IntegrityAttribute;
+    var inheritsIntegrity = legacy && rows.FirstOrDefault(static r => r.Key.Length == 4 && BinaryPrimitives.ReadUInt32LittleEndian(r.Key) == 0x10) is { Value.Length: >= 0x4C } parentDirectory
+      && (BinaryPrimitives.ReadUInt32LittleEndian(parentDirectory.Value.AsSpan(0x48)) & IntegrityAttribute) != 0;
+    if (inheritsIntegrity) attributes |= IntegrityAttribute;
     if (legacy) {
-      BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x48), attributes);
+      // Windows' integrity directories carry 0x8000 alone in their header (the directory bit
+      // 0x10000000 only in their name row), measured on the test tree's integrity volume.
+      BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x48), inheritsIntegrity ? attributes & ~DirectoryAttribute : attributes);
       BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(0x80), 1);
     } else {
       BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x48), BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(0x48)) & ~PlainDirectoryMask);

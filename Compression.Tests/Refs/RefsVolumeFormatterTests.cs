@@ -69,6 +69,29 @@ public sealed class RefsVolumeFormatterTests {
   }
 
   [Test]
+  public void GivenAFreshIntegrityVolume_WhenADirectoryAndAFileAreMade_ThenBothAreIntegrityStreams() {
+    using var stream = new MemoryStream();
+    RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 7, IntegrityStreams: true));
+    var descriptor = new RefsFormatDescriptor();
+    descriptor.Add(stream, [new Compression.Registry.ArchiveInputInfo("a", "a", true)]);
+    var data = Enumerable.Range(0, 9000).Select(static i => (byte)(i * 11)).ToArray();
+    descriptor.Add(stream, [Compression.Registry.ArchiveInputInfo.InMemory("a/f.bin", data)]);
+    stream.Position = 0;
+    var metadata = RefsMetadataReader.Open(stream);
+    var rootRows = metadata.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(metadata, ""), true).ToList();
+    var nameRow = rootRows.Single(static r => r.Key.Length > 4 && System.Text.Encoding.Unicode.GetString(r.Key, 4, r.Key.Length - 4) == "a");
+    var header = metadata.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(metadata, "a"), true).Single(static r => r.Key.Length == 4);
+    var file = new RefsNamespaceReader(metadata).ReadAll().Single(static f => f.Path == "a/f.bin");
+    Assert.Multiple(() => {
+      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(rootRows.Single(static r => r.Key.Length == 4).Value.AsSpan(0x48)), Is.EqualTo(0x8000u), "root header");
+      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(nameRow.Value.AsSpan(0x40)), Is.EqualTo(0x10008000u), "name row attributes");
+      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(header.Value.AsSpan(0x48)), Is.EqualTo(0x8000u), "directory header attributes, as Windows writes them");
+      Assert.That(file.Extents.All(static e => (e.Flags >> 16) > 0x18), Is.True, "the file's extent entries carry cluster checksums");
+      Assert.That(new RefsMetadataGraph(stream, metadata).FindStaleReferences(), Is.Empty);
+    });
+  }
+
+  [Test]
   public void GivenAFreshVolume_WhenDirectoriesAreCreated_ThenTheObjectTableRecordsTheHighestNumber() {
     using var stream = Fresh();
     var descriptor = new RefsFormatDescriptor();
