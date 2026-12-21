@@ -11,6 +11,49 @@ namespace Compression.Tests.Refs;
 /// </summary>
 [TestFixture]
 public sealed class RefsVolumeFormatterTests {
+
+  /// <summary>A seekable stream that keeps only the 64 KiB blocks written (zeros elsewhere), for volumes larger than a MemoryStream holds.</summary>
+  private sealed class SparseStream : Stream {
+    private const int Block = 65536;
+    private readonly Dictionary<long, byte[]> _blocks = [];
+    private long _length;
+    public override bool CanRead => true;
+    public override bool CanSeek => true;
+    public override bool CanWrite => true;
+    public override long Length => this._length;
+    public override long Position { get; set; }
+    public override void Flush() { }
+    public override void SetLength(long value) {
+      if (value < this._length) foreach (var key in this._blocks.Keys.Where(k => k * Block >= value).ToList()) this._blocks.Remove(key);
+      this._length = value;
+    }
+    public override long Seek(long offset, SeekOrigin origin) => this.Position = origin switch {
+      SeekOrigin.Begin => offset, SeekOrigin.Current => this.Position + offset, _ => this._length + offset,
+    };
+    public override int Read(byte[] buffer, int offset, int count) {
+      count = (int)Math.Max(0, Math.Min(count, this._length - this.Position));
+      for (var done = 0; done < count;) {
+        var at = this.Position + done;
+        var take = (int)Math.Min(count - done, Block - at % Block);
+        if (this._blocks.TryGetValue(at / Block, out var block)) block.AsSpan((int)(at % Block), take).CopyTo(buffer.AsSpan(offset + done));
+        else buffer.AsSpan(offset + done, take).Clear();
+        done += take;
+      }
+      this.Position += count;
+      return count;
+    }
+    public override void Write(byte[] buffer, int offset, int count) {
+      for (var done = 0; done < count;) {
+        var at = this.Position + done;
+        var take = (int)Math.Min(count - done, Block - at % Block);
+        if (!this._blocks.TryGetValue(at / Block, out var block)) this._blocks[at / Block] = block = new byte[Block];
+        buffer.AsSpan(offset + done, take).CopyTo(block.AsSpan((int)(at % Block)));
+        done += take;
+      }
+      this.Position += count;
+      this._length = Math.Max(this._length, this.Position);
+    }
+  }
   /// <summary>The partition the capture workflow formats: 1 GiB VHD less the 1 MiB partition offset.</summary>
   private const long PartitionBytes = 1072627712;
 
@@ -80,14 +123,18 @@ public sealed class RefsVolumeFormatterTests {
   [TestCase(4096, false)]
   [TestCase(4096, true)]
   [TestCase(65536, false)]
-  public void GivenAFreshVolumeOfAClusterSize_WhenDirectoriesAndFilesAreMade_ThenTheyAreReadBack(int clusterSize, bool integrity) {
-    using var stream = new MemoryStream();
-    RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 5, IntegrityStreams: integrity, ClusterSize: clusterSize));
+  [TestCase(4096, false, 31)]
+  [TestCase(4096, true, 63)]
+  public void GivenAFreshVolumeOfAClusterSize_WhenDirectoriesAndFilesAreMade_ThenTheyAreReadBack(int clusterSize, bool integrity, int containers = 15) {
+    using var stream = new SparseStream();
+    var bytes = containers * 64L * 1024 * 1024;
+    Assert.That(RefsVolumeFormatter.Geometries, Does.Contain(bytes));
+    RefsVolumeFormatter.Format(stream, new RefsFormatOptions(bytes, "CWB", Seed: 5, IntegrityStreams: integrity, ClusterSize: clusterSize));
     stream.Position = 0;
     var fresh = RefsMetadataReader.Open(stream);
     Assert.Multiple(() => {
       Assert.That(fresh.ClusterSize, Is.EqualTo(clusterSize));
-      Assert.That(fresh.Header.TotalClusters, Is.EqualTo((ulong)(RefsVolumeFormatter.Geometry / clusterSize)));
+      Assert.That(fresh.Header.TotalClusters, Is.EqualTo((ulong)(bytes / clusterSize)));
       Assert.That(new RefsMetadataGraph(stream, fresh).FindStaleReferences(), Is.Empty, "fresh");
     });
     var descriptor = new RefsFormatDescriptor();
@@ -278,6 +325,8 @@ public sealed class RefsVolumeFormatterTests {
   [TestCase("empty", false, 4096)]
   [TestCase("emptyintegrity", true, 4096)]
   [TestCase("empty64k", false, 65536)]
+  [TestCase("empty2g", false, 4096)]
+  [TestCase("empty4g", false, 4096)]
   public void GivenTheEmptyVolumeWindowsFormatted_WhenComparedWithOurs_ThenEveryRowAndPageHeaderMatches(string variant, bool integrity, int clusterSize) {
     var dir = Environment.GetEnvironmentVariable("CWB_REFS_EMPTY_DIR");
     var path = dir is null ? null : Path.Combine(dir, "refs-edits-windows-2022", variant, "base.refs");
@@ -287,7 +336,7 @@ public sealed class RefsVolumeFormatterTests {
     // Our volume with Windows' label and the time Windows last mounted it (every row's timestamp).
     var mounted = DateTime.FromFileTimeUtc(BinaryPrimitives.ReadInt64LittleEndian(
       mw.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(mw, ""), true).First(static r => r.Key.Length == 4).Value.AsSpan(0x28)));
-    using var ours = new MemoryStream();
+    using var ours = new SparseStream();
     RefsVolumeFormatter.Format(ours, new RefsFormatOptions(new FileInfo(path).Length, "CWB", mounted, 1, integrity, clusterSize));
     var mo = RefsMetadataReader.Open(ours);
     var differences = new List<string>();
@@ -303,14 +352,15 @@ public sealed class RefsVolumeFormatterTests {
     }
     // Object-table rows: their checksums (0x48..0x50) follow the pages' contents, which carry the
     // volume's own identifiers; past the declared trailer Windows leaves whatever its buffer held.
-    // On the integrity volume Windows placed the pages elsewhere than on the plain one (our layout
-    // follows the plain one), so there the page addresses in the object rows (0x20..0x40) and the
-    // allocators' bitmaps differ by placement alone.
-    bool ObjectRow(string key, int i) => i is >= 0x48 and < 0x50 || (integrity && i is >= 0x20 and < 0x40) || i >= 0xD0 || (i >= 0xC8 && !key.EndsWith("0600000000000000", StringComparison.Ordinal) && !key.EndsWith("0107000000000000", StringComparison.Ordinal) && !key.EndsWith("2005000000000000", StringComparison.Ordinal));
+    // On the integrity, 2 GiB and 4 GiB volumes Windows placed the pages in their containers
+    // elsewhere than on the plain 1 GiB one (our layout follows that one), so there the page
+    // addresses in the object rows (0x20..0x40) and the allocators' bitmaps differ by placement
+    // alone: their rows' keys and words up to 0x10 are compared, the counts and bits are not.
+    var placed = variant is "emptyintegrity" or "empty2g" or "empty4g";
+    bool ObjectRow(string key, int i) => i is >= 0x48 and < 0x50 || (placed && i is >= 0x20 and < 0x40) || i >= 0xD0 || (i >= 0xC8 && !key.EndsWith("0600000000000000", StringComparison.Ordinal) && !key.EndsWith("0107000000000000", StringComparison.Ordinal) && !key.EndsWith("2005000000000000", StringComparison.Ordinal));
     for (var root = 0; root < 13; ++root) {
-      if (integrity && root is 1 or 2) continue;
       Compare($"root {root}", mw, mw.Roots[root], mo, mo.Roots[root], root is not (7 or 8 or 12),
-        root is 0 or 5 ? ObjectRow : static (_, _) => false);
+        root is 0 or 5 ? ObjectRow : placed && root is 1 or 2 or 12 ? static (_, i) => i >= 0x10 : static (_, _) => false);
     }
     // The volumes captured after the first one: System Volume Information's security descriptor
     // (table 0x530, its header +0x50) names the formatting machine's own group, and Windows set
