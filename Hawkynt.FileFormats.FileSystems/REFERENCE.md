@@ -17928,9 +17928,11 @@ Implements `IEquatable<RefsFormatOptions>`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `RefsFormatOptions` | `RefsFormatOptions(long Bytes, string Label = "", DateTime? Created = null, int? Seed = null)` | What a new ReFS volume is made with. |
+| `RefsFormatOptions` | `RefsFormatOptions(long Bytes, string Label = "", DateTime? Created = null, int? Seed = null, bool IntegrityStreams = false, int ClusterSize = 4096)` | What a new ReFS volume is made with. |
 | `Bytes` | `long Bytes { get; init; }` | The target's size: from `Geometry` up to one 64 MiB container more (the rest stays unused). |
+| `ClusterSize` | `int ClusterSize { get; init; }` | 4096 or 65536 bytes (Format-Volume -AllocationUnitSize). |
 | `Created` | `DateTime? Created { get; init; }` | The format time; now when null. |
+| `IntegrityStreams` | `bool IntegrityStreams { get; init; }` | Integrity streams on for the root directory, so new files and directories inherit them (Format-Volume -SetIntegrityStreams $true). |
 | `Label` | `string Label { get; init; }` | The volume label (up to 32 UTF-16 code units). |
 | `Seed` | `int? Seed { get; init; }` | Seeds the volume's identifiers (signature, GUIDs, serial); random when null. |
 
@@ -17948,7 +17950,8 @@ Creates an empty ReFS 3.7 volume with 4 KiB clusters, laid out as Windows Server
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Geometry` | `const long Geometry` | The one geometry made so far: 0x3C000 clusters of 4 KiB (960 MiB, the volume Windows makes on a 1 GiB disk). |
+| `Geometry` | `const long Geometry` | The volume Windows makes on a 1 GiB disk: 15 containers of 64 MiB (960 MiB), at either cluster size. |
+| `Geometries` | `static IReadOnlyList<long> Geometries { get; }` | The volume sizes made (each in a target of up to one container more): 15, 31 and 63 containers, as Windows Server 2022 lays them out on 1, 2 and 4 GiB disks (4 KiB clusters; 64 KiB clusters on the 1 GiB layout only). |
 | `Format` | `static void Format(Stream target, RefsFormatOptions options)` | Writes a new, empty volume over `target`; refuses (writing nothing) any other geometry. |
 
 ### Namespace `FileSystem.Reiser4`
