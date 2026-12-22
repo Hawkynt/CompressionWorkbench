@@ -8,22 +8,26 @@ namespace FileFormat.StuffItX;
 /// Burrows-Wheeler transformed, its bytes turned into "move one from front" ranks, and the ranks
 /// range coded with the decoder's own adaptive models, kept in step symbol by symbol.
 /// </summary>
+/// <remarks>
+/// The stream is laid out as StuffIt Deluxe writes it, which StuffIt Expander needs: the leading
+/// byte 0x16, blocks of at most 0x6000 bytes, and every block declaring 255 rank symbols. With those
+/// choices the encoder reproduces StuffIt's own Cyanide streams byte for byte.
+/// </remarks>
 internal static class StuffItXCyanideEncoder {
-  private const int BlockSize = 1 << 20;
+  private const int BlockSize = 0x6000;
+  private const byte LeadingByte = 0x16;
   private static readonly int[] MarkovGroups = [0, 1, 2, 3, 4, 5, 6, 7, 8, 3, 9, 10, 3, 4, 5, 11, 11, 8, 6, 2, 5, 6, 7, 8, 12, 12, 13];
 
   /// <summary>The coded stream of <paramref name="data"/>.</summary>
   public static byte[] Encode(ReadOnlySpan<byte> data) {
     using var output = new MemoryStream();
-    output.WriteByte(0); // the leading byte the decoder skips
+    output.WriteByte(LeadingByte);
     Span<byte> header = stackalloc byte[9];
     for (var start = 0; start < data.Length; start += BlockSize) {
       var block = data.Slice(start, Math.Min(BlockSize, data.Length - start));
       var (sorted, firstIndex) = BurrowsWheelerTransform.Forward(block);
       var ranks = EncodeM1ff(sorted, 2);
-      var maxRank = 0;
-      foreach (var r in ranks) maxRank = Math.Max(maxRank, r);
-      var symbolCount = Math.Max(0, maxRank - 1);
+      const int symbolCount = 255; // StuffIt always declares every rank class
       header[0] = 0x77;
       BinaryPrimitives.WriteUInt32BigEndian(header[1..], (uint)block.Length);
       BinaryPrimitives.WriteUInt32BigEndian(header[5..], (uint)firstIndex);
