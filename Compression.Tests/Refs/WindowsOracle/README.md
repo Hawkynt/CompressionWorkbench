@@ -76,7 +76,9 @@ file's checksummed entries in a page of their own). Windows Server 2022 and 2025
 and Get-FileIntegrity reported every file and directory of the integrity volume as an integrity
 stream once new directories carried the table descriptor's flag (0x66) Windows reads. A 64 KiB
 volume with integrity streams made the same way had its files reported corrupt, so it is refused.
-Other sizes and ReFS 3.14 are refused.
+Run 50759543738 added the 2 and 4 GiB layouts (31 and 63 containers, 4 KiB clusters, measured on
+the empty volumes Windows Server 2022 formats on such disks): Windows Server 2022 and 2025 accepted
+fresh volumes of both holding nested directories and files. Other sizes and ReFS 3.14 are refused.
 
 `RefsFormatDescriptor.Create` formats such a volume and adds directories and files to it (a
 directory without a file takes the record Windows Server 2022 writes for a new file). Runs
