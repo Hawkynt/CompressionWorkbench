@@ -17950,7 +17950,8 @@ Creates an empty ReFS 3.7 volume with 4 KiB clusters, laid out as Windows Server
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Geometry` | `const long Geometry` | The volume made: 15 containers of 64 MiB (960 MiB, the volume Windows makes on a 1 GiB disk), at either cluster size. |
+| `Geometry` | `const long Geometry` | The volume Windows makes on a 1 GiB disk: 15 containers of 64 MiB (960 MiB), at either cluster size. |
+| `Geometries` | `static IReadOnlyList<long> Geometries { get; }` | The volume sizes made (each in a target of up to one container more): 15, 31 and 63 containers, as Windows Server 2022 lays them out on 1, 2 and 4 GiB disks (4 KiB clusters; 64 KiB clusters on the 1 GiB layout only). |
 | `Format` | `static void Format(Stream target, RefsFormatOptions options)` | Writes a new, empty volume over `target`; refuses (writing nothing) any other geometry. |
 
 ### Namespace `FileSystem.Reiser4`
