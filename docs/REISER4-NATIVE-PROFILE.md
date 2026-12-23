@@ -213,6 +213,11 @@ developer's Linux environment, and the short-key tests skip without them.
 
 `Reiser4ShortKeyOracle` finds them at `CWB_REISER4_SHORT_BZIMAGE` and `CWB_REISER4_SHORT_PROGS`
 (Linux paths; defaults `~/.cache/cwb/reiser4-short/bzImage` and `.../sbin`).
+`tools/kernel-oracles/reiser4-short.sh <out>` builds both from the downloads above (checksums
+checked), applying the local changes as the scripted edits it describes, and proves the result by
+formatting a short-key volume and checking it consistent. `.github/workflows/kernel-oracles.yml`
+runs that once, caches the result, and runs the short-key tests with
+`CWB_REQUIRE_KERNEL_ORACLES=1`, under which a missing or unbootable oracle fails them.
 
 ## Encrypted files
 
