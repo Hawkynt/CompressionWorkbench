@@ -1,0 +1,42 @@
+<Project>
+
+  <!--
+    Target frameworks of every published library package. Consumers such as PNGCrushCS ship to
+    .NET Framework 3.5 and newer, .NET Standard 2.0/2.1 and every .NET (Core) from 3.1 on, and can
+    only reference a package that covers the framework they build for.
+
+    FrameworkExtensions.Backports supplies the APIs the older frameworks lack (Span, BinaryPrimitives,
+    BitOperations, Vector128/256 as software types, and so on) under their original namespaces, so
+    the sources compile unchanged. Hardware intrinsics and the generic Vector128/256 operators only
+    run on the frameworks that have them; every such path sits behind #if NET..._OR_GREATER with a
+    scalar fallback that produces the same bytes.
+  -->
+  <PropertyGroup>
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net35;net40;net45;net47;netstandard2.0;netstandard2.1;netcoreapp3.1;net5.0;net6.0;net7.0;net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <!-- Backports declares System.Runtime.CompilerServices.RuntimeHelpers (for GetSubArray) on the
+         frameworks that lack it, so the compiler sees the type twice and says so. It uses the
+         Backports one, which is what makes range slicing of arrays work there. -->
+    <NoWarn>$(NoWarn);CS1685</NoWarn>
+  </PropertyGroup>
+
+  <!-- Native AOT and trimming: analysers on for every framework that has them. -->
+  <PropertyGroup Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net7.0'))">
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <!-- The SDK's implicit usings include namespaces .NET Framework 3.5/4.0 do not have. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net35' Or '$(TargetFramework)' == 'net40'">
+    <Using Remove="System.Net.Http" />
+    <Compile Include="$(MSBuildThisFileDirectory)Polyfills\MethodImplOptions.cs" Link="Polyfills\MethodImplOptions.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Polyfills\BinaryPrimitives.cs" Link="Polyfills\BinaryPrimitives.cs" />
+  </ItemGroup>
+
+  <!-- net8.0 and newer have every API the sources use; there the package would only add
+       dependencies (System.IO.Hashing and others) to every consumer. -->
+  <ItemGroup Condition="!$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">
+    <PackageReference Include="FrameworkExtensions.Backports" Version="1.0.0.1347" />
+  </ItemGroup>
+
+</Project>

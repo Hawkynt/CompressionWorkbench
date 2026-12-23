@@ -98,7 +98,7 @@ public static class Haval {
       words[i] = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(i * 4, 4));
 
     Span<uint> s = stackalloc uint[8];
-    state.CopyTo(s);
+    state.AsSpan().CopyTo(s);
 
     for (var pass = 0; pass < passes; ++pass) {
       var permutation = WordPermutations[pass];
@@ -145,7 +145,7 @@ public static class Haval {
 
   private static byte[] Tailor(uint[] s, int bits) {
     Span<uint> words = stackalloc uint[8];
-    s.CopyTo(words);
+    s.AsSpan().CopyTo(words);
     var count = bits / 32;
 
     if (bits == 128) {

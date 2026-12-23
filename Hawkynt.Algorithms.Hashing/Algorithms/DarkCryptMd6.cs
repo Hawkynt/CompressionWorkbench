@@ -165,7 +165,7 @@ public static class DarkCryptMd6 {
         for (var word = 0; word < BlockWords; ++word)
           block[word] = BinaryPrimitives.ReadUInt64BigEndian(_level1Bytes.AsSpan(word * 8, 8));
       } else {
-        _blocks[level].CopyTo(block);
+        _blocks[level].AsSpan().CopyTo(block);
       }
 
       var paddingBits = BlockWords * WordBits - _bits[level];

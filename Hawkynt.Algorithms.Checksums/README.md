@@ -4,7 +4,7 @@
 [![NuGet downloads](https://img.shields.io/nuget/dt/Hawkynt.Algorithms.Checksums.svg)](https://www.nuget.org/packages/Hawkynt.Algorithms.Checksums/)
 [![License](https://img.shields.io/github/license/Hawkynt/CompressionWorkbench)](https://github.com/Hawkynt/CompressionWorkbench/blob/main/LICENSE)
 [![CI](https://github.com/Hawkynt/CompressionWorkbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Hawkynt/CompressionWorkbench/actions/workflows/ci.yml)
-![Target](https://img.shields.io/badge/target-net10.0-blue)
+![Target](https://img.shields.io/badge/target-net35%20to%20net11.0-blue)
 
 > Pure-managed checksums, CRCs, parity/error-detection codes, and check-digit/identifier validators for .NET. The package contains the complete managed C# counterpart of `Cipher/algorithms/checksum` from `Hawkynt/Hawkynt.github.io`.
 
@@ -128,7 +128,8 @@ The generalized simple-checksum paths use `BigInteger` only where the requested 
 
 | Dependency | Packaging behaviour |
 | --- | --- |
-| .NET | Targets the repository-wide `net10.0` framework setting |
+| .NET | Targets `net35`, `net40`, `net45`, `net47`, `netstandard2.0`, `netstandard2.1`, `netcoreapp3.1` and `net5.0` through `net11.0`; Native AOT and trimming compatible |
+| FrameworkExtensions.Backports | NuGet dependency on the frameworks older than `net8.0` only; it supplies the APIs those frameworks lack |
 | Native libraries | None |
 
 ## ⚠️ Limitations

@@ -50,7 +50,13 @@ public static class Shabal512 {
 }
 
 internal static class ShabalCore {
-  private sealed record InitialState(uint[] A,uint[] B,uint[] C);
+  // A plain class: a record's generated equality compares Type objects with ==, which .NET Framework
+  // 3.5 does not define, and nothing here compares initial states anyway.
+  private sealed class InitialState(uint[] a, uint[] b, uint[] c) {
+    public uint[] A { get; } = a;
+    public uint[] B { get; } = b;
+    public uint[] C { get; } = c;
+  }
 
   private static readonly InitialState Init192 = new(
     [0xFD749ED4U,0xB798E530U,0x33904B6FU,0x46BDA85EU,0x076934B4U,0x454B4058U,0x77F74527U,0xFB4CF465U,0x62931DA9U,0xE778C8DBU,0x22B3998EU,0xAC15CFB9U],
