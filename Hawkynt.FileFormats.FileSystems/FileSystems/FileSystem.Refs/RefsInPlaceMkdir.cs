@@ -34,6 +34,8 @@ namespace FileSystem.Refs;
 internal static class RefsInPlaceMkdir {
   private const int HeaderInnerNode = 0xA8;       // the embedded node inside a directory header value
   private const uint Hidden = 0x2;
+  private const uint IntegrityAttribute = 0x8000;
+  private const uint DirectoryAttribute = 0x10000000;
   private const uint SystemFile = 0x4;
   /// <summary>Read-only, hidden, system and archive: attribute bits a new directory does not take from its template.</summary>
   private const uint PlainDirectoryMask = 0x1 | Hidden | SystemFile | 0x20;
@@ -92,13 +94,26 @@ internal static class RefsInPlaceMkdir {
         && rows.FirstOrDefault(static r => r.Key.Length == 4 && BinaryPrimitives.ReadUInt32LittleEndian(r.Key) == 0x10) is { } parentHeader
         && parentHeader.Value.Length >= 0x58)
       parentHeader.Value.AsSpan(0x50, 8).CopyTo(header.AsSpan(0x50));
+    // A directory made in an integrity directory is one too (on ReFS 3.7 the attribute 0x8000 sits
+    // in the directory header at 0x48): a fresh integrity volume's only template, System Volume
+    // Information, does not carry it.
+    var inheritsIntegrity = legacy && rows.FirstOrDefault(static r => r.Key.Length == 4 && BinaryPrimitives.ReadUInt32LittleEndian(r.Key) == 0x10) is { Value.Length: >= 0x4C } parentDirectory
+      && (BinaryPrimitives.ReadUInt32LittleEndian(parentDirectory.Value.AsSpan(0x48)) & IntegrityAttribute) != 0;
+    if (inheritsIntegrity) attributes |= IntegrityAttribute;
     if (legacy) {
-      BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x48), attributes);
+      // Windows' integrity directories carry 0x8000 alone in their header (the directory bit
+      // 0x10000000 only in their name row), measured on the test tree's integrity volume.
+      BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x48), inheritsIntegrity ? attributes & ~DirectoryAttribute : attributes);
       BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(0x80), 1);
     } else {
       BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0x48), BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(0x48)) & ~PlainDirectoryMask);
     }
     var page = BuildPage(template.Page, template.HeaderRowOffset, header, virtualLcns, oid);
+    // Windows reports a directory as an integrity one by its table descriptor's word at 0x66
+    // (1 on the integrity volume's directories, 0 on the plain one's); a fresh volume's template
+    // (System Volume Information) has 0.
+    if (inheritsIntegrity && BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(0x50)) > 8)
+      BinaryPrimitives.WriteUInt16LittleEndian(page.AsSpan(0x66), (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(page.AsSpan(0x66)) | 1));
 
     var objectValue = template.ObjectValue.ToArray();
     for (var i = 0; i < 4; ++i)

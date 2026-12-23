@@ -70,7 +70,13 @@ with the expected hash, passed `refsutil salvage -QS` and logged no ReFS warning
 down in `docs/REFS-FRESH-VOLUME-ON-DISK.md`. Run 45552136914 judged it like the edits: Windows
 Server 2022 mounted the fresh volume read-only and read-write, found it empty, listed a directory
 our editor then made in it, passed `refsutil salvage -QS` and logged no ReFS warning or error.
-Other sizes, 64 KiB clusters, integrity streams and ReFS 3.14 are refused.
+Runs 50724898418 to 50731051682 judged the formatter's other two kinds the same way, each holding
+nested directories and files: 64 KiB clusters, and integrity streams on 4 KiB clusters (a 400 000-byte
+file's checksummed entries in a page of their own). Windows Server 2022 and 2025 accepted both,
+and Get-FileIntegrity reported every file and directory of the integrity volume as an integrity
+stream once new directories carried the table descriptor's flag (0x66) Windows reads. A 64 KiB
+volume with integrity streams made the same way had its files reported corrupt, so it is refused.
+Other sizes and ReFS 3.14 are refused.
 
 `RefsFormatDescriptor.Create` formats such a volume and adds directories and files to it (a
 directory without a file takes the record Windows Server 2022 writes for a new file). Runs

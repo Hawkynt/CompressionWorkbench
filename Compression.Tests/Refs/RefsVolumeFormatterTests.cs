@@ -69,6 +69,76 @@ public sealed class RefsVolumeFormatterTests {
   }
 
   [Test]
+  public void GivenIntegrityStreamsOn64KiBClusters_WhenFormatted_ThenItIsRefused()
+    => Assert.Throws<NotSupportedException>(() => RefsVolumeFormatter.Format(new MemoryStream(), new RefsFormatOptions(RefsVolumeFormatter.Geometry, IntegrityStreams: true, ClusterSize: 65536)));
+
+  [TestCase(512)]
+  [TestCase(8192)]
+  public void GivenAnotherClusterSize_WhenFormatted_ThenItIsRefused(int clusterSize)
+    => Assert.Throws<NotSupportedException>(() => RefsVolumeFormatter.Format(new MemoryStream(), new RefsFormatOptions(RefsVolumeFormatter.Geometry, ClusterSize: clusterSize)));
+
+  [TestCase(4096, false)]
+  [TestCase(4096, true)]
+  [TestCase(65536, false)]
+  public void GivenAFreshVolumeOfAClusterSize_WhenDirectoriesAndFilesAreMade_ThenTheyAreReadBack(int clusterSize, bool integrity) {
+    using var stream = new MemoryStream();
+    RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 5, IntegrityStreams: integrity, ClusterSize: clusterSize));
+    stream.Position = 0;
+    var fresh = RefsMetadataReader.Open(stream);
+    Assert.Multiple(() => {
+      Assert.That(fresh.ClusterSize, Is.EqualTo(clusterSize));
+      Assert.That(fresh.Header.TotalClusters, Is.EqualTo((ulong)(RefsVolumeFormatter.Geometry / clusterSize)));
+      Assert.That(new RefsMetadataGraph(stream, fresh).FindStaleReferences(), Is.Empty, "fresh");
+    });
+    var descriptor = new RefsFormatDescriptor();
+    var files = new Dictionary<string, byte[]> {
+      ["top.txt"] = "hello"u8.ToArray(),
+      ["a/b/deep.bin"] = Enumerable.Range(0, 200000).Select(static i => (byte)(i * 7)).ToArray(),
+    };
+    foreach (var dir in new[] { "a", "a/b" }) descriptor.Add(stream, [new Compression.Registry.ArchiveInputInfo(dir, dir, true)]);
+    foreach (var (name, data) in files) descriptor.Add(stream, [Compression.Registry.ArchiveInputInfo.InMemory(name, data)]);
+    stream.Position = 0;
+    var metadata = RefsMetadataReader.Open(stream);
+    Assert.That(new RefsMetadataGraph(stream, metadata).FindStaleReferences(), Is.Empty);
+    var outDir = Path.Combine(Path.GetTempPath(), "cwb_refs_geo_" + Guid.NewGuid().ToString("N")[..8]);
+    try {
+      stream.Position = 0;
+      descriptor.Extract(stream, outDir, null, null);
+      Assert.Multiple(() => {
+        foreach (var (name, data) in files)
+          Assert.That(File.ReadAllBytes(Path.Combine(outDir, name.Replace('/', Path.DirectorySeparatorChar))), Is.EqualTo(data), name);
+      });
+    } finally {
+      try { Directory.Delete(outDir, recursive: true); } catch { /* best effort */ }
+    }
+  }
+
+  [Test]
+  public void GivenAFreshIntegrityVolume_WhenADirectoryAndAFileAreMade_ThenBothAreIntegrityStreams() {
+    using var stream = new MemoryStream();
+    RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 7, IntegrityStreams: true));
+    var descriptor = new RefsFormatDescriptor();
+    descriptor.Add(stream, [new Compression.Registry.ArchiveInputInfo("a", "a", true)]);
+    var data = Enumerable.Range(0, 9000).Select(static i => (byte)(i * 11)).ToArray();
+    descriptor.Add(stream, [Compression.Registry.ArchiveInputInfo.InMemory("a/f.bin", data)]);
+    stream.Position = 0;
+    var metadata = RefsMetadataReader.Open(stream);
+    var rootRows = metadata.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(metadata, ""), true).ToList();
+    var nameRow = rootRows.Single(static r => r.Key.Length > 4 && System.Text.Encoding.Unicode.GetString(r.Key, 4, r.Key.Length - 4) == "a");
+    var header = metadata.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(metadata, "a"), true).Single(static r => r.Key.Length == 4);
+    var file = new RefsNamespaceReader(metadata).ReadAll().Single(static f => f.Path == "a/f.bin");
+    Assert.Multiple(() => {
+      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(rootRows.Single(static r => r.Key.Length == 4).Value.AsSpan(0x48)), Is.EqualTo(0x8000u), "root header");
+      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(nameRow.Value.AsSpan(0x40)), Is.EqualTo(0x10008000u), "name row attributes");
+      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(header.Value.AsSpan(0x48)), Is.EqualTo(0x8000u), "directory header attributes, as Windows writes them");
+      Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(metadata.TryReadReferencedPage(RefsInPlaceRename.ResolveDirectoryRoot(metadata, ""), true)!.AsSpan(0x66)), Is.EqualTo(1), "root table descriptor");
+      Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(metadata.TryReadReferencedPage(RefsInPlaceRename.ResolveDirectoryRoot(metadata, "a"), true)!.AsSpan(0x66)), Is.EqualTo(1), "directory table descriptor");
+      Assert.That(file.Extents.All(static e => (e.Flags >> 16) > 0x18), Is.True, "the file's extent entries carry cluster checksums");
+      Assert.That(new RefsMetadataGraph(stream, metadata).FindStaleReferences(), Is.Empty);
+    });
+  }
+
+  [Test]
   public void GivenAFreshVolume_WhenDirectoriesAreCreated_ThenTheObjectTableRecordsTheHighestNumber() {
     using var stream = Fresh();
     var descriptor = new RefsFormatDescriptor();
@@ -204,10 +274,13 @@ public sealed class RefsVolumeFormatterTests {
     Assert.That(stream.Length, Is.Zero);
   }
 
-  [Test, Category("ExternalFsInterop")]
-  public void GivenTheEmptyVolumeWindowsFormatted_WhenComparedWithOurs_ThenEveryRowAndPageHeaderMatches() {
+  [Category("ExternalFsInterop")]
+  [TestCase("empty", false, 4096)]
+  [TestCase("emptyintegrity", true, 4096)]
+  [TestCase("empty64k", false, 65536)]
+  public void GivenTheEmptyVolumeWindowsFormatted_WhenComparedWithOurs_ThenEveryRowAndPageHeaderMatches(string variant, bool integrity, int clusterSize) {
     var dir = Environment.GetEnvironmentVariable("CWB_REFS_EMPTY_DIR");
-    var path = dir is null ? null : Path.Combine(dir, "refs-edits-windows-2022", "empty", "base.refs");
+    var path = dir is null ? null : Path.Combine(dir, "refs-edits-windows-2022", variant, "base.refs");
     if (path is null || !File.Exists(path)) Assert.Ignore("CWB_REFS_EMPTY_DIR does not hold the empty volume Windows Server 2022 formatted.");
     using var windows = File.OpenRead(path);
     var mw = RefsMetadataReader.Open(windows);
@@ -215,7 +288,7 @@ public sealed class RefsVolumeFormatterTests {
     var mounted = DateTime.FromFileTimeUtc(BinaryPrimitives.ReadInt64LittleEndian(
       mw.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(mw, ""), true).First(static r => r.Key.Length == 4).Value.AsSpan(0x28)));
     using var ours = new MemoryStream();
-    RefsVolumeFormatter.Format(ours, new RefsFormatOptions(new FileInfo(path).Length, "CWB", mounted, 1));
+    RefsVolumeFormatter.Format(ours, new RefsFormatOptions(new FileInfo(path).Length, "CWB", mounted, 1, integrity, clusterSize));
     var mo = RefsMetadataReader.Open(ours);
     var differences = new List<string>();
     void Compare(string label, RefsMetadataReader m1, RefsPageReference r1, RefsMetadataReader m2, RefsPageReference r2, bool virtualAddresses, Func<string, int, bool> ignore) {
@@ -230,17 +303,35 @@ public sealed class RefsVolumeFormatterTests {
     }
     // Object-table rows: their checksums (0x48..0x50) follow the pages' contents, which carry the
     // volume's own identifiers; past the declared trailer Windows leaves whatever its buffer held.
-    bool ObjectRow(string key, int i) => i is >= 0x48 and < 0x50 || i >= 0xD0 || (i >= 0xC8 && !key.EndsWith("0600000000000000", StringComparison.Ordinal) && !key.EndsWith("0107000000000000", StringComparison.Ordinal) && !key.EndsWith("2005000000000000", StringComparison.Ordinal));
-    for (var root = 0; root < 13; ++root)
+    // On the integrity volume Windows placed the pages elsewhere than on the plain one (our layout
+    // follows the plain one), so there the page addresses in the object rows (0x20..0x40) and the
+    // allocators' bitmaps differ by placement alone.
+    bool ObjectRow(string key, int i) => i is >= 0x48 and < 0x50 || (integrity && i is >= 0x20 and < 0x40) || i >= 0xD0 || (i >= 0xC8 && !key.EndsWith("0600000000000000", StringComparison.Ordinal) && !key.EndsWith("0107000000000000", StringComparison.Ordinal) && !key.EndsWith("2005000000000000", StringComparison.Ordinal));
+    for (var root = 0; root < 13; ++root) {
+      if (integrity && root is 1 or 2) continue;
       Compare($"root {root}", mw, mw.Roots[root], mo, mo.Roots[root], root is not (7 or 8 or 12),
         root is 0 or 5 ? ObjectRow : static (_, _) => false);
+    }
+    // The volumes captured after the first one: System Volume Information's security descriptor
+    // (table 0x530, its header +0x50) names the formatting machine's own group, and Windows set
+    // some times a moment after the format time (directory and record times 0x28..0x48, name-row
+    // times 0x10..0x30, the volume's 0xA0); the metadata directory's file-number row for the
+    // reparse index ends in whatever Windows' buffer held (0x26..).
+    var later = variant != "empty";
+    bool Time(string key, int i) => later && ((key.StartsWith("30", StringComparison.Ordinal) && key.Length > 8 && (i is >= 0x10 and < 0x30 || i is >= 0x28 and < 0x48)) || (key == "10000000" && i is >= 0x28 and < 0x48));
     var wo = mw.WalkRoot(0).ToDictionary(static r => BinaryPrimitives.ReadUInt64LittleEndian(r.Key.AsSpan(8)));
     var oo = mo.WalkRoot(0).ToDictionary(static r => BinaryPrimitives.ReadUInt64LittleEndian(r.Key.AsSpan(8)));
     foreach (var (oid, row) in wo) {
       if (!oo.TryGetValue(oid, out var mine)) { differences.Add($"object 0x{oid:X} missing"); continue; }
+      if (later && oid == 0x530) continue;
       // The volume information's format time (0x90) is the time Windows formatted, not the one it last mounted.
       Compare($"object 0x{oid:X}", mw, RefsPageReference.Parse(row.Value.AsSpan(0x20)), mo, RefsPageReference.Parse(mine.Value.AsSpan(0x20)), true,
-        oid is 0x500 or 0x501 ? static (key, i) => key == "2005000000000000" && i is >= 0x90 and < 0x98 : static (_, _) => false);
+        oid switch {
+          0x500 or 0x501 => (key, i) => key == "2005000000000000" && (i is >= 0x90 and < 0x98 || (later && i is >= 0xA0 and < 0xA8)),
+          0x701 => (key, i) => Time(key, i) || (later && key == "10000000" && i is >= 0x50 and < 0x54),
+          0x520 => (key, i) => Time(key, i) || (later && key.StartsWith("20000080", StringComparison.Ordinal) && i >= 0x26),
+          _ => Time,
+        });
     }
     Assert.That(differences, Is.Empty);
   }
