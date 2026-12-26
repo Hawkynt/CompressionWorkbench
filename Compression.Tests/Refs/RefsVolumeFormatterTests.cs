@@ -11,21 +11,70 @@ namespace Compression.Tests.Refs;
 /// </summary>
 [TestFixture]
 public sealed class RefsVolumeFormatterTests {
+  /// <summary>A seekable stream that keeps only the 64 KiB blocks written (zeros elsewhere), so a 1 GiB volume costs the test host only what the formatter writes.</summary>
+  private sealed class SparseStream : Stream {
+    private const int Block = 65536;
+    private readonly Dictionary<long, byte[]> _blocks = [];
+    private long _length;
+    public override bool CanRead => true;
+    public override bool CanSeek => true;
+    public override bool CanWrite => true;
+    public override long Length => this._length;
+    public override long Position { get; set; }
+    public override void Flush() { }
+    public override void SetLength(long value) {
+      if (value < this._length) foreach (var key in this._blocks.Keys.Where(k => k * Block >= value).ToList()) this._blocks.Remove(key);
+      this._length = value;
+    }
+    public override long Seek(long offset, SeekOrigin origin) => this.Position = origin switch {
+      SeekOrigin.Begin => offset, SeekOrigin.Current => this.Position + offset, _ => this._length + offset,
+    };
+    public override int Read(byte[] buffer, int offset, int count) {
+      count = (int)Math.Max(0, Math.Min(count, this._length - this.Position));
+      for (var done = 0; done < count;) {
+        var at = this.Position + done;
+        var take = (int)Math.Min(count - done, Block - at % Block);
+        if (this._blocks.TryGetValue(at / Block, out var block)) block.AsSpan((int)(at % Block), take).CopyTo(buffer.AsSpan(offset + done));
+        else buffer.AsSpan(offset + done, take).Clear();
+        done += take;
+      }
+      this.Position += count;
+      return count;
+    }
+    public override void Write(byte[] buffer, int offset, int count) {
+      for (var done = 0; done < count;) {
+        var at = this.Position + done;
+        var take = (int)Math.Min(count - done, Block - at % Block);
+        if (!this._blocks.TryGetValue(at / Block, out var block)) this._blocks[at / Block] = block = new byte[Block];
+        buffer.AsSpan(offset + done, take).CopyTo(block.AsSpan((int)(at % Block)));
+        done += take;
+      }
+      this.Position += count;
+      this._length = Math.Max(this._length, this.Position);
+    }
+  }
   /// <summary>The partition the capture workflow formats: 1 GiB VHD less the 1 MiB partition offset.</summary>
   private const long PartitionBytes = 1072627712;
 
-  private static MemoryStream Fresh(string label = "CWB", int seed = 7) {
-    var stream = new MemoryStream();
+  private static SparseStream Fresh(string label = "CWB", int seed = 7) {
+    var stream = new SparseStream();
     RefsVolumeFormatter.Format(stream, new RefsFormatOptions(PartitionBytes, label, new DateTime(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc), seed));
     stream.Position = 0;
     return stream;
+  }
+
+  private static byte[] ReadAt(Stream stream, long offset, int count) {
+    var bytes = new byte[count];
+    stream.Position = offset;
+    stream.ReadExactly(bytes);
+    return bytes;
   }
 
   [Test]
   public void GivenAFreshVolume_WhenItIsOpened_ThenItsHeaderBootstrapAndChecksumsHold() {
     using var stream = Fresh();
     Assert.That(stream.Length, Is.EqualTo(PartitionBytes));
-    var header = RefsVolumeHeader.TryParse(stream.GetBuffer().AsSpan(0, 512));
+    var header = RefsVolumeHeader.TryParse(ReadAt(stream, 0, 512));
     Assert.Multiple(() => {
       Assert.That(header.Valid, Is.True);
       Assert.That(header.FsrsChecksumValid, Is.True, "boot sector checksum");
@@ -33,7 +82,7 @@ public sealed class RefsVolumeFormatterTests {
       Assert.That(header.MinorVersion, Is.EqualTo(7));
       Assert.That(header.TotalClusters, Is.EqualTo((ulong)(RefsVolumeFormatter.Geometry / 4096)));
     });
-    var backup = RefsVolumeHeader.TryParse(stream.GetBuffer().AsSpan((int)(RefsVolumeFormatter.Geometry - 512), 512));
+    var backup = RefsVolumeHeader.TryParse(ReadAt(stream, RefsVolumeFormatter.Geometry - 512, 512));
     Assert.That(backup.FsrsChecksumValid, Is.True, "the boot sector copy at the volume's end");
     var metadata = RefsMetadataReader.Open(stream);
     Assert.That(metadata.Roots.Count, Is.EqualTo(13));
@@ -81,7 +130,7 @@ public sealed class RefsVolumeFormatterTests {
   [TestCase(4096, true)]
   [TestCase(65536, false)]
   public void GivenAFreshVolumeOfAClusterSize_WhenDirectoriesAndFilesAreMade_ThenTheyAreReadBack(int clusterSize, bool integrity) {
-    using var stream = new MemoryStream();
+    using var stream = new SparseStream();
     RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 5, IntegrityStreams: integrity, ClusterSize: clusterSize));
     stream.Position = 0;
     var fresh = RefsMetadataReader.Open(stream);
@@ -115,7 +164,7 @@ public sealed class RefsVolumeFormatterTests {
 
   [Test]
   public void GivenAFreshIntegrityVolume_WhenADirectoryAndAFileAreMade_ThenBothAreIntegrityStreams() {
-    using var stream = new MemoryStream();
+    using var stream = new SparseStream();
     RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 7, IntegrityStreams: true));
     var descriptor = new RefsFormatDescriptor();
     descriptor.Add(stream, [new Compression.Registry.ArchiveInputInfo("a", "a", true)]);
@@ -162,7 +211,7 @@ public sealed class RefsVolumeFormatterTests {
       Assert.That(graph.FindStaleReferences(), Is.Empty);
     });
 
-    static ulong HighestObject(MemoryStream volume) {
+    static ulong HighestObject(SparseStream volume) {
       volume.Position = 0;
       var metadata = RefsMetadataReader.Open(volume);
       var page = new RefsMetadataGraph(volume, metadata).ReadPage(metadata.WalkRoot(0).First().PhysicalPageLcn);
@@ -204,7 +253,7 @@ public sealed class RefsVolumeFormatterTests {
       ["a/b/c/deep.bin"] = Enumerable.Range(0, 9000).Select(static i => (byte)(i * 3)).ToArray(),
       ["a/side.bin"] = Enumerable.Range(0, 4096).Select(static i => (byte)i).ToArray(),
     };
-    using var stream = new MemoryStream();
+    using var stream = new SparseStream();
     var descriptor = new RefsFormatDescriptor();
     descriptor.Create(stream,
       [.. files.Select(static f => Compression.Registry.ArchiveInputInfo.InMemory(f.Key, f.Value)),
@@ -229,7 +278,7 @@ public sealed class RefsVolumeFormatterTests {
 
   [Test]
   public void GivenAnEmptyFile_WhenCreated_ThenItIsRefused() {
-    using var stream = new MemoryStream();
+    using var stream = new SparseStream();
     Assert.Throws<NotSupportedException>(() => new RefsFormatDescriptor().Create(stream,
       [Compression.Registry.ArchiveInputInfo.InMemory("zero.bin", Array.Empty<byte>())],
       new Compression.Registry.FormatCreateOptions()));
@@ -238,7 +287,7 @@ public sealed class RefsVolumeFormatterTests {
 
   [Test]
   public void GivenTwoInputsWithOneName_WhenCreated_ThenItIsRefused() {
-    using var stream = new MemoryStream();
+    using var stream = new SparseStream();
     Assert.Throws<ArgumentException>(() => new RefsFormatDescriptor().Create(stream,
       [Compression.Registry.ArchiveInputInfo.InMemory("x.bin", [1]), Compression.Registry.ArchiveInputInfo.InMemory("X.BIN", [2])],
       new Compression.Registry.FormatCreateOptions()));
@@ -248,28 +297,33 @@ public sealed class RefsVolumeFormatterTests {
   public void GivenTheSameSeed_WhenFormattedTwice_ThenTheVolumesAreIdentical() {
     using var a = Fresh(seed: 3);
     using var b = Fresh(seed: 3);
-    Assert.That(a.ToArray().AsSpan().SequenceEqual(b.ToArray()), Is.True);
+    Assert.That(b.Length, Is.EqualTo(a.Length));
+    const int chunk = 1 << 20;
+    for (long at = 0; at < a.Length; at += chunk) {
+      var count = (int)Math.Min(chunk, a.Length - at);
+      Assert.That(ReadAt(a, at, count).AsSpan().SequenceEqual(ReadAt(b, at, count)), Is.True, $"bytes from {at}");
+    }
   }
 
   [Test]
   public void GivenAnotherSeed_WhenFormatted_ThenTheIdentifiersDiffer() {
     using var a = Fresh(seed: 3);
     using var b = Fresh(seed: 4);
-    Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(a.GetBuffer().AsSpan(0x38)), Is.Not.EqualTo(BinaryPrimitives.ReadUInt64LittleEndian(b.GetBuffer().AsSpan(0x38))), "serial numbers");
+    Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(ReadAt(a, 0x38, 8)), Is.Not.EqualTo(BinaryPrimitives.ReadUInt64LittleEndian(ReadAt(b, 0x38, 8))), "serial numbers");
   }
 
   [TestCase(RefsVolumeFormatter.Geometry - 4096)]
   [TestCase(RefsVolumeFormatter.Geometry + 64L * 1024 * 1024)]
   [TestCase(2L * 1024 * 1024 * 1024)]
   public void GivenAnUnsupportedSize_WhenFormatted_ThenItIsRefusedWithoutWriting(long bytes) {
-    using var stream = new MemoryStream();
+    using var stream = new SparseStream();
     Assert.Throws<NotSupportedException>(() => RefsVolumeFormatter.Format(stream, new RefsFormatOptions(bytes)));
     Assert.That(stream.Length, Is.Zero);
   }
 
   [Test]
   public void GivenALabelLongerThan32Characters_WhenFormatted_ThenItIsRejected() {
-    using var stream = new MemoryStream();
+    using var stream = new SparseStream();
     Assert.Throws<ArgumentException>(() => RefsVolumeFormatter.Format(stream, new RefsFormatOptions(PartitionBytes, new string('x', 33))));
     Assert.That(stream.Length, Is.Zero);
   }
@@ -287,7 +341,7 @@ public sealed class RefsVolumeFormatterTests {
     // Our volume with Windows' label and the time Windows last mounted it (every row's timestamp).
     var mounted = DateTime.FromFileTimeUtc(BinaryPrimitives.ReadInt64LittleEndian(
       mw.WalkTree(RefsInPlaceRename.ResolveDirectoryRoot(mw, ""), true).First(static r => r.Key.Length == 4).Value.AsSpan(0x28)));
-    using var ours = new MemoryStream();
+    using var ours = new SparseStream();
     RefsVolumeFormatter.Format(ours, new RefsFormatOptions(new FileInfo(path).Length, "CWB", mounted, 1, integrity, clusterSize));
     var mo = RefsMetadataReader.Open(ours);
     var differences = new List<string>();
