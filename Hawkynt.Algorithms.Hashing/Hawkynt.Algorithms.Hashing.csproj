@@ -2,13 +2,6 @@
 
   <PropertyGroup>
     <RootNamespace>Hawkynt.Algorithms.Hashing</RootNamespace>
-    <!-- net8.0 as well as net10.0: Hawkynt.Compression.Core and the assemblies it depends on are
-         consumed by net8.0 packages (Hawkynt.FileFormats.Images of PNGCrushCS), and a net8.0
-         project cannot reference a net10.0-only assembly. TargetFramework is cleared so the
-         solution-wide default in Directory.Build.props does not turn this into a single-TFM build. -->
-    <TargetFramework></TargetFramework>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
-
     <IsPackable>true</IsPackable>
     <Title>Hawkynt Algorithms Hashing</Title>
     <Description>Zero-dependency, pure-managed cryptographic and non-cryptographic hash algorithms for .NET — MD, SHA-1/2/3, Keccak/XOF constructions, BLAKE, RIPEMD, SM3, xxHash, MurmurHash, FNV, SipHash, and the extended Hawkynt algorithm collection used by CompressionWorkbench.</Description>
@@ -23,5 +16,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Compression.Tests" />
   </ItemGroup>
+  <!-- Target frameworks (.NET Framework 3.5 through .NET 11) come from WideTargets.props. -->
+  <Import Project="..\build\WideTargets.props" />
 
 </Project>

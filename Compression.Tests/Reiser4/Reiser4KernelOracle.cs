@@ -69,12 +69,12 @@ internal static class Reiser4KernelOracle {
         TimeSpan.FromSeconds(timeout + 180));
       var log = run.StdOut + "\n" + run.StdErr;
       if (run.TimedOut)
-        Assert.Ignore($"infrastructure: the Linux environment did not return within {timeout + 180} s although qemu is limited to {timeout} s.");
+        Compression.Tests.Support.KernelOracles.Unavailable($"infrastructure: the Linux environment did not return within {timeout + 180} s although qemu is limited to {timeout} s.");
       switch (run.ExitCode) {
         case 0:
           break;
         case 2:
-          Assert.Ignore($"infrastructure: the Reiser4 guest kernel did not boot (no ===GUEST-BEGIN===):\n{Tail(log)}");
+          Compression.Tests.Support.KernelOracles.Unavailable($"infrastructure: the Reiser4 guest kernel did not boot (no ===GUEST-BEGIN===):\n{Tail(log)}");
           break;
         case 3:
           Assert.Fail($"the kernel oracle harness is incomplete:\n{log}");

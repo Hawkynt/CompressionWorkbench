@@ -1,0 +1,155 @@
+name: Kernel oracles
+
+# Kernels no distribution ships judge two filesystems here: a Linux 5.10.2 + Reiser4 kernel built
+# for short (three-word) keys, with the reiser4progs that can format and check such volumes, and the
+# linux-tux3 kernel. tools/kernel-oracles/ builds them from downloaded sources (nothing GPL is in
+# this repository; the local oracle changes are scripted edits described there), the results are
+# cached by the scripts' own content - which pins every source revision, checksum and edit - and the
+# oracle tests run against them under QEMU.
+#
+# This is a separate workflow, not a job of ci.yml: it is not part of the merge train's gate. It
+# runs on pull requests and pushes that touch Reiser4, Tux3 or this tooling, weekly, and on
+# request. A cache miss costs two kernel builds (about 20 minutes); a hit, a few minutes of tests.
+# CWB_REQUIRE_KERNEL_ORACLES makes every oracle test fail rather than skip when a kernel is missing
+# or does not boot, so the job cannot pass by skipping.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/kernel-oracles.yml
+      - tools/kernel-oracles/**
+      - Hawkynt.FileFormats.FileSystems/FileSystems/FileSystem.Reiser4/**
+      - Hawkynt.FileFormats.FileSystems/FileSystems/FileSystem.Tux3/**
+      - Compression.Tests/Reiser4/**
+      - Compression.Tests/Tux3/**
+      - Compression.Tests/Support/KernelOracles.cs
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/kernel-oracles.yml
+      - tools/kernel-oracles/**
+      - Hawkynt.FileFormats.FileSystems/FileSystems/FileSystem.Reiser4/**
+      - Hawkynt.FileFormats.FileSystems/FileSystems/FileSystem.Tux3/**
+      - Compression.Tests/Reiser4/**
+      - Compression.Tests/Tux3/**
+      - Compression.Tests/Support/KernelOracles.cs
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-oracles-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  ORACLES: /home/runner/kernel-oracles
+
+jobs:
+  oracles:
+    name: Reiser4 short keys and Tux3 under their kernels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-12 make flex bison bc libelf-dev libssl-dev perl curl xz-utils \
+            uuid-dev libncurses-dev libreadline-dev autoconf automake libtool pkg-config \
+            qemu-system-x86 busybox-static cpio
+
+      # Guests boot in a second or two with KVM; the harness falls back to TCG when /dev/kvm is not
+      # usable, which only makes the tests slower.
+      - name: KVM for the runner user
+        continue-on-error: true
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      # Each oracle is cached on its own, keyed by the scripts that build it, and saved right after
+      # its build so a failing test later in the job does not throw the build away.
+      - name: Restore the Reiser4 short-key oracle
+        id: r4
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.ORACLES }}/reiser4-short
+          key: kernel-oracle-reiser4-short-${{ hashFiles('tools/kernel-oracles/common.sh', 'tools/kernel-oracles/reiser4-short.sh') }}
+      - name: Build the Reiser4 short-key oracle
+        if: steps.r4.outputs.cache-hit != 'true'
+        run: bash tools/kernel-oracles/reiser4-short.sh "$ORACLES/reiser4-short" "$RUNNER_TEMP/r4"
+      - name: Save the Reiser4 short-key oracle
+        if: steps.r4.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.ORACLES }}/reiser4-short
+          key: ${{ steps.r4.outputs.cache-primary-key }}
+      - name: Drop the Reiser4 kernel tree
+        if: steps.r4.outputs.cache-hit != 'true'
+        run: rm -rf -- "$RUNNER_TEMP/r4"
+
+      - name: Restore the Tux3 kernel oracle
+        id: t3
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.ORACLES }}/tux3-kernel
+          key: kernel-oracle-tux3-${{ hashFiles('tools/kernel-oracles/common.sh', 'tools/kernel-oracles/tux3-kernel.sh') }}
+      - name: Build the Tux3 kernel oracle
+        if: steps.t3.outputs.cache-hit != 'true'
+        run: bash tools/kernel-oracles/tux3-kernel.sh "$ORACLES/tux3-kernel" "$RUNNER_TEMP/t3"
+      - name: Save the Tux3 kernel oracle
+        if: steps.t3.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.ORACLES }}/tux3-kernel
+          key: ${{ steps.t3.outputs.cache-primary-key }}
+      - name: Drop the Tux3 kernel tree
+        if: steps.t3.outputs.cache-hit != 'true'
+        run: rm -rf -- "$RUNNER_TEMP/t3"
+
+      # Both harnesses take the initramfs busybox from <dir>/bb/usr/bin/busybox.
+      - name: Busybox for the guests
+        run: |
+          mkdir -p "$ORACLES/busybox/bb/usr/bin"
+          ln -sfn /bin/busybox "$ORACLES/busybox/bb/usr/bin/busybox"
+          "$ORACLES/busybox/bb/usr/bin/busybox" --list | head -3
+
+      - uses: ./.github/actions/nativeforms-source
+      - name: Clone PNGCrushCS sibling
+        run: git clone --depth 1 https://github.com/Hawkynt/PNGCrushCS.git "$GITHUB_WORKSPACE/../PNGCrushCS"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+          dotnet-quality: 'preview'
+      - name: Build the tests
+        run: dotnet build Compression.Tests --configuration Release
+
+      - name: Oracle tests
+        env:
+          CWB_REQUIRE_KERNEL_ORACLES: '1'
+          CWB_REISER4_SHORT_BZIMAGE: ${{ env.ORACLES }}/reiser4-short/bzImage
+          CWB_REISER4_SHORT_PROGS: ${{ env.ORACLES }}/reiser4-short/progs/sbin
+          CWB_REISER4_KERNEL: ${{ env.ORACLES }}/busybox
+          CWB_TUX3_BZIMAGE: ${{ env.ORACLES }}/tux3-kernel/bzImage
+          CWB_TUX3_KERNEL: ${{ env.ORACLES }}/busybox
+          # generous guest time limits in case the runner has no KVM and QEMU emulates
+          CWB_TUX3_KERNEL_TIMEOUT: '900'
+          CWB_REISER4_KERNEL_TIMEOUT: '1200'
+        run: >-
+          dotnet test Compression.Tests --configuration Release --no-build
+          --filter "FullyQualifiedName~Reiser4ShortKeyOracleTests|FullyQualifiedName~Tux3KernelOracleTests"
+          --logger "trx;LogFileName=kernel-oracles.trx"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: kernel-oracles-test-results
+          path: Compression.Tests/TestResults

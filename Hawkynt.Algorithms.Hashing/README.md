@@ -4,7 +4,7 @@
 [![NuGet downloads](https://img.shields.io/nuget/dt/Hawkynt.Algorithms.Hashing.svg)](https://www.nuget.org/packages/Hawkynt.Algorithms.Hashing/)
 [![License](https://img.shields.io/github/license/Hawkynt/CompressionWorkbench)](https://github.com/Hawkynt/CompressionWorkbench/blob/main/LICENSE)
 [![CI](https://github.com/Hawkynt/CompressionWorkbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Hawkynt/CompressionWorkbench/actions/workflows/ci.yml)
-![Target](https://img.shields.io/badge/target-net10.0-blue)
+![Target](https://img.shields.io/badge/target-net35%20to%20net11.0-blue)
 
 > Pure-managed cryptographic and non-cryptographic hash functions for .NET, including the managed C# counterparts of `Cipher/algorithms/hash` from `Hawkynt/Hawkynt.github.io`.
 
@@ -155,7 +155,8 @@ Hash functions and checksums are separate packages intentionally. This prevents 
 
 | Dependency | Packaging behaviour |
 | --- | --- |
-| .NET | Targets `net10.0`, `net9.0`, and `net8.0` |
+| .NET | Targets `net35`, `net40`, `net45`, `net47`, `netstandard2.0`, `netstandard2.1`, `netcoreapp3.1` and `net5.0` through `net11.0`; Native AOT and trimming compatible |
+| FrameworkExtensions.Backports | NuGet dependency on the frameworks older than `net8.0` only; it supplies the APIs those frameworks lack |
 | Native hashing libraries | None |
 | JavaScript runtime | None |
 

@@ -7,10 +7,10 @@ namespace Hawkynt.Algorithms.Hashing;
 /// <summary>Keccak-f[1600] sponge primitives and standard Keccak/SHA-3/SHAKE variants.</summary>
 public static class Keccak {
   /// <summary>The four standard Keccak digest sizes.</summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(224, 256, 32),
-    new(384, 512, 128)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(224, 256, 32),
+    new HashSizeRange(384, 512, 128)
+  );
 
   private static readonly ulong[] RoundConstants = [
     0x0000000000000001UL, 0x0000000000008082UL, 0x800000000000808AUL, 0x8000000080008000UL,

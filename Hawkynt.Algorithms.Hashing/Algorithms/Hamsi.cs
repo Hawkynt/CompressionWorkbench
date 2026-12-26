@@ -10,7 +10,7 @@ public static class Hamsi {
   /// <summary>
   /// Gets the new value.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [new(384, 512, 128)];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(new HashSizeRange(384, 512, 128));
 
   private static readonly uint[] Iv384 = [
     0x656b7472U,0x6f746563U,0x686e6965U,0x6b2c2043U,0x6f6d7075U,0x74657220U,0x53656375U,0x72697479U,
