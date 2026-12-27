@@ -15,10 +15,9 @@ namespace FileFormat.Pack200;
 /// </list>
 /// </summary>
 /// <remarks>
-/// The archive is presented as a read-only class-name listing. Listing recovers each
-/// class's internal name from a subset of Pack200 bands. Full <c>.class</c> reconstruction
-/// and archive creation are not implemented, so extraction is deliberately not advertised
-/// or simulated by writing summary text in place of class files.
+/// Class files come out as the format prescribes them, which is what <c>unpack200</c> writes and not
+/// necessarily the bytes that were packed: the packer reorders constant pools. Resources are stored as
+/// they were. Creating archives is not implemented.
 /// </remarks>
 public sealed class Pack200FormatDescriptor : IFormatDescriptor, IArchiveFormatOperations {
 
@@ -38,8 +37,8 @@ public sealed class Pack200FormatDescriptor : IFormatDescriptor, IArchiveFormatO
   /// Gets the capabilities.
   /// </summary>
   public FormatCapabilities Capabilities =>
-    FormatCapabilities.CanList | FormatCapabilities.CanTest |
-    FormatCapabilities.SupportsMultipleEntries;
+    FormatCapabilities.CanList | FormatCapabilities.CanExtract | FormatCapabilities.CanTest |
+    FormatCapabilities.SupportsMultipleEntries | FormatCapabilities.SupportsDirectories;
   /// <summary>
   /// Gets the default extension.
   /// </summary>
@@ -78,31 +77,37 @@ public sealed class Pack200FormatDescriptor : IFormatDescriptor, IArchiveFormatO
   /// Lists the entries in the supplied container.
   /// </summary>
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
-    Pack200Segment seg;
     try {
-      seg = new Pack200Reader().Read(stream);
+      return [.. new Pack200Reader().ReadFiles(stream).Select(static (file, i) => new ArchiveEntryInfo(
+        i, file.Name, file.Data.Length, file.Data.Length, "pack200", file.IsDirectory, false, TimeOf(file),
+        Kind: file.IsClass ? "class" : null))];
     } catch (InvalidDataException) {
       return [];
     }
-
-    var lastMod = seg.ModTime > 0
-      ? DateTimeOffset.FromUnixTimeSeconds(seg.ModTime).UtcDateTime
-      : (DateTime?)null;
-
-    var result = new List<ArchiveEntryInfo>(seg.ClassNames.Count);
-    for (var i = 0; i < seg.ClassNames.Count; ++i) {
-      var name = seg.ClassNames[i];
-      var fileName = name.EndsWith(".class", StringComparison.Ordinal) ? name : name + ".class";
-      result.Add(new ArchiveEntryInfo(i, fileName, 0, 0, "pack200", false, false, lastMod,
-        Kind: seg.Status == Pack200DecodeStatus.Full ? "class" : "class (name unresolved)"));
-    }
-    return result;
   }
 
   /// <summary>
-  /// Pack200 class-file reconstruction is not implemented.
+  /// Extracts the entries of the supplied container.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    throw new NotSupportedException("Pack200 extraction requires full class-file reconstruction, which this descriptor does not implement.");
+    foreach (var file in new Pack200Reader().ReadFiles(stream)) {
+      if (files is { Length: > 0 } && !FormatHelpers.MatchesFilter(file.Name, files))
+        continue;
+      if (file.IsDirectory) {
+        FormatHelpers.CreateEntryDirectory(outputDir, file.Name);
+        continue;
+      }
+
+      string path;
+      using (var target = FormatHelpers.CreateEntryFile(outputDir, file.Name)) {
+        target.Write(file.Data.Span);
+        path = target.Name;
+      }
+
+      FormatHelpers.ApplyEntryTime(path, TimeOf(file));
+    }
   }
+
+  private static DateTime? TimeOf(Pack200File file)
+    => file.ModTime > 0 ? DateTimeOffset.FromUnixTimeSeconds(file.ModTime).UtcDateTime : null;
 }

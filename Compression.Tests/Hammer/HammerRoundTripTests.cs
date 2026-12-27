@@ -1,4 +1,5 @@
 using System.Text;
+using Compression.Registry;
 using FileSystem.Hammer;
 
 namespace Compression.Tests.Hammer;
@@ -13,28 +14,23 @@ namespace Compression.Tests.Hammer;
 [Category("Slow")]
 public class HammerRoundTripTests {
 
-  // HAMMER's UNDO-FIFO floor forces a ~1 GB volume, larger than a MemoryStream can
-  // hold (2^31-1). The image is overwhelmingly sparse, so write to a temp file
-  // (with holes) and read the bytes back.
-  private static byte[] WriteImage(params (string Name, byte[] Content)[] files) {
+  // HAMMER's UNDO-FIFO floor forces a ~1 GB volume, so the image lives in a scratch file
+  // (with holes) and is never read whole. The file goes when the stream is closed.
+  private static FileStream WriteImage(params (string Name, byte[] Content)[] files) {
     var w = new HammerWriter { Label = "rt" };
     foreach (var (name, content) in files)
       w.AddFile(name, content);
 
-    var path = Path.Combine(Path.GetTempPath(), "hammer_rt_" + Guid.NewGuid().ToString("N") + ".img");
-    try {
-      using (var fs = File.Create(path))
-        w.WriteTo(fs);
-      return File.ReadAllBytes(path);
-    } finally {
-      try { File.Delete(path); } catch { /* ignore */ }
-    }
+    var image = RebuildVerb.CreateScratchStream();
+    w.WriteTo(image);
+    image.Position = 0;
+    return image;
   }
 
   [Test, Category("HappyPath")]
   public void WriteThenRead_SingleSmallFile_RoundTripsExactBytes() {
     var content = "hello hammer\n"u8.ToArray();
-    var image = WriteImage(("hello.txt", content));
+    using var image = WriteImage(("hello.txt", content));
 
     var reader = HammerReader.Open(image);
     Assert.That(reader.Valid, Is.True);
@@ -57,7 +53,7 @@ public class HammerRoundTripTests {
       ["multiblock.bin"] = Enumerable.Range(0, 40000).Select(i => (byte)(i * 37 + 11)).ToArray(),
     };
 
-    var image = WriteImage(expected.Select(kv => (kv.Key, kv.Value)).ToArray());
+    using var image = WriteImage(expected.Select(kv => (kv.Key, kv.Value)).ToArray());
     var reader = HammerReader.Open(image);
     var files = reader.ReadFiles().ToDictionary(f => f.Path, f => f.Content);
 
@@ -72,7 +68,7 @@ public class HammerRoundTripTests {
     var content = new byte[256];
     for (var i = 0; i < 256; ++i)
       content[i] = (byte)i;
-    var image = WriteImage(("allbytes.bin", content));
+    using var image = WriteImage(("allbytes.bin", content));
 
     var reader = HammerReader.Open(image);
     var files = reader.ReadFiles().ToDictionary(f => f.Path, f => f.Content);
@@ -81,8 +77,10 @@ public class HammerRoundTripTests {
 
   [Test, Category("HappyPath")]
   public void WrittenImage_StillHasValidVolumeHeaderAndRootInode() {
-    var image = WriteImage(("a.txt", "content a\n"u8.ToArray()));
-    var hdr = HammerVolumeOndisk.TryParse(image);
+    using var image = WriteImage(("a.txt", "content a\n"u8.ToArray()));
+    var header = new byte[64 * 1024];
+    image.ReadExactly(header);
+    var hdr = HammerVolumeOndisk.TryParse(header);
     Assert.That(hdr.Valid, Is.True);
     Assert.That(hdr.VolLabel, Is.EqualTo("rt"));
     // root inode + at least one file inode counted.

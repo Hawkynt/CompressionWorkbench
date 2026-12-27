@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using Compression.Lib;
 using Compression.Registry;
+using Compression.Tests.Support;
 
 namespace Compression.Tests.Operations;
 
@@ -32,7 +33,7 @@ public class FilesystemCrudCycleTests {
   private const string FileName = "CRUD.DAT";
 
   private static IEnumerable<string> RwFilesystemIds() =>
-    Compression.Tests.Support.CapabilityImplementers.RegisteredIdsExposing(typeof(IArchiveModifiable))
+    CapabilityImplementers.RegisteredIdsExposing(typeof(IArchiveModifiable))
       .Where(id => {
         var ops = FormatRegistry.GetArchiveOps(id);
         return ops is IArchiveCreatable
@@ -44,9 +45,10 @@ public class FilesystemCrudCycleTests {
   public void AddUpdateDelete_Files_RoundTrip(string formatId) {
     var work = Path.Combine(Path.GetTempPath(), "cwb_crud_" + Guid.NewGuid().ToString("N")[..8]);
     Directory.CreateDirectory(work);
+    Stream? image = null;
     try {
       var ops = FormatRegistry.GetArchiveOps(formatId)!;
-      var image = CreateSeedImage(formatId, ops, work);
+      image = CreateSeedImage(formatId, ops, work);
       if (image == null) { Assert.Ignore($"{formatId}: cannot create/seed a probe image."); return; }
 
       var add = Bytes(3000, 1);
@@ -84,6 +86,7 @@ public class FilesystemCrudCycleTests {
           $"{formatId}: delete collaterally removed the seed file");
       });
     } finally {
+      image?.Dispose();
       try { Directory.Delete(work, true); } catch { /* best effort */ }
     }
   }
@@ -96,8 +99,9 @@ public class FilesystemCrudCycleTests {
 
     var work = Path.Combine(Path.GetTempPath(), "cwb_crudd_" + Guid.NewGuid().ToString("N")[..8]);
     Directory.CreateDirectory(work);
+    Stream? image = null;
     try {
-      var image = CreateSeedImage(formatId, ops, work);
+      image = CreateSeedImage(formatId, ops, work);
       if (image == null) { Assert.Ignore($"{formatId}: cannot create/seed a probe image."); return; }
 
       var nested = Bytes(2000, 7);
@@ -121,13 +125,14 @@ public class FilesystemCrudCycleTests {
       Assert.That(SafeList(ops, image).Any(n => Leaf(n).Equals("inner.dat", StringComparison.OrdinalIgnoreCase)), Is.False,
         $"{formatId}: nested file still present after delete (by stored name '{stored}')");
     } finally {
+      image?.Dispose();
       try { Directory.Delete(work, true); } catch { /* best effort */ }
     }
   }
 
   // ── helpers ──────────────────────────────────────────────────────────────
 
-  private static byte[]? CreateSeedImage(string formatId, IArchiveFormatOperations ops, string work) {
+  private static Stream? CreateSeedImage(string formatId, IArchiveFormatOperations ops, string work) {
     try {
       var seedSrc = Path.Combine(work, Seed);
       File.WriteAllBytes(seedSrc, "crud-seed-payload"u8.ToArray());
@@ -135,45 +140,51 @@ public class FilesystemCrudCycleTests {
       ArchiveOperations.Create(img, [new ArchiveInput(seedSrc, Seed)],
         new CompressionOptions(), Enum.Parse<FormatDetector.Format>(formatId), null);
       if (!File.Exists(img) || new FileInfo(img).Length == 0) return null;
-      var bytes = File.ReadAllBytes(img);
+      var image = ScratchImage.Load(img);
+      File.Delete(img);
       // Must list its own seed, else the format isn't meaningfully exercisable here.
-      return SafeList(ops, bytes).Any(n => Leaf(n).Equals(Seed, StringComparison.OrdinalIgnoreCase)) ? bytes : null;
+      if (SafeList(ops, image).Any(n => Leaf(n).Equals(Seed, StringComparison.OrdinalIgnoreCase))) return image;
+      image.Dispose();
+      return null;
     } catch { return null; }
   }
 
-  // Applies a mutation on a seekable copy; on success replaces `image` with the new
-  // bytes. Returns false (image untouched) for a clean capability/capacity refusal.
-  private static bool TryMutate(IArchiveFormatOperations ops, ref byte[] image,
-      Action<MemoryStream> mutate, out string why) {
+  // Applies a mutation on a seekable copy; on success replaces `image` with that
+  // copy. Returns false (image untouched) for a clean capability/capacity refusal.
+  private static bool TryMutate(IArchiveFormatOperations ops, ref Stream image,
+      Action<Stream> mutate, out string why) {
     why = "";
+    var copy = ScratchImage.Copy(image);
+    var applied = false;
     try {
-      using var ms = new MemoryStream();
-      ms.Write(image, 0, image.Length);
-      ms.Position = 0;
-      mutate(ms);
-      image = ms.ToArray();
+      mutate(copy);
+      applied = true;
+      image.Dispose();
+      image = copy;
       return true;
     } catch (Exception ex) when (ex is NotSupportedException or IOException or InvalidOperationException
                                  or InvalidDataException or ArgumentException) {
       why = ex.GetType().Name;
       return false;
+    } finally {
+      if (!applied) copy.Dispose();
     }
   }
 
-  private static void AddInMemory(IArchiveFormatOperations ops, MemoryStream m, string name, byte[] data)
+  private static void AddInMemory(IArchiveFormatOperations ops, Stream m, string name, byte[] data)
     => ((IArchiveModifiable)ops).Add(m, [ArchiveInputInfo.InMemory(name, data)]);
 
-  private static List<string> SafeList(IArchiveFormatOperations ops, byte[] image) {
-    try { using var s = new MemoryStream(image, false); return ops.List(s, null).Where(e => !e.IsDirectory).Select(e => e.Name).ToList(); }
+  private static List<string> SafeList(IArchiveFormatOperations ops, Stream image) {
+    try { image.Position = 0; return ops.List(image, null).Where(e => !e.IsDirectory).Select(e => e.Name).ToList(); }
     catch { return []; }
   }
 
-  private static void AssertContent(IArchiveFormatOperations ops, byte[] image, string work,
+  private static void AssertContent(IArchiveFormatOperations ops, Stream image, string work,
       string leaf, byte[] expected, string formatId, string step) {
     var outDir = Path.Combine(work, "x_" + Guid.NewGuid().ToString("N")[..6]);
     Directory.CreateDirectory(outDir);
-    using var s = new MemoryStream(image, false);
-    ops.Extract(s, outDir, null, null);
+    image.Position = 0;
+    ops.Extract(image, outDir, null, null);
     var path = Directory.EnumerateFiles(outDir, "*", SearchOption.AllDirectories)
       .FirstOrDefault(p => Path.GetFileName(p).Equals(leaf, StringComparison.OrdinalIgnoreCase));
     Assert.That(path, Is.Not.Null, $"{formatId}: '{leaf}' not extractable {step}");

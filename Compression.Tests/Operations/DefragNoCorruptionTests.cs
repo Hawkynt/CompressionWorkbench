@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using Compression.Lib;
 using Compression.Registry;
+using Compression.Tests.Support;
 
 namespace Compression.Tests.Operations;
 
@@ -21,7 +22,7 @@ public class DefragNoCorruptionTests {
   // EVERY creatable defragmentable format (reflection over the marker) — filesystems
   // AND archives, bespoke AND default. The anti-corruption invariant is universal.
   private static IEnumerable<string> DefragmentableCreatableIds() =>
-    Compression.Tests.Support.CapabilityImplementers.RegisteredIdsExposing(typeof(IArchiveDefragmentable))
+    CapabilityImplementers.RegisteredIdsExposing(typeof(IArchiveDefragmentable))
       .Where(id => FormatRegistry.GetArchiveOps(id) is IArchiveCreatable);
 
   // A handful of payloads — corruption was payload-dependent (AppleDOS only mangled
@@ -57,9 +58,7 @@ public class DefragNoCorruptionTests {
         if (before == null || before.Count == 0) continue;
         exercised = true;
 
-        var bytes = File.ReadAllBytes(img);
-        using var ms = new MemoryStream();
-        ms.Write(bytes); ms.Position = 0;
+        using var ms = ScratchImage.Load(img);
         try {
           ((IArchiveDefragmentable)ops).Defragment(ms);
         } catch {

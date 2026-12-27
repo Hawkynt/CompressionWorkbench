@@ -520,9 +520,8 @@ internal static class ApfsModifier {
   /// </summary>
   private static Context ReadContext(Stream archive) {
     archive.Position = 0;
-    using var ms = new MemoryStream();
-    archive.CopyTo(ms);
-    var image = ms.ToArray();
+    var image = new byte[archive.Length];
+    archive.ReadExactly(image);
     if (image.Length < 12 * BlockSize)
       throw new InvalidDataException("APFS: image too small for in-place modification.");
 

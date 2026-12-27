@@ -6,13 +6,17 @@ namespace Compression.Tests.Pack200;
 
 /// <summary>
 /// Cross-validation of the Pack200 decoder against the JDK's <c>pack200</c>/<c>unpack200</c>
-/// tools. A reference jar is packed with <c>pack200</c>, decoded by both our reader and
-/// <c>unpack200</c>, and the resulting class sets are compared. The whole fixture skips
+/// tools. The committed archives, and a jar packed on the spot when the JDK has an <c>rt.jar</c>, are
+/// unpacked by both our reader and <c>unpack200</c>, and every file is compared. The whole fixture skips
 /// cleanly when a JDK with the pack200 tools is not available on the host.
 /// </summary>
 [TestFixture]
 [Category("ExternalInterop")]
 public class Pack200InteropTests {
+
+  /// <summary>File.Exists alone also accepts the dangling links distributions leave behind for removed JDK tools.</summary>
+  private static bool IsRunnable(string path)
+    => File.Exists(path) && new FileInfo(path).ResolveLinkTarget(true) is null or { Exists: true };
 
   private static string? FindTool(string exe) {
     // 1) PATH
@@ -20,13 +24,13 @@ public class Pack200InteropTests {
     foreach (var dir in path.Split(Path.PathSeparator)) {
       if (string.IsNullOrWhiteSpace(dir)) continue;
       var cand = Path.Combine(dir, exe);
-      if (File.Exists(cand)) return cand;
+      if (IsRunnable(cand)) return cand;
     }
     // 2) JAVA_HOME
     var javaHome = Environment.GetEnvironmentVariable("JAVA_HOME");
     if (!string.IsNullOrEmpty(javaHome)) {
       var cand = Path.Combine(javaHome, "bin", exe);
-      if (File.Exists(cand)) return cand;
+      if (IsRunnable(cand)) return cand;
     }
     // 3) Well-known Windows Java install roots
     foreach (var root in new[] {
@@ -34,7 +38,7 @@ public class Pack200InteropTests {
       if (!Directory.Exists(root)) continue;
       foreach (var jre in Directory.GetDirectories(root)) {
         var cand = Path.Combine(jre, "bin", exe);
-        if (File.Exists(cand)) return cand;
+        if (IsRunnable(cand)) return cand;
       }
     }
     return null;
@@ -67,6 +71,38 @@ public class Pack200InteropTests {
     var (_, stderr) = p.ReadOutput(TimeSpan.FromSeconds(60));
     if (p.ExitCode != 0)
       Assert.Fail($"{Path.GetFileName(exe)} exited {p.ExitCode}: {stderr}");
+  }
+
+  /// <summary>Every file our reader gives has the name, order and bytes unpack200 gave it.</summary>
+  private static void AssertSameFiles(string packFile, string referenceJar) {
+    using var input = File.OpenRead(packFile);
+    var ours = new Pack200Reader().ReadFiles(input);
+    using var reference = ZipFile.OpenRead(referenceJar);
+    Assert.That(ours.Select(f => f.Name), Is.EqualTo(reference.Entries.Select(e => e.FullName)));
+    Assert.Multiple(() => {
+      foreach (var (file, entry) in ours.Zip(reference.Entries)) {
+        using var stream = entry.Open();
+        using var data = new MemoryStream();
+        stream.CopyTo(data);
+        Assert.That(file.Data.Span.SequenceEqual(data.ToArray()), Is.True, file.Name);
+      }
+    });
+  }
+
+  [TestCaseSource(typeof(Pack200Tests), nameof(Pack200Tests.Vectors))]
+  public void Vector_MatchesTheInstalledUnpack200(string name) {
+    var (_, unpack) = RequireTools();
+    var work = Path.Combine(Path.GetTempPath(), "cwb_pack200_" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(work);
+    try {
+      var packFile = Path.Combine(work, name);
+      File.WriteAllBytes(packFile, Pack200Tests.Vector(name));
+      var jar = Path.Combine(work, "ref.jar");
+      Run(unpack, packFile, jar);
+      AssertSameFiles(packFile, jar);
+    } finally {
+      try { Directory.Delete(work, true); } catch { /* best-effort */ }
+    }
   }
 
   [Test]
@@ -103,30 +139,12 @@ public class Pack200InteropTests {
       var packFile = Path.Combine(work, "small.pack");
       Run(pack, "--no-gzip", "--effort=1", packFile, srcJar);
 
-      // Our decoder.
-      Pack200Segment seg;
-      using (var fs = File.OpenRead(packFile))
-        seg = new Pack200Reader().Read(fs);
-
-      // unpack200 -> reference jar, list its class entries.
+      // unpack200 -> reference jar.
       var refJar = Path.Combine(work, "ref.jar");
       Run(unpack, packFile, refJar);
-      List<string> refClasses;
-      using (var rj = ZipFile.OpenRead(refJar))
-        refClasses = rj.Entries.Select(e => e.FullName)
-          .Where(n => n.EndsWith(".class", StringComparison.Ordinal)).ToList();
-
-      // The header class count is always reliable.
-      Assert.That(seg.ClassCount, Is.EqualTo(refClasses.Count),
-        "decoded class_count must match unpack200 output");
-
-      // When fully decoded, the class-name sets must match unpack200 exactly.
-      if (seg.Status == Pack200DecodeStatus.Full) {
-        var ours = seg.ClassNames.Select(n => n + ".class").OrderBy(n => n).ToList();
-        Assert.That(ours, Is.EqualTo(refClasses.OrderBy(n => n).ToList()));
-      } else {
-        Assert.Warn($"Pack200 decode was partial: {seg.StatusNote}");
-      }
+      AssertSameFiles(packFile, refJar);
+      using var reference = ZipFile.OpenRead(refJar);
+      Assert.That(reference.Entries.Select(e => e.FullName), Is.SupersetOf(expected));
     } finally {
       try { Directory.Delete(work, true); } catch { /* best-effort */ }
     }

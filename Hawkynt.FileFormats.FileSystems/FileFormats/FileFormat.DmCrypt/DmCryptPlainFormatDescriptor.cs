@@ -32,7 +32,7 @@ public sealed class DmCryptPlainFormatDescriptor : IFormatDescriptor, IArchiveFo
 
   public IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; } = [
     new(DmCryptPlainParameters.CipherName, "Cipher", FormatOptionKind.String, "aes-xts-plain64", null,
-      "cipher-mode-iv as cryptsetup spells it: aes-xts-plain64, aes-xts-plain, aes-cbc-essiv:sha256, aes-cbc-plain64, aes-cbc-plain.", IsOptimizationAxis: false),
+      "cipher-mode-iv as cryptsetup spells it: aes, serpent, twofish or camellia with xts-plain64, xts-plain, cbc-essiv:sha256, cbc-plain64 or cbc-plain.", IsOptimizationAxis: false),
     new(DmCryptPlainParameters.HashName, "Passphrase hash", FormatOptionKind.String, "sha256", null,
       "sha1, sha256, sha384, sha512, ripemd160, whirlpool or plain (passphrase used as the key), optionally hash:bytes.", IsOptimizationAxis: false),
     new(DmCryptPlainParameters.KeySizeName, "Key size (bits)", FormatOptionKind.Integer, "256", null,

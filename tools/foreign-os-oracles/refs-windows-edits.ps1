@@ -73,6 +73,11 @@ foreach ($name in $Variants) {
 
   $edits = [ordered]@{
     'noop'         = { param($r) }
+    'clone'        = { param($r) Copy-Extents (Join-Path $r 'clone-source.bin') (Join-Path $r 'clone-destination.bin') }
+    # Windows' half only (ours declines both): what the reference counts hold for a third owner, and
+    # once one of two owners is gone.
+    'clone-third'  = { param($r) $t = Join-Path $r 'clone-third.bin'; [IO.File]::WriteAllBytes($t, [byte[]]::new(262144)); foreach ($to in (Join-Path $r 'clone-destination.bin'), $t) { Copy-Extents (Join-Path $r 'clone-source.bin') $to } }
+    'clone-remove' = { param($r) Copy-Extents (Join-Path $r 'clone-source.bin') (Join-Path $r 'clone-destination.bin'); Remove-Item (Join-Path $r 'clone-source.bin') -Force }
     'replace-same' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-same.bin') (Join-Path $r 'replace-me.bin') -Force }
     'replace-grow' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-grow.bin') (Join-Path $r 'replace-me.bin') -Force }
     'replace-shrink' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-shrink.bin') (Join-Path $r 'replace-me.bin') -Force }

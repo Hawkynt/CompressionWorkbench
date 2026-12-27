@@ -116,4 +116,22 @@ public class InMemoryProcessingTests {
       File.Delete(target);
     }
   }
+
+  /// <summary>Writes nothing but a length: more bytes than any array or MemoryStream can hold.</summary>
+  private sealed class HugeImageCreator : IArchiveCreatable {
+    public const long Length = (2L << 30) + 4096;
+    public void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)
+      => output.SetLength(Length);
+  }
+
+  [Test, Category("EdgeCase")]
+  public void GivenAnImagePastTheArrayLimit_WhenRebuiltToAFile_ThenItIsWritten() {
+    var target = Path.Combine(Path.GetTempPath(), $"cwb_inmem_{Guid.NewGuid():N}.img");
+    try {
+      InMemoryProcessing.RebuildToFileAtomic(target, new HugeImageCreator(), [], new FormatCreateOptions());
+      Assert.That(new FileInfo(target).Length, Is.EqualTo(HugeImageCreator.Length));
+    } finally {
+      File.Delete(target);
+    }
+  }
 }

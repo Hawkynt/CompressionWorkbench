@@ -9,25 +9,24 @@ internal sealed record RefsOfflineCloneResult(
   ulong CheckpointClock);
 
 /// <summary>
-/// Performs the bounded offline ReFS block-clone operation for two existing,
-/// equal-sized ordinary extent-backed files. The destination's stream mapping is
-/// replaced by the source mapping through immutable object/Object-Table CoW,
-/// while root #6 gains the corresponding shared-cluster reference counts in the
-/// same alternate-checkpoint publication.
-///
-/// This is deliberately narrower than FSCTL_DUPLICATE_EXTENTS_TO_FILE: it clones
-/// a whole cluster-aligned file only, does not create names or extend EOF, and
-/// refuses resident, sparse, integrity, already-shared and otherwise undecoded
-/// stream layouts. Native mounted-driver/MLog semantics remain fail-closed.
+/// Block-clones a whole file onto an existing one of the same length on an unmounted ReFS image.
+/// This is narrower than FSCTL_DUPLICATE_EXTENTS_TO_FILE: it does not create names, extend a file
+/// or clone part of one.
 /// </summary>
 public static class RefsOfflineBlockCloner {
   /// <summary>
   /// Replaces the contents of an existing destination file with a metadata-only
-  /// clone of an existing source file on an unmounted ReFS image.
+  /// clone of an existing source file, in place (<see cref="RefsInPlaceClone"/>).
   /// </summary>
   public static void CloneWholeFile(Stream image, string sourcePath, string destinationPath)
-    => CloneWholeFileCore(image, sourcePath, destinationPath);
+    => RefsInPlaceClone.Clone(image, sourcePath, destinationPath);
 
+  /// <summary>
+  /// The copy-on-write form of the same edit: the destination's stream mapping and root #6 are
+  /// rebuilt as new trees and published together through the alternate checkpoint. Only driven
+  /// against synthetic volumes: its page packing is not the one Windows writes, so it is not
+  /// reachable through the public surface.
+  /// </summary>
   internal static RefsOfflineCloneResult CloneWholeFileCore(
       Stream image,
       string sourcePath,
@@ -158,8 +157,8 @@ public static class RefsOfflineBlockCloner {
 
     var refcounts = new RefsBlockRefcount(metadata);
     foreach (var physical in expectedPhysical) {
-      if (!refcounts.TryGetPhysical(physical, out var entry) || entry.ReferenceCount != 2)
-        throw new IOException($"ReFS block clone PLCN 0x{physical:X} does not have the expected reference count 2.");
+      if (!refcounts.TryGetPhysical(physical, out var entry) || entry.ReferenceCount != 1)
+        throw new IOException($"ReFS block clone PLCN 0x{physical:X} is not counted as shared by two owners.");
     }
   }
 

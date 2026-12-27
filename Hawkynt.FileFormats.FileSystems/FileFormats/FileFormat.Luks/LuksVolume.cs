@@ -120,6 +120,9 @@ public sealed partial class LuksVolume {
       throw new NotSupportedException("LUKS2: the first data segment is not a crypt segment (reencryption in progress?).");
     var (cipher, mode) = SplitCipher(segment.GetProperty("encryption").GetString()!);
     var sizeText = segment.GetProperty("size").GetString();
+    var sectorSize = segment.GetProperty("sector_size").GetInt32();
+    if (sectorSize is not (512 or 1024 or 2048 or 4096))
+      throw new InvalidDataException($"LUKS2: invalid sector size {sectorSize} (512, 1024, 2048 and 4096 are defined).");
     var digest = root.GetProperty("digests").EnumerateObject().First().Value;
     if (digest.GetProperty("type").GetString() != "pbkdf2")
       throw new NotSupportedException("LUKS2: only pbkdf2 volume-key digests are defined.");
@@ -151,7 +154,7 @@ public sealed partial class LuksVolume {
       KeyBytes = root.GetProperty("keyslots").EnumerateObject().First().Value.GetProperty("key_size").GetInt32(),
       PayloadOffset = long.Parse(segment.GetProperty("offset").GetString()!),
       PayloadSize = sizeText == "dynamic" ? -1 : long.Parse(sizeText!),
-      PayloadSectorSize = segment.GetProperty("sector_size").GetInt32(),
+      PayloadSectorSize = sectorSize,
       IvTweak = ulong.Parse(segment.GetProperty("iv_tweak").GetString()!),
       Digest = Convert.FromBase64String(digest.GetProperty("digest").GetString()!),
       DigestSalt = Convert.FromBase64String(digest.GetProperty("salt").GetString()!),
@@ -167,16 +170,17 @@ public sealed partial class LuksVolume {
 
   /// <summary>Tries every active key slot; returns the verified volume key.</summary>
   /// <exception cref="InvalidDataException">No key slot opens with this passphrase.</exception>
-  /// <exception cref="NotSupportedException">The only candidate slots use an unsupported KDF or cipher.</exception>
+  /// <exception cref="NotSupportedException">The only candidate slots use an unsupported KDF, cipher or hash.</exception>
   public byte[] Unlock(Stream stream, string passphrase)
     => this.TryUnlock(stream, passphrase) ?? throw new InvalidDataException("LUKS: no key slot opens with this passphrase.");
 
   /// <summary>Tries every active key slot; returns the verified volume key, or <see langword="null"/> when none opens.</summary>
   /// <exception cref="InvalidDataException">Key material runs past the end of the device.</exception>
-  /// <exception cref="NotSupportedException">The only candidate slots use an unsupported KDF or cipher.</exception>
+  /// <exception cref="NotSupportedException">The only candidate slots use an unsupported KDF, cipher or hash.</exception>
   public byte[]? TryUnlock(Stream stream, string passphrase) {
     var password = Encoding.UTF8.GetBytes(passphrase);
     NotSupportedException? unsupported = null;
+    var tried = false;
     foreach (var slot in this.KeySlots.Where(s => s.Active)) {
       if (slot.Kdf is not ("pbkdf2" or "argon2i" or "argon2id")) {
         unsupported ??= new NotSupportedException($"LUKS: key slot {slot.Index} uses the '{slot.Kdf}' KDF, which is not supported (pbkdf2, argon2i and argon2id are).");
@@ -186,10 +190,15 @@ public sealed partial class LuksVolume {
         unsupported ??= new NotSupportedException($"LUKS: key slot {slot.Index} uses '{slot.Cipher}-{slot.CipherMode}', which is not supported.");
         continue;
       }
+      if (LuksHash.Find(slot.AfHash) is not { } afHash || slot.Kdf == "pbkdf2" && LuksHash.Find(slot.KdfHash) is null) {
+        unsupported ??= new NotSupportedException($"LUKS: key slot {slot.Index} uses a hash that is not supported ('{slot.KdfHash}' for the key, '{slot.AfHash}' for the splitter).");
+        continue;
+      }
+      tried = true;
       var slotKey = slot.Kdf switch {
         "argon2i" => Compression.Core.Crypto.Argon2.Hash(Compression.Core.Crypto.Argon2.Variant.Argon2i, password, slot.Salt, slot.Iterations, slot.MemoryKiB, slot.Lanes, slot.KeyBytes),
         "argon2id" => Compression.Core.Crypto.Argon2.Hash(Compression.Core.Crypto.Argon2.Variant.Argon2id, password, slot.Salt, slot.Iterations, slot.MemoryKiB, slot.Lanes, slot.KeyBytes),
-        _ => Rfc2898DeriveBytes.Pbkdf2(password, slot.Salt, slot.Iterations, LuksAntiForensic.HashName(slot.KdfHash), slot.KeyBytes),
+        _ => LuksHash.Get(slot.KdfHash).Pbkdf2(password, slot.Salt, slot.Iterations, slot.KeyBytes),
       };
       var materialLength = (int)(((long)this.KeyBytes * slot.Stripes + SectorSize - 1) / SectorSize * SectorSize);
       var material = new byte[materialLength];
@@ -198,11 +207,11 @@ public sealed partial class LuksVolume {
         throw new InvalidDataException($"LUKS: key slot {slot.Index} material runs past the end of the device.");
       using (var c = new LuksCipher(slot.Cipher, slot.CipherMode, slotKey))
         c.Decrypt(material, 0);
-      var candidate = LuksAntiForensic.Merge(material, this.KeyBytes, slot.Stripes, LuksAntiForensic.HashName(slot.AfHash));
+      var candidate = LuksAntiForensic.Merge(material, this.KeyBytes, slot.Stripes, afHash);
       if (this.VerifyKey(candidate))
         return candidate;
     }
-    if (unsupported is not null && !this.KeySlots.Any(s => s.Active && s.Kdf is "pbkdf2" or "argon2i" or "argon2id"))
+    if (unsupported is not null && !tried)
       throw unsupported;
     return null;
   }
@@ -229,7 +238,7 @@ public sealed partial class LuksVolume {
   }
 
   public bool VerifyKey(ReadOnlySpan<byte> volumeKey) {
-    var check = Rfc2898DeriveBytes.Pbkdf2(volumeKey, this.DigestSalt, this.DigestIterations, LuksAntiForensic.HashName(this.DigestHash), this.Digest.Length);
+    var check = LuksHash.Get(this.DigestHash).Pbkdf2(volumeKey, this.DigestSalt, this.DigestIterations, this.Digest.Length);
     return CryptographicOperations.FixedTimeEquals(check, this.Digest);
   }
 
@@ -250,19 +259,28 @@ public sealed partial class LuksVolume {
     }
   }
 
+  /// <summary>The lower-case name of a cipher the writers can use; the kernel's names are lower case.</summary>
+  private static string SupportedCipher(string cipher) {
+    ArgumentNullException.ThrowIfNull(cipher);
+    return LuksCipher.IsSupported(cipher, "xts-plain64") ? cipher.ToLowerInvariant()
+      : throw new NotSupportedException($"LUKS volumes cannot be created with the cipher '{cipher}' ({string.Join(", ", LuksCipher.Ciphers)} can be used).");
+  }
+
   /// <summary>
-  /// Writes a LUKS1 volume: aes-xts-plain64 with a 512-bit volume key, PBKDF2 over
-  /// <paramref name="hash"/>, one active key slot, 4000 stripes, payload at 2 MiB.
+  /// Writes a LUKS1 volume: <paramref name="cipher"/> (one of <see cref="LuksCipher.Ciphers"/>)
+  /// in xts-plain64 mode with a 512-bit volume key, PBKDF2 over <paramref name="hash"/>, one
+  /// active key slot, 4000 stripes, payload at 2 MiB.
   /// </summary>
   public static void WriteLuks1(Stream output, ReadOnlySpan<byte> payload, string passphrase, int iterations = 100_000,
-      string hash = "sha256", string? uuid = null) {
+      string hash = "sha256", string? uuid = null, string cipher = "aes") {
     if (payload.Length % SectorSize != 0)
       throw new ArgumentException("LUKS payloads must be whole 512-byte sectors.", nameof(payload));
     if (iterations < 1000)
       throw new ArgumentOutOfRangeException(nameof(iterations), "cryptsetup refuses fewer than 1000 iterations.");
     const int keyBytes = 64, stripes = 4000, payloadSectors = 4096;
-    const string cipher = "aes", mode = "xts-plain64";
-    var hashName = LuksAntiForensic.HashName(hash);
+    const string mode = "xts-plain64";
+    cipher = SupportedCipher(cipher);
+    var hashFunction = LuksHash.Get(hash);
     var volumeKey = RandomNumberGenerator.GetBytes(keyBytes);
     var password = Encoding.UTF8.GetBytes(passphrase);
 
@@ -275,7 +293,7 @@ public sealed partial class LuksVolume {
     BinaryPrimitives.WriteUInt32BigEndian(h.AsSpan(104), payloadSectors);
     BinaryPrimitives.WriteUInt32BigEndian(h.AsSpan(108), keyBytes);
     var digestSalt = RandomNumberGenerator.GetBytes(32);
-    Rfc2898DeriveBytes.Pbkdf2(volumeKey, digestSalt, iterations, hashName, 20).CopyTo(h, 112);
+    hashFunction.Pbkdf2(volumeKey, digestSalt, iterations, 20).CopyTo(h, 112);
     digestSalt.CopyTo(h, 132);
     BinaryPrimitives.WriteUInt32BigEndian(h.AsSpan(164), (uint)iterations);
     Encoding.ASCII.GetBytes(uuid ?? Guid.NewGuid().ToString()).CopyTo(h, 168);
@@ -292,8 +310,8 @@ public sealed partial class LuksVolume {
       var salt = RandomNumberGenerator.GetBytes(32);
       salt.CopyTo(s[8..]);
       BinaryPrimitives.WriteUInt32BigEndian(s[4..], (uint)iterations);
-      var slotKey = Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, hashName, keyBytes);
-      var split = LuksAntiForensic.Split(volumeKey, stripes, hashName);
+      var slotKey = hashFunction.Pbkdf2(password, salt, iterations, keyBytes);
+      var split = LuksAntiForensic.Split(volumeKey, stripes, hashFunction);
       material = new byte[(split.Length + SectorSize - 1) / SectorSize * SectorSize];
       split.CopyTo(material, 0);
       using var c = new LuksCipher(cipher, mode, slotKey);
