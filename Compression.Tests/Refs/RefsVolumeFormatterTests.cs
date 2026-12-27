@@ -11,7 +11,7 @@ namespace Compression.Tests.Refs;
 /// </summary>
 [TestFixture]
 public sealed class RefsVolumeFormatterTests {
-  /// <summary>A seekable stream that keeps only the 64 KiB blocks written (zeros elsewhere), so a 1 GiB volume costs the test host only what the formatter writes.</summary>
+  /// <summary>A seekable stream that keeps only the 64 KiB blocks written (zeros elsewhere), so a volume of 1 to 4 GiB costs the test host only what the formatter writes.</summary>
   private sealed class SparseStream : Stream {
     private const int Block = 65536;
     private readonly Dictionary<long, byte[]> _blocks = [];
@@ -129,14 +129,18 @@ public sealed class RefsVolumeFormatterTests {
   [TestCase(4096, false)]
   [TestCase(4096, true)]
   [TestCase(65536, false)]
-  public void GivenAFreshVolumeOfAClusterSize_WhenDirectoriesAndFilesAreMade_ThenTheyAreReadBack(int clusterSize, bool integrity) {
+  [TestCase(4096, false, 31)]
+  [TestCase(4096, true, 63)]
+  public void GivenAFreshVolumeOfAClusterSize_WhenDirectoriesAndFilesAreMade_ThenTheyAreReadBack(int clusterSize, bool integrity, int containers = 15) {
     using var stream = new SparseStream();
-    RefsVolumeFormatter.Format(stream, new RefsFormatOptions(RefsVolumeFormatter.Geometry, "CWB", Seed: 5, IntegrityStreams: integrity, ClusterSize: clusterSize));
+    var bytes = containers * 64L * 1024 * 1024;
+    Assert.That(RefsVolumeFormatter.Geometries, Does.Contain(bytes));
+    RefsVolumeFormatter.Format(stream, new RefsFormatOptions(bytes, "CWB", Seed: 5, IntegrityStreams: integrity, ClusterSize: clusterSize));
     stream.Position = 0;
     var fresh = RefsMetadataReader.Open(stream);
     Assert.Multiple(() => {
       Assert.That(fresh.ClusterSize, Is.EqualTo(clusterSize));
-      Assert.That(fresh.Header.TotalClusters, Is.EqualTo((ulong)(RefsVolumeFormatter.Geometry / clusterSize)));
+      Assert.That(fresh.Header.TotalClusters, Is.EqualTo((ulong)(bytes / clusterSize)));
       Assert.That(new RefsMetadataGraph(stream, fresh).FindStaleReferences(), Is.Empty, "fresh");
     });
     var descriptor = new RefsFormatDescriptor();
@@ -332,6 +336,8 @@ public sealed class RefsVolumeFormatterTests {
   [TestCase("empty", false, 4096)]
   [TestCase("emptyintegrity", true, 4096)]
   [TestCase("empty64k", false, 65536)]
+  [TestCase("empty2g", false, 4096)]
+  [TestCase("empty4g", false, 4096)]
   public void GivenTheEmptyVolumeWindowsFormatted_WhenComparedWithOurs_ThenEveryRowAndPageHeaderMatches(string variant, bool integrity, int clusterSize) {
     var dir = Environment.GetEnvironmentVariable("CWB_REFS_EMPTY_DIR");
     var path = dir is null ? null : Path.Combine(dir, "refs-edits-windows-2022", variant, "base.refs");
@@ -357,14 +363,15 @@ public sealed class RefsVolumeFormatterTests {
     }
     // Object-table rows: their checksums (0x48..0x50) follow the pages' contents, which carry the
     // volume's own identifiers; past the declared trailer Windows leaves whatever its buffer held.
-    // On the integrity volume Windows placed the pages elsewhere than on the plain one (our layout
-    // follows the plain one), so there the page addresses in the object rows (0x20..0x40) and the
-    // allocators' bitmaps differ by placement alone.
-    bool ObjectRow(string key, int i) => i is >= 0x48 and < 0x50 || (integrity && i is >= 0x20 and < 0x40) || i >= 0xD0 || (i >= 0xC8 && !key.EndsWith("0600000000000000", StringComparison.Ordinal) && !key.EndsWith("0107000000000000", StringComparison.Ordinal) && !key.EndsWith("2005000000000000", StringComparison.Ordinal));
+    // On the integrity, 2 GiB and 4 GiB volumes Windows placed the pages in their containers
+    // elsewhere than on the plain 1 GiB one (our layout follows that one), so there the page
+    // addresses in the object rows (0x20..0x40) and the allocators' bitmaps differ by placement
+    // alone: their rows' keys and words up to 0x10 are compared, the counts and bits are not.
+    var placed = variant is "emptyintegrity" or "empty2g" or "empty4g";
+    bool ObjectRow(string key, int i) => i is >= 0x48 and < 0x50 || (placed && i is >= 0x20 and < 0x40) || i >= 0xD0 || (i >= 0xC8 && !key.EndsWith("0600000000000000", StringComparison.Ordinal) && !key.EndsWith("0107000000000000", StringComparison.Ordinal) && !key.EndsWith("2005000000000000", StringComparison.Ordinal));
     for (var root = 0; root < 13; ++root) {
-      if (integrity && root is 1 or 2) continue;
       Compare($"root {root}", mw, mw.Roots[root], mo, mo.Roots[root], root is not (7 or 8 or 12),
-        root is 0 or 5 ? ObjectRow : static (_, _) => false);
+        root is 0 or 5 ? ObjectRow : placed && root is 1 or 2 or 12 ? static (_, i) => i >= 0x10 : static (_, _) => false);
     }
     // The volumes captured after the first one: System Volume Information's security descriptor
     // (table 0x530, its header +0x50) names the formatting machine's own group, and Windows set

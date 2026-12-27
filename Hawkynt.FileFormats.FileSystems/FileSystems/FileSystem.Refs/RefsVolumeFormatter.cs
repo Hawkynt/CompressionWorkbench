@@ -28,46 +28,77 @@ public sealed record RefsFormatOptions(long Bytes, string Label = "", DateTime? 
 /// </remarks>
 public static class RefsVolumeFormatter {
   private const uint IntegrityAttribute = 0x8000;
-  private const ulong ContainerCount = 15;
+  private const long ContainerBytes = 64L * 1024 * 1024;
 
-  /// <summary>The volume made: 15 containers of 64 MiB (960 MiB, the volume Windows makes on a 1 GiB disk), at either cluster size.</summary>
-  public const long Geometry = 15L * 64 * 1024 * 1024;
+  /// <summary>The volume Windows makes on a 1 GiB disk: 15 containers of 64 MiB (960 MiB), at either cluster size.</summary>
+  public const long Geometry = 15 * ContainerBytes;
 
   /// <summary>
-  /// What differs between the 4 KiB and the 64 KiB volume Windows Server 2022 formats on a 1 GiB
-  /// disk (measured on both): the page size (16 KiB = 4 clusters, 64 KiB = 1 cluster), every
-  /// cluster number (the 64 KiB ones are the 4 KiB ones' container positions in clusters of 64 KiB),
-  /// where each page sits, the upcase rows (341 or 5 461 bytes, so 10 or 3 leaves per copy), the
-  /// schema table (a root over one leaf, or the root holding its rows), the container rows (0xA0
-  /// or 0xE0 bytes, the first cluster at 0x90 or 0xD0), the allocators' table headers, the
-  /// checkpoint's and superblock's own checksum (CRC32C or CRC64), and the change number the log,
-  /// the checkpoint and the root and System Volume Information rows carry.
+  /// The volume sizes made (each in a target of up to one container more): 15, 31 and 63
+  /// containers, as Windows Server 2022 lays them out on 1, 2 and 4 GiB disks (4 KiB clusters;
+  /// 64 KiB clusters on the 1 GiB layout only).
+  /// </summary>
+  public static IReadOnlyList<long> Geometries { get; } = [15 * ContainerBytes, 31 * ContainerBytes, 63 * ContainerBytes];
+
+  /// <summary>
+  /// What differs between the volumes Windows Server 2022 formats (measured on each): the page size
+  /// (16 KiB = 4 clusters of 4 KiB, or 1 cluster of 64 KiB) and every cluster number with it; the
+  /// containers' order on disk, which differs by volume size (container 4 always last); where the
+  /// checkpoints sit; the upcase rows (341 or 5 461 bytes, so 10 or 3 leaves per copy); the schema
+  /// table (a root over one leaf, or the root holding its rows); the container rows (0xA0 or 0xE0
+  /// bytes); the allocators' table headers; the checkpoint's and superblock's own checksum (CRC32C
+  /// or CRC64); and the change number the log, the checkpoint and the root and System Volume
+  /// Information rows carry. Pages are given where they sit on the 1 GiB layout and land at the
+  /// same offset in the same container on the others.
   /// </summary>
   private sealed record Profile(
-    int ClusterSize, int PageSize, ulong ClustersPerContainer, int ContainerShift,
+    int ClusterSize, int PageSize, ulong ClustersPerContainer, int ContainerShift, ulong[] ContainerOrder,
     ulong[] CheckpointLcns, int LogControlClusters, bool LongSelfChecksum, ulong ChangeNumber,
     int UpcaseRowBytes, int[] UpcaseLeafRows, (ulong Table, ulong Physical)[] UpcaseLeaves,
     bool SchemaInLeaf, int SchemaNodeEnd, int ContainerRowBytes, ulong ContainerTableField80,
     ulong ContainerAllocatorTotal, (int Offset, ulong Value)[] MediumHeader, bool SystemFilesWord2,
     Dictionary<string, ulong> Pages) {
     public int PageClusters => this.PageSize / this.ClusterSize;
-    public ulong TotalClusters => ContainerCount * this.ClustersPerContainer;
-    public ulong LogDataStart => 3 * this.ClustersPerContainer;
-    public ulong LogDataEnd => 7 * this.ClustersPerContainer;
-    public ulong[] LogControlLcns => [7 * this.ClustersPerContainer, 7 * this.ClustersPerContainer + 1];
+    public ulong Containers => (ulong)this.ContainerOrder.Length;
+    public ulong TotalClusters => this.Containers * this.ClustersPerContainer;
+    public long Bytes => (long)this.TotalClusters * this.ClusterSize;
+    public ulong StartOf(ulong container) => (ulong)Array.IndexOf(this.ContainerOrder, container) * this.ClustersPerContainer;
+    /// <summary>The log's data: containers 6 to 9, consecutive on every layout measured.</summary>
+    public ulong LogDataStart => this.StartOf(6);
+    public ulong LogDataEnd => this.StartOf(9) + this.ClustersPerContainer;
+    /// <summary>The log's two control blocks open container 0xA.</summary>
+    public ulong[] LogControlLcns => [this.StartOf(0xA), this.StartOf(0xA) + 1];
     /// <summary>Clusters of the boot tables the Small Allocator holds (three pages from 0x24).</summary>
     public ulong BootTablesClusters => 3UL * (ulong)this.PageClusters;
+    /// <summary>A page given on the 1 GiB layout, at the same offset in the same container here.</summary>
+    public ulong Place(ulong onSmallest) {
+      var container = Order15[onSmallest / this.ClustersPerContainer];
+      return this.StartOf(container) + onSmallest % this.ClustersPerContainer;
+    }
   }
 
-  /// <summary>Container index → its position (in containers) on the 1 GiB layout (container 4 sits last), and its class.</summary>
-  private static readonly (ulong Container, ulong Position, uint Class)[] Containers = [
-    (2, 0x0, 0x0001), (3, 0x1, 0x0001), (4, 0xE, 0x0001), (5, 0x2, 0x4001), (6, 0x3, 0x4001),
-    (7, 0x4, 0x4001), (8, 0x5, 0x4001), (9, 0x6, 0x4001), (0xA, 0x7, 0x0001), (0xB, 0x8, 0x4200),
-    (0xC, 0x9, 0x4200), (0xD, 0xA, 0x2040), (0xE, 0xB, 0x2000), (0xF, 0xC, 0x2000), (0x10, 0xD, 0x2000),
-  ];
+  /// <summary>The containers in their order on disk, 15 containers (1 GiB disk): container 4 sits last.</summary>
+  private static readonly ulong[] Order15 = [2, 3, 5, 6, 7, 8, 9, 0xA, 0xB, 0xC, 0xD, 0xE, 0xF, 0x10, 4];
+
+  /// <summary>31 containers (2 GiB disk) and 63 (4 GiB disk): the first containers' order differs, the data containers follow.</summary>
+  private static readonly ulong[] Order31 = [2, 5, 0xA, 3, 6, 7, 8, 9, 0xB, 0xC, 0xD, .. DataContainers(31), 4];
+  private static readonly ulong[] Order63 = [2, 5, 6, 7, 8, 9, 0xA, 3, 0xB, 0xC, 0xD, .. DataContainers(63), 4];
+
+  private static IEnumerable<ulong> DataContainers(int containers) {
+    for (var c = 0xEUL; c < (ulong)containers + 2; ++c) yield return c;
+  }
+
+  /// <summary>A container's class: 1 for the boot, checkpoint, log-control and last containers, 0x4001 for the Small Allocator's and the log's, 0x4200 for the Container Allocator's, 0x2040 for container 0xD, 0x2000 for data.</summary>
+  private static uint ClassOf(ulong container) => container switch {
+    2 or 3 or 4 or 0xA => 0x0001,
+    >= 5 and <= 9 => 0x4001,
+    0xB or 0xC => 0x4200,
+    0xD => 0x2040,
+    _ => 0x2000,
+  };
 
   private static readonly Profile Clusters4K = new(
-    ClusterSize: 4096, PageSize: 16384, ClustersPerContainer: 0x4000, ContainerShift: 15,
+    ClusterSize: 4096, PageSize: 16384, ClustersPerContainer: 0x4000, ContainerShift: 15, ContainerOrder: Order15,
     CheckpointLcns: [0x9BC, 0x7350], LogControlClusters: 4, LongSelfChecksum: false, ChangeNumber: 0x10000000E,
     UpcaseRowBytes: 341, UpcaseLeafRows: [44, 42, 42, 42, 42, 42, 42, 42, 42, 7],
     // The upcase leaves of the two copies interleave: copy, copy, primary, primary, then alternating.
@@ -89,8 +120,20 @@ public static class RefsVolumeFormatter {
       ["refcount"] = 0x2000C, ["containerAllocator"] = 0x23000, ["medium"] = 0x23800,
     });
 
+  /// <summary>The 2 GiB disk's layout: 31 containers, its own checkpoints and Medium Allocator header words (0xC0, 0xC8, 0xD0).</summary>
+  private static readonly Profile Clusters4K31 = Clusters4K with {
+    ContainerOrder = Order31, CheckpointLcns = [0x13F8, 0xEE34], ChangeNumber = 0x10000000F,
+    MediumHeader = [(0x98, 0x1C0E4), (0xA0, 0x10000), (0xA8, 0x500), (0xB8, 0x8000), (0xC0, 0x80000011), (0xC8, 0x0000000740000000), (0xD0, 0x1110000)],
+  };
+
+  /// <summary>The 4 GiB disk's layout: 63 containers.</summary>
+  private static readonly Profile Clusters4K63 = Clusters4K with {
+    ContainerOrder = Order63, CheckpointLcns = [0x2874, 0x1E3F4], ChangeNumber = 0x10000000F,
+    MediumHeader = [(0x98, 0x1C0E4), (0xA0, 0x10000), (0xA8, 0x500), (0xB8, 0x8000), (0xC0, 0x80000011), (0xC8, 0x0000000F40000000), (0xD0, 0x1110000)],
+  };
+
   private static readonly Profile Clusters64K = new(
-    ClusterSize: 65536, PageSize: 65536, ClustersPerContainer: 0x400, ContainerShift: 11,
+    ClusterSize: 65536, PageSize: 65536, ClustersPerContainer: 0x400, ContainerShift: 11, ContainerOrder: Order15,
     CheckpointLcns: [0xBD, 0x752], LogControlClusters: 2, LongSelfChecksum: true, ChangeNumber: 0x10000000F,
     UpcaseRowBytes: 5461, UpcaseLeafRows: [13, 11, 3],
     UpcaseLeaves: [(8, 0x1C0A), (8, 0x1C0B), (7, 0x1C0C), (7, 0x1C0D), (8, 0x1C0E), (7, 0x1C0F)],
@@ -107,18 +150,19 @@ public static class RefsVolumeFormatter {
       ["medium"] = 0x2001,
     });
 
+  private static readonly Profile[] Profiles = [Clusters4K, Clusters4K31, Clusters4K63, Clusters64K];
+
   /// <summary>Writes a new, empty volume over <paramref name="target"/>; refuses (writing nothing) any other geometry.</summary>
   public static void Format(Stream target, RefsFormatOptions options) {
     ArgumentNullException.ThrowIfNull(target);
     ArgumentNullException.ThrowIfNull(options);
     if (!target.CanSeek || !target.CanWrite) throw new IOException("ReFS: the target must be seekable and writable.");
-    var profile = options.ClusterSize switch {
-      4096 => Clusters4K,
-      65536 => Clusters64K,
-      _ => throw new NotSupportedException("ReFS: volumes are made with 4 KiB or 64 KiB clusters."),
-    };
-    if (options.Bytes < Geometry || options.Bytes >= Geometry + (long)(profile.ClustersPerContainer * (ulong)profile.ClusterSize))
-      throw new NotSupportedException($"ReFS: only a volume of 15 containers (960 MiB) is made so far, from {Geometry} bytes up to one container more; the rest of a larger target stays unused, as Windows leaves it.");
+    if (options.ClusterSize is not (4096 or 65536))
+      throw new NotSupportedException("ReFS: volumes are made with 4 KiB or 64 KiB clusters.");
+    // The largest layout that fits; the rest of the target, under one container, stays unused as Windows leaves it.
+    var profile = Profiles.Where(p => p.ClusterSize == options.ClusterSize && p.Bytes <= options.Bytes && options.Bytes < p.Bytes + ContainerBytes)
+      .FirstOrDefault()
+      ?? throw new NotSupportedException($"ReFS: volumes are made of {string.Join(", ", Profiles.Where(p => p.ClusterSize == options.ClusterSize).Select(static p => $"{p.Containers} containers ({p.Bytes} bytes)"))}, each in a target of up to one 64 MiB container more.");
     if (options.Label.Length > 32) throw new ArgumentException("ReFS: the label is longer than 32 characters.", nameof(options));
     // Windows Server 2022 and 2025 found the cluster checksums of files written to a 64 KiB
     // integrity volume made this way corrupt (run 50727614918); no such volume was measured.
@@ -188,24 +232,23 @@ public static class RefsVolumeFormatter {
     private readonly List<(long Offset, byte[] Bytes)> _writes = [];
 
     private ulong ToVirtual(ulong physical) {
-      foreach (var (container, position, _) in Containers) {
-        var start = position * p.ClustersPerContainer;
-        if (physical >= start && physical < start + p.ClustersPerContainer)
-          return (container << p.ContainerShift) | (physical - start);
-      }
-      throw new InvalidOperationException($"ReFS: cluster 0x{physical:X} lies in no container.");
+      var position = physical / p.ClustersPerContainer;
+      if (position >= p.Containers) throw new InvalidOperationException($"ReFS: cluster 0x{physical:X} lies in no container.");
+      return (p.ContainerOrder[position] << p.ContainerShift) | (physical % p.ClustersPerContainer);
     }
 
     public void Build() {
-      var at = p.Pages;
+      // Page placement measured on the 1 GiB layout, moved to the same container offsets on this one.
+      var at = p.Pages.ToDictionary(static kv => kv.Key, kv => p.Place(kv.Value));
       var cpc = p.ClustersPerContainer;
-      // Page placement measured on the 1 GiB layout (physical first cluster of each page).
       var smallAllocator = this.Add(SystemRoot(0x22, at["small"], virtualAddress: false, nodeFlags: 0x600, schema: 0xE010, kind: 0xE010,
         header: Fields((0x80, p.BootTablesClusters + cpc))));
+      // The container table's header: one more than the containers (0x78), the cluster count per
+      // container (0x88), and 0xF at 0xA0 on every layout measured.
       var containerTable = this.Add(SystemRoot(0xB, at["containers"], virtualAddress: false, nodeFlags: 0x200, schema: 0xE0C0,
-        header: Fields((0x78, 0x10UL), (0x80, p.ContainerTableField80), (0x88, cpc), (0xA0, (ulong)Containers.Length))));
+        header: Fields((0x78, p.Containers + 1), (0x80, p.ContainerTableField80), (0x88, cpc), (0xA0, 0xFUL))));
       var containerTableCopy = this.Add(SystemRoot(0xC, at["containers2"], virtualAddress: false, nodeFlags: 0x200, schema: 0xE0C0,
-        header: Fields((0x78, 0x10UL), (0x80, p.ContainerTableField80), (0x88, cpc), (0xA0, (ulong)Containers.Length))));
+        header: Fields((0x78, p.Containers + 1), (0x80, p.ContainerTableField80), (0x88, cpc), (0xA0, 0xFUL))));
       var security = this.Add(ObjectRoot(0x530, at["security"], clock: 0xB, field18: 0, schema: 0x140, nodeOffset: 0x138));
       var volumeInfo = this.Add(ObjectRoot(0x500, at["volume"], clock: 0xA, field18: 0, schema: 0x150, nodeOffset: 0x138));
       var systemDirectory = this.Add(DirectoryRoot(0x520, at["system"], clock: 0x8, nodeOffsetFlags: 0x0001));
@@ -240,17 +283,17 @@ public static class RefsVolumeFormatter {
         header: Fields([(0x78, 2UL), (0x80, p.TotalClusters), .. p.MediumHeader.Select(static f => (f.Offset, f.Value))])));
 
       // Rows.
-      foreach (var (container, position, cls) in Containers) {
+      foreach (var container in p.ContainerOrder.Order()) {
         var value = new byte[p.ContainerRowBytes];
         W64(value, 0, container);
         W32(value, 0x0C, 1);
         W32(value, 0x10, 1);
-        W32(value, 0x14, cls);
+        W32(value, 0x14, ClassOf(container));
         W32(value, 0x18, (uint)cpc);
         value.AsSpan(0x20, 0x10).Fill(0xFF);
         W32(value, 0x4C, 1);
         // The container's first cluster and length close the row.
-        W64(value, p.ContainerRowBytes - 0x10, position * cpc);
+        W64(value, p.ContainerRowBytes - 0x10, p.StartOf(container));
         W64(value, p.ContainerRowBytes - 0x08, cpc);
         containerTable.Rows.Add(new Row(value[..0x10], value, KeyInValue: true));
         containerTableCopy.Rows.Add(new Row(value[..0x10], value.ToArray(), KeyInValue: true));
@@ -325,7 +368,7 @@ public static class RefsVolumeFormatter {
       // The upcase table: a name row, the entry count, then the 64 Ki code units in rows.
       var upcaseRows = UpcaseRows(p.UpcaseRowBytes);
       foreach (var (table, rootPage) in new[] { (8UL, upcaseCopy), (7UL, upcase) }) {
-        var placements = p.UpcaseLeaves.Where(l => l.Table == table).Select(static l => l.Physical).ToList();
+        var placements = p.UpcaseLeaves.Where(l => l.Table == table).Select(l => p.Place(l.Physical)).ToList();
         var taken = 0;
         for (var i = 0; i < placements.Count; ++i) {
           var leaf = this.Add(Leaf(table, placements[i], clock: 0));
@@ -358,7 +401,7 @@ public static class RefsVolumeFormatter {
       }
       foreach (var (table, rootPage) in new[] { (8UL, upcaseCopy), (7UL, upcase) }) {
         var children = new List<(byte[], Page)>();
-        var leaves = p.UpcaseLeaves.Where(l => l.Table == table).Select(l => this._pages[l.Physical]).ToList();
+        var leaves = p.UpcaseLeaves.Where(l => l.Table == table).Select(l => this._pages[p.Place(l.Physical)]).ToList();
         for (var i = 0; i < leaves.Count; ++i)
           children.Add((i == leaves.Count - 1 ? [] : leaves[i].Rows[^1].Key, leaves[i]));
         this._innerChildren[rootPage] = children;
@@ -527,26 +570,40 @@ public static class RefsVolumeFormatter {
       var used = this.Used();
       var (small, container, medium) = this._allocators;
       var cpc = p.ClustersPerContainer;
-      // The Medium Allocator: the whole volume; bands owned by the other tiers are compact rows.
-      // A bitmap row's last word is its allocated count (measured on both cluster sizes).
-      var first = this.BitmapRow(used, 0, cpc, 0x218, shortBitmap: false);
-      medium.Rows.Add(first);
-      medium.Rows.Add(this.BitmapRow(used, cpc, cpc, 0x218, shortBitmap: false));
-      medium.Rows.Add(CompactRow(2 * cpc, cpc, allocated: true));
-      medium.Rows.Add(CompactRow(3 * cpc, 4 * cpc, allocated: true));
-      medium.Rows.Add(this.BitmapRow(used, 7 * cpc, cpc, 0x218, shortBitmap: false));
-      medium.Rows.Add(CompactRow(8 * cpc, cpc, allocated: true));
-      medium.Rows.Add(CompactRow(9 * cpc, cpc, allocated: true));
-      medium.Rows.Add(this.BitmapRow(used, 10 * cpc, cpc, 0x218, shortBitmap: false, bitmapFlags: 0x0005));
-      medium.Rows.Add(CompactRow(11 * cpc, 3 * cpc, allocated: false));
-      medium.Rows.Add(this.BitmapRow(used, 14 * cpc, cpc, 0x218, shortBitmap: false));
+      // The Medium Allocator: the whole volume, one row per container in disk order, measured on
+      // every layout: a bitmap row for containers 2, 3, 0xA and 4 (flags 5 for container 0xD), an
+      // allocated compact row for the Small Allocator's container 5 and the Container Allocator's
+      // 0xB and 0xC, one allocated compact row over the log's containers 6..9, and one free compact
+      // row over the data containers. A bitmap row's last word is its allocated count.
+      Row? first = null;
+      for (var position = 0; position < p.ContainerOrder.Length;) {
+        var id = p.ContainerOrder[position];
+        var start = (ulong)position * cpc;
+        if (id is >= 6 and <= 9 or >= 0xE) {
+          // A run of log containers, or of data containers, is one compact row.
+          var log = id is >= 6 and <= 9;
+          var end = position;
+          while (end < p.ContainerOrder.Length && (p.ContainerOrder[end] is >= 6 and <= 9) == log && (log || p.ContainerOrder[end] >= 0xE)) ++end;
+          medium.Rows.Add(CompactRow(start, (ulong)(end - position) * cpc, allocated: log));
+          position = end;
+          continue;
+        }
+        var row = id switch {
+          5 or 0xB or 0xC => CompactRow(start, cpc, allocated: true),
+          0xD => this.BitmapRow(used, start, cpc, 0x218, shortBitmap: false, bitmapFlags: 0x0005),
+          _ => this.BitmapRow(used, start, cpc, 0x218, shortBitmap: false),
+        };
+        first ??= row;
+        medium.Rows.Add(row);
+        ++position;
+      }
       // The Small Allocator: the boot tables (three pages from 0x24) and container 5's band, physically addressed.
       small.Rows.Add(this.BitmapRow(used, 0x24, p.BootTablesClusters, 0x118, shortBitmap: true, tail: 0));
-      small.Rows.Add(this.BitmapRow(used, 2 * cpc, cpc, 0x118, shortBitmap: false, tail: 0));
-      // The Container Allocator: the band holding the allocator and refcount pages; its first
-      // row's last word repeats the Medium Allocator's first row's allocated count.
-      container.Rows.Add(this.BitmapRow(used, 8 * cpc, cpc, 0x118, shortBitmap: false, tail: R16(first.Value, 0x16)));
-      container.Rows.Add(this.BitmapRow(used, 9 * cpc, cpc, 0x118, shortBitmap: false, tail: 0));
+      small.Rows.Add(this.BitmapRow(used, p.StartOf(5), cpc, 0x118, shortBitmap: false, tail: 0));
+      // The Container Allocator: containers 0xB and 0xC, holding the allocator and refcount pages;
+      // its first row's last word repeats the Medium Allocator's first row's allocated count.
+      container.Rows.Add(this.BitmapRow(used, p.StartOf(0xB), cpc, 0x118, shortBitmap: false, tail: R16(first!.Value, 0x16)));
+      container.Rows.Add(this.BitmapRow(used, p.StartOf(0xC), cpc, 0x118, shortBitmap: false, tail: 0));
       // Free counts in the allocator headers (u64 at 0x88).
       foreach (var allocator in new[] { small, container, medium })
         W64(allocator.Header, 0x88 - 0x54, allocator.Rows.Aggregate(0UL, (sum, r) => sum + FreeOf(r.Value)));
@@ -590,7 +647,8 @@ public static class RefsVolumeFormatter {
       var value = new byte[0x18];
       W64(value, 0, start);
       W64(value, 8, length);
-      W16(value, 0x10, allocated ? (ushort)0 : (ushort)length);
+      // The free count saturates (0xFFFF for the 0x4C000 free clusters of the 2 GiB layout).
+      W16(value, 0x10, allocated ? (ushort)0 : (ushort)Math.Min(length, 0xFFFF));
       W16(value, 0x12, 2);
       W16(value, 0x14, 0x200);
       W16(value, 0x16, allocated ? (ushort)0xFFFF : (ushort)0);
@@ -700,7 +758,7 @@ public static class RefsVolumeFormatter {
       "ReFS"u8.CopyTo(vbr.AsSpan(3));
       "FSRS"u8.CopyTo(vbr.AsSpan(0x10));
       W16(vbr, 0x14, 0x200);
-      W64(vbr, 0x18, (ulong)(Geometry / 512));
+      W64(vbr, 0x18, (ulong)(p.Bytes / 512));
       W32(vbr, 0x20, 512);
       W32(vbr, 0x24, (uint)(p.ClusterSize / 512));
       vbr[0x28] = 3;
@@ -710,7 +768,7 @@ public static class RefsVolumeFormatter {
       W64(vbr, 0x40, p.ClustersPerContainer * (ulong)p.ClusterSize);
       W16(vbr, 0x16, RefsVolumeHeader.ComputeVbrChecksum(vbr));
       this._writes.Add((0, vbr));
-      this._writes.Add((Geometry - 512, vbr));
+      this._writes.Add((p.Bytes - 512, vbr));
     }
   }
 
