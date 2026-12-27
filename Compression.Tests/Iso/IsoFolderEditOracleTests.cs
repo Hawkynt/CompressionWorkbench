@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using System.Text;
 using Compression.Registry;
+using Compression.Tests.Support;
 using FileSystem.Iso;
 
 namespace Compression.Tests.Iso;
@@ -113,7 +114,7 @@ public sealed class IsoFolderEditOracleTests {
     File.WriteAllText(scriptPath, string.Join('\n', script) + "\n");
     var unpack = string.Join(" && ", trees.Select(t =>
       $"mkdir -p {Q(Path.Combine(this._dir, t.Item1))} && tar -xf {Q(Path.Combine(this._dir, t.Item1 + ".tar"))} -C {Q(Path.Combine(this._dir, t.Item1))}"));
-    var kernel = FsInteropToolbox.RunWsl($"{ApplianceEnv} timeout 900 guestfish -a {U(image)} -f {U(scriptPath)} 2>&1 && {unpack}");
+    var kernel = LibguestfsAppliance.Run($"{ApplianceEnv} timeout 900 guestfish -a {U(image)} -f {U(scriptPath)} 2>&1 && {unpack}");
     Assert.That(kernel.ExitCode, Is.Zero, $"isofs through guestfish:\n{kernel.StdOut}{kernel.StdErr}");
 
     Assert.Multiple(() => {
@@ -199,7 +200,7 @@ public sealed class IsoFolderEditOracleTests {
     if (!FsInteropToolbox.WslAvailable) Assert.Ignore("WSL not available.");
     foreach (var tool in new[] { "guestfish", "xorriso", "isoinfo" })
       if (!FsInteropToolbox.WslHasTool(tool)) Assert.Ignore($"'{tool}' not available in WSL.");
-    _capable ??= FsInteropToolbox.RunWsl(ApplianceEnv + " d=$(mktemp -d); truncate -s 1M $d/p.img; " +
+    _capable ??= LibguestfsAppliance.Run(ApplianceEnv + " d=$(mktemp -d); truncate -s 1M $d/p.img; " +
       "printf 'run\\nmkfs ext2 /dev/sda\\nmount /dev/sda /\\nls /\\numount /\\n' | timeout 600 guestfish -a $d/p.img 2>&1; " + FsInteropToolbox.RemoveScratch("$d"))
       .StdOut.Contains("lost+found", StringComparison.Ordinal);
     if (_capable != true) Assert.Ignore("the libguestfs appliance does not start here (no kernel image or no KVM).");

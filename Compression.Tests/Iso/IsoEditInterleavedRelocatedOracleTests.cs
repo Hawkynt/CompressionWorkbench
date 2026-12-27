@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Compression.Registry;
+using Compression.Tests.Support;
 using FileSystem.Iso;
 
 namespace Compression.Tests.Iso;
@@ -94,7 +95,7 @@ public sealed class IsoEditInterleavedRelocatedOracleTests {
   private static string Guestfish(string image, string dir, params string[] commands) {
     var script = Path.Combine(dir, "gf.txt");
     File.WriteAllText(script, string.Join('\n', new[] { "run" }.Concat(commands)) + "\n");
-    var r = FsInteropToolbox.RunWsl($"{ApplianceEnv} timeout 600 guestfish -a {U(image)} -f {U(script)} 2>&1");
+    var r = LibguestfsAppliance.Run($"{ApplianceEnv} timeout 600 guestfish -a {U(image)} -f {U(script)} 2>&1");
     var output = r.StdOut + r.StdErr;
     Assert.That(r.ExitCode, Is.Zero, output);
     return output;
@@ -340,7 +341,7 @@ public sealed class IsoEditInterleavedRelocatedOracleTests {
 
   private static void RequireAppliance() {
     RequireTool("guestfish");
-    _capable ??= FsInteropToolbox.RunWsl(ApplianceEnv + " d=$(mktemp -d); truncate -s 1M $d/p.img; " +
+    _capable ??= LibguestfsAppliance.Run(ApplianceEnv + " d=$(mktemp -d); truncate -s 1M $d/p.img; " +
       "printf 'run\\nmkfs ext2 /dev/sda\\nmount /dev/sda /\\nls /\\numount /\\n' | timeout 600 guestfish -a $d/p.img 2>&1; " + FsInteropToolbox.RemoveScratch("$d"))
       .StdOut.Contains("lost+found", StringComparison.Ordinal);
     if (_capable != true) Assert.Ignore("the libguestfs appliance does not start here (no kernel image or no KVM).");

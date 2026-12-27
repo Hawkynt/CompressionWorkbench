@@ -1,5 +1,6 @@
 using System.Text;
 using Compression.Registry;
+using Compression.Tests.Support;
 using FileSystem.Svr4Bfs;
 
 namespace Compression.Tests.Svr4Bfs;
@@ -128,7 +129,7 @@ public sealed class Svr4BfsKernelMountTests {
 
     var script = Path.Combine(this._tmpDir, $"gf_{Guid.NewGuid():N}.txt");
     File.WriteAllText(script, string.Join('\n', ["run", .. commands]) + "\n");
-    var r = FsInteropToolbox.RunWsl($"{ApplianceEnv} timeout 600 guestfish -a {Unquoted(img)} -f {Unquoted(script)} 2>&1");
+    var r = LibguestfsAppliance.Run($"{ApplianceEnv} timeout 600 guestfish -a {Unquoted(img)} -f {Unquoted(script)} 2>&1");
     Assert.That(r.ExitCode, Is.Zero, $"kernel mount through guestfish:\n{r.StdOut}{r.StdErr}");
 
     var listed = r.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -157,7 +158,7 @@ public sealed class Svr4BfsKernelMountTests {
   }
 
   private static bool ProbeKernel() {
-    var r = FsInteropToolbox.RunWsl(
+    var r = LibguestfsAppliance.Run(
       ApplianceEnv + " d=$(mktemp -d); truncate -s 64K $d/p.img; mkfs.bfs $d/p.img >/dev/null 2>&1; " +
       "printf 'run\\nmount-vfs \"\" bfs /dev/sda /\\nwrite /probe ok\\nls /\\numount /\\n' | timeout 600 guestfish -a $d/p.img 2>&1; " + FsInteropToolbox.RemoveScratch("$d"));
     return r.StdOut.Contains("probe", StringComparison.Ordinal);

@@ -4,6 +4,7 @@ using System.Formats.Tar;
 using System.Security.Cryptography;
 using System.Text;
 using Compression.Registry;
+using Compression.Tests.Support;
 using FileSystem.Ocfs2;
 
 namespace Compression.Tests.Ocfs2;
@@ -546,7 +547,7 @@ public sealed class Ocfs2KernelMountTests {
   private (int ExitCode, string Output) Guestfish(string img, string[] commands) {
     var script = Path.Combine(this._tmpDir, $"gf_{Guid.NewGuid():N}.txt");
     File.WriteAllText(script, string.Join('\n', ["run", .. commands]) + "\n");
-    var r = FsInteropToolbox.RunWsl($"{ApplianceEnv} timeout 600 guestfish -a {Unquoted(img)} -f {Unquoted(script)} 2>&1");
+    var r = LibguestfsAppliance.Run($"{ApplianceEnv} timeout 600 guestfish -a {Unquoted(img)} -f {Unquoted(script)} 2>&1");
     return (r.ExitCode, r.StdOut + r.StdErr);
   }
 
@@ -581,7 +582,7 @@ public sealed class Ocfs2KernelMountTests {
   }
 
   private static bool ProbeKernel() {
-    var r = FsInteropToolbox.RunWsl(
+    var r = LibguestfsAppliance.Run(
       ApplianceEnv + " d=$(mktemp -d); truncate -s 32M $d/p.img; " +
       "mkfs.ocfs2 -q -M local -b 4096 -C 4096 -N 1 --force $d/p.img >/dev/null 2>&1; " +
       "printf 'run\\nmount-vfs \"\" ocfs2 /dev/sda /\\nls /\\numount /\\n' | timeout 600 guestfish -a $d/p.img 2>&1; " + FsInteropToolbox.RemoveScratch("$d"));

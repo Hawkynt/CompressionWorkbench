@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using System.Text;
+using Compression.Tests.Support;
 using FileSystem.Iso;
 
 namespace Compression.Tests.Iso;
@@ -72,7 +73,7 @@ public sealed class IsoRockRidgeExtensionOracleTests {
       "ls /",
       "umount /",
     }) + "\n");
-    var r = FsInteropToolbox.RunWsl($"{ApplianceEnv} timeout 600 guestfish -a {U(image)} -f {U(script)} 2>&1");
+    var r = LibguestfsAppliance.Run($"{ApplianceEnv} timeout 600 guestfish -a {U(image)} -f {U(script)} 2>&1");
     var output = r.StdOut + r.StdErr;
     Assert.That(r.ExitCode, Is.Zero, output);
     var lines = output.Split('\n').Select(l => l.Trim()).ToList();
@@ -216,7 +217,7 @@ public sealed class IsoRockRidgeExtensionOracleTests {
 
   private static void RequireAppliance() {
     RequireTool("guestfish");
-    _capable ??= FsInteropToolbox.RunWsl(ApplianceEnv + " d=$(mktemp -d); truncate -s 1M $d/p.img; " +
+    _capable ??= LibguestfsAppliance.Run(ApplianceEnv + " d=$(mktemp -d); truncate -s 1M $d/p.img; " +
       "printf 'run\\nmkfs ext2 /dev/sda\\nmount /dev/sda /\\nls /\\numount /\\n' | timeout 600 guestfish -a $d/p.img 2>&1; " + FsInteropToolbox.RemoveScratch("$d"))
       .StdOut.Contains("lost+found", StringComparison.Ordinal);
     if (_capable != true) Assert.Ignore("the libguestfs appliance does not start here (no kernel image or no KVM).");

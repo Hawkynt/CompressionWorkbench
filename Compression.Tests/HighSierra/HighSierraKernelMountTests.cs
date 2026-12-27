@@ -1,4 +1,5 @@
 using Compression.Registry;
+using Compression.Tests.Support;
 using FileSystem.HighSierra;
 
 namespace Compression.Tests.HighSierra;
@@ -65,7 +66,7 @@ public sealed class HighSierraKernelMountTests {
     var tar = Path.Combine(outDir, "k.tar");
     var script = Path.Combine(this._tmpDir, "gf.txt");
     File.WriteAllText(script, string.Join('\n', "run", "mount-vfs ro iso9660 /dev/sda /", "find /", $"tar-out / {Unquoted(tar)}", "umount /") + "\n");
-    var r = FsInteropToolbox.RunWsl($"{ApplianceEnv} timeout 600 guestfish -a {Unquoted(img)} -f {Unquoted(script)} 2>&1 " +
+    var r = LibguestfsAppliance.Run($"{ApplianceEnv} timeout 600 guestfish -a {Unquoted(img)} -f {Unquoted(script)} 2>&1 " +
                                     $"&& mkdir -p {Unquoted(outDir)}/x && tar -xf {Unquoted(tar)} -C {Unquoted(outDir)}/x");
     Assert.That(r.ExitCode, Is.Zero, $"isofs mount through guestfish:\n{r.StdOut}{r.StdErr}");
 
@@ -93,7 +94,7 @@ public sealed class HighSierraKernelMountTests {
   private static void RequireAppliance() {
     if (!FsInteropToolbox.WslAvailable || !FsInteropToolbox.WslHasTool("guestfish"))
       Assert.Ignore("'guestfish' not available (install libguestfs-tools).");
-    _capable ??= FsInteropToolbox.RunWsl(ApplianceEnv + " d=$(mktemp -d); truncate -s 1M $d/p.img; " +
+    _capable ??= LibguestfsAppliance.Run(ApplianceEnv + " d=$(mktemp -d); truncate -s 1M $d/p.img; " +
       "printf 'run\\nmkfs ext2 /dev/sda\\nmount /dev/sda /\\nls /\\numount /\\n' | timeout 600 guestfish -a $d/p.img 2>&1; " + FsInteropToolbox.RemoveScratch("$d"))
       .StdOut.Contains("lost+found", StringComparison.Ordinal);
     if (_capable != true)
