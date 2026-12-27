@@ -114,9 +114,16 @@ internal static class GroestlCore {
       state[i] ^= (byte)(p[i] ^ q[i]);
   }
 
+  // Static arrays, not spans over constants: the older target frameworks build such a span through
+  // RuntimeHelpers, which FrameworkExtensions.Backports also declares, and the compiler fails on the clash.
+  private static readonly int[] ShiftsP512 = [0,1,2,3,4,5,6,7];
+  private static readonly int[] ShiftsP1024 = [0,1,2,3,4,5,6,11];
+  private static readonly int[] ShiftsQ512 = [1,3,5,7,0,2,4,6];
+  private static readonly int[] ShiftsQ1024 = [1,3,5,11,0,2,4,6];
+
   private static void PermuteP(byte[] state, int columns) {
     var rounds = columns == 8 ? 10 : 14;
-    ReadOnlySpan<int> shifts = columns == 8 ? [0,1,2,3,4,5,6,7] : [0,1,2,3,4,5,6,11];
+    ReadOnlySpan<int> shifts = columns == 8 ? ShiftsP512 : ShiftsP1024;
     for (var round = 0; round < rounds; ++round) {
       for (var column = 0; column < columns; ++column)
         state[column * 8] ^= (byte)((column << 4) ^ round);
@@ -128,7 +135,7 @@ internal static class GroestlCore {
 
   private static void PermuteQ(byte[] state, int columns) {
     var rounds = columns == 8 ? 10 : 14;
-    ReadOnlySpan<int> shifts = columns == 8 ? [1,3,5,7,0,2,4,6] : [1,3,5,11,0,2,4,6];
+    ReadOnlySpan<int> shifts = columns == 8 ? ShiftsQ512 : ShiftsQ1024;
     for (var round = 0; round < rounds; ++round) {
       for (var column = 0; column < columns; ++column) {
         var baseOffset = column * 8;
