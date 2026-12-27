@@ -40,7 +40,8 @@ function Copy-Partition([string] $Vhd, [long] $Offset, [long] $Length, [string] 
     $buffer = New-Object byte[] (4MB)
     $left = $Length
     while ($left -gt 0) {
-      $n = $src.Read($buffer, 0, [Math]::Min($buffer.Length, $left))
+      # [long] both: a partition over 2 GiB does not fit the Int32 overload.
+      $n = $src.Read($buffer, 0, [int][Math]::Min([long]$buffer.Length, [long]$left))
       if ($n -le 0) { throw 'short read' }
       $dst.Write($buffer, 0, $n); $left -= $n
     }
