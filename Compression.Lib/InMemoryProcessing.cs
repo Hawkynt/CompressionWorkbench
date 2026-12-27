@@ -9,11 +9,11 @@ namespace Compression.Lib;
 /// for larger images.
 /// </summary>
 /// <remarks>
-/// <para>Small images (the common case) are read, rebuilt and written back
-/// entirely in RAM: extracted entries are fed back as
+/// <para>The files of small images (the common case) are held entirely in RAM:
+/// extracted entries are fed back as
 /// <see cref="ArchiveInputInfo.InMemory"/> inputs, so a conversion never has to
-/// spill the contents to a temporary directory on disk. The rebuilt bytes are
-/// committed with <see cref="AtomicFileWriter.WriteAllBytesAtomic"/>
+/// spill the contents to a temporary directory on disk. The rebuilt image is
+/// committed with <see cref="AtomicFileWriter.WriteAtomic"/>
 /// (temp-file + rename) so a crash mid-write never corrupts the target.</para>
 /// <para>The threshold is configurable so tests can exercise the in-memory path
 /// with tiny images (e.g. 128 KiB) while production keeps a large ceiling
@@ -50,15 +50,17 @@ public static class InMemoryProcessing {
   }
 
   /// <summary>
-  /// Reconfigures/converts an archive in memory: builds a fresh image from the
+  /// Reconfigures/converts an archive: builds a fresh image from the
   /// already-extracted in-memory <paramref name="inputs"/> via the target
-  /// <paramref name="creatable"/>, then commits it to <paramref name="targetPath"/>
+  /// <paramref name="creatable"/> and commits it to <paramref name="targetPath"/>
   /// atomically (temp-file + rename). No temporary extraction directory is used.
+  /// The image goes straight into the temp file: a small source can still need a
+  /// large volume (HAMMER starts at 1 GB), and past 2 GB no array could hold it.
   /// </summary>
   public static void RebuildToFileAtomic(
       string targetPath, IArchiveCreatable creatable,
       IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options) {
-    var bytes = BuildInMemory(creatable, inputs, options);
-    AtomicFileWriter.WriteAllBytesAtomic(targetPath, bytes);
+    ArgumentNullException.ThrowIfNull(creatable);
+    AtomicFileWriter.WriteAtomic(targetPath, output => creatable.Create(output, inputs, options));
   }
 }

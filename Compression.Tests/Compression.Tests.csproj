@@ -20,6 +20,10 @@
     <EmbeddedResource Include="ExePackers/DietDataVectors/*.diet;ExePackers/DietDataVectors/*.bin">
       <LogicalName>DietDataVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- pack200 archives and the digests of what unpack200 makes of them; see Pack200/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Pack200/ReferenceVectors/*.pack;Pack200/ReferenceVectors/*.pack.gz;Pack200/ReferenceVectors/unpack200.txt">
+      <LogicalName>Pack200Vectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Test-program builds and the courgette tool's patches between them; see Courgette/Vectors/README.md. -->
     <EmbeddedResource Include="Courgette/Vectors/*.exe;Courgette/Vectors/*.v1;Courgette/Vectors/*.v2;Courgette/Vectors/*.courgette;Courgette/Vectors/*.bsdiff">
       <LogicalName>CourgetteVectors.%(Filename)%(Extension)</LogicalName>
@@ -705,6 +709,10 @@
     <!-- Real IT modules with compressed samples plus libxmp's PCM digests; see Codecs/TrackerXmIt/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Codecs\TrackerXmIt\ReferenceVectors\*.it;Codecs\TrackerXmIt\ReferenceVectors\*.mptm;Codecs\TrackerXmIt\ReferenceVectors\*.sha256.txt">
       <LogicalName>ItVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <!-- LUKS volumes cryptsetup formatted with Serpent, Twofish and Camellia; see Luks/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Luks\ReferenceVectors\*.luks.gz">
+      <LogicalName>Luks.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- XAR archives libarchive's bsdtar wrote with each encoding; see Xar/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Xar\ReferenceVectors\*.xar">

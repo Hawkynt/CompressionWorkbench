@@ -134,7 +134,112 @@ public class LuksTests {
 
   [Test]
   public void GivenAnUnsupportedCipher_WhenConstructing_ThenNotSupported()
-    => Assert.Throws<NotSupportedException>(() => new LuksCipher("serpent", "xts-plain64", new byte[64]));
+    => Assert.Throws<NotSupportedException>(() => new LuksCipher("anubis", "xts-plain64", new byte[64]));
+
+  /// <summary>
+  /// SHA-256 of 8 KiB encrypted from IV sector 0x1_0000_0005 on, as libgcrypt 1.12.5 (every row) and
+  /// the Linux 7.3 kernel's crypto API (the XTS rows) encrypt it; see ReferenceVectors/README.md.
+  /// </summary>
+  [TestCase("aes", "xts-plain64", 64, 512, "d4555ead547f9b1fdc66eb433b661cb21f8edd4bcbe3ca96474c7edb4fc8817e")]
+  [TestCase("aes", "xts-plain64", 64, 4096, "424c6139b6deadec5f2dee195d5289d92dae9ebe391764e7eae7231d3116db53")]
+  [TestCase("aes", "xts-plain", 32, 512, "da6126105ecff4c6f0305b4784412cc36da087d11a96b0902dd9a34e66f2c460")]
+  [TestCase("aes", "cbc-essiv:sha256", 32, 512, "10bdfee3c30f9127ee6188e96a0cae3726d8c6e4b2c35529f836c718140cb248")]
+  [TestCase("aes", "cbc-plain64", 16, 4096, "fbe7ce076457715fb2175235be9db061727895a5f933d1592e4dc455e4f5676e")]
+  [TestCase("aes", "cbc-plain", 24, 512, "c74798c952ac8f1bfe086612f1560e6f24abb26d14b2817d1ccf1529e879ed36")]
+  [TestCase("serpent", "xts-plain64", 64, 512, "8e91900c1fc7bea324666733ea016e5a1d6040e4be75d332f3633312bc494c4e")]
+  [TestCase("serpent", "xts-plain64", 64, 4096, "d8862b6ac668595c8a7d77f9718b05083304d4eb28ffed0e2c80e15f717941c5")]
+  [TestCase("serpent", "xts-plain", 32, 512, "57065cd143ad498bba4ac76306a09b7431080e668daf2101b85decb038e599ec")]
+  [TestCase("serpent", "cbc-essiv:sha256", 32, 512, "e22f78eae5dfbac696d7cfb0559fd3fe1c080aaf5b046a654780f5dbd8cb4582")]
+  [TestCase("serpent", "cbc-plain64", 16, 4096, "3e51bfe9e54850bda6e43aa464b76d5ad1cdb80cda27ed5e039879134223db76")]
+  [TestCase("serpent", "cbc-plain", 24, 512, "a26f61cf9d6f9930e4f844381999affedb4476b510eeb558f18ce74701bc1b89")]
+  [TestCase("twofish", "xts-plain64", 64, 512, "16cdf56ab28a9f24f75f274d97487864cea20ec2df01e8ce54b2f66aad446c67")]
+  [TestCase("twofish", "xts-plain64", 64, 4096, "52b3f7f860247ac026999e67a9d45aad316cf8d8c226f924454cf2240ab1c626")]
+  [TestCase("twofish", "xts-plain", 32, 512, "e0a65e4e01ce7b49ca304c04cc9cfe3aa2fdfc25660d04c35b1cbfdb8df06ac2")]
+  [TestCase("twofish", "cbc-essiv:sha256", 32, 512, "3ce55738e45a813c2fd1d5dcb187326e412d03b76b173488cba1cd5beea64cb8")]
+  [TestCase("twofish", "cbc-plain64", 16, 4096, "b3a35483154ffd5ce6b19c4c3ae14867e3f60d5b56d752f37ff9033c27b9c993")]
+  [TestCase("twofish", "cbc-plain", 32, 512, "9ff63fd4f8fca88f4d6714ade243d15ace080dcde9e6bba8ce60e4728b8912fb")]
+  [TestCase("camellia", "xts-plain64", 64, 512, "b3e4b8e1023e87779120bb6ced9864cf6406b57ec735ad9b74ecd815810b9b21")]
+  [TestCase("camellia", "xts-plain64", 64, 4096, "74c04b4e3eeacdd234f7e434b653aa31fc3222ff98999101a69d654f09e3721c")]
+  [TestCase("camellia", "xts-plain", 32, 512, "708fb1f397de5374309d67711272f89d54f05402a6ec762130813519da9922a7")]
+  [TestCase("camellia", "cbc-essiv:sha256", 32, 512, "f5fb88807d4649a1a84d2b745a5d7d2044c295deda9fe44bd484b3a8ce69cf49")]
+  [TestCase("camellia", "cbc-plain64", 16, 4096, "c47bce473802a613b3dd20ac33f2dcf1322fdbbf3a1862edb70674da02802e3a")]
+  [TestCase("camellia", "cbc-plain", 24, 512, "99600124e0fbd9c82b1e556688b165ff6e0dd459d02a6a7e7a6ca0fad3819b09")]
+  public void GivenLibgcryptAndKernelOutput_WhenWeEncryptAndDecrypt_ThenBothDirectionsMatch(string cipher, string mode, int keyBytes, int sectorSize, string sha256) {
+    var key = Enumerable.Range(0, keyBytes).Select(static i => (byte)(i * 7 + 3)).ToArray();
+    var plain = Enumerable.Range(0, 8192).Select(static i => (byte)(i * i + i / 256)).ToArray();
+    var data = (byte[])plain.Clone();
+    using var c = new LuksCipher(cipher, mode, key);
+    c.Encrypt(data, 0x1_0000_0005, sectorSize);
+    Assert.That(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(data)), Is.EqualTo(sha256));
+    c.Decrypt(data, 0x1_0000_0005, sectorSize);
+    Assert.That(data, Is.EqualTo(plain));
+  }
+
+  private static byte[] Reference(string name) {
+    using var s = typeof(LuksTests).Assembly.GetManifestResourceStream($"Luks.{name}.luks.gz")!;
+    using var gz = new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionMode.Decompress);
+    using var ms = new MemoryStream();
+    gz.CopyTo(ms);
+    return ms.ToArray();
+  }
+
+  /// <summary>Volumes cryptsetup 2.8.9 formatted, their payload encrypted by the kernel; see ReferenceVectors/README.md.</summary>
+  [TestCase("serpent-ripemd160", 1, "serpent")]
+  [TestCase("twofish-whirlpool", 1, "twofish")]
+  [TestCase("camellia-sha512", 2, "camellia")]
+  public void GivenACryptsetupReferenceVolume_WhenOpened_ThenThePayloadMatches(string name, int version, string cipher) {
+    var image = Reference(name);
+    var volume = LuksVolume.Read(new MemoryStream(image));
+    Assert.That((volume.Version, volume.Cipher, volume.CipherMode), Is.EqualTo((version, cipher, "xts-plain64")));
+    Assert.That(Decrypt(image, "cwb reference passphrase"), Is.EqualTo(Enumerable.Range(0, 8192).Select(static i => (byte)(i * 31 + (i >> 8) * 7)).ToArray()));
+    Assert.Throws<InvalidDataException>(() => Decrypt(image, "another passphrase"));
+  }
+
+  [Test]
+  public void GivenEachCipherAndVersion_WhenCreatedThroughTheDescriptor_ThenItsHeaderNamesItAndThePayloadComesBack(
+      [Values("aes", "serpent", "twofish", "camellia")] string cipher, [Values("1", "2")] string version, [Values] bool byMethod) {
+    var payload = SamplePayload(8, 9);
+    var options = new FormatCreateOptions(byMethod ? $"{cipher}-xts-plain64" : null) {
+      Password = "pw", FormatSpecific = new() { ["Iterations"] = "1000", ["Version"] = version },
+    };
+    if (!byMethod) options.FormatSpecific["Cipher"] = cipher;
+    using var ms = new MemoryStream();
+    new LuksFormatDescriptor().Create(ms, [ArchiveInputInfo.InMemory("volume.img", payload)], options);
+    var volume = LuksVolume.Read(ms);
+    Assert.That((volume.Version.ToString(), volume.Cipher, volume.KeySlots[0].Cipher), Is.EqualTo((version, cipher, cipher)));
+    Assert.That(Decrypt(ms.ToArray(), "pw"), Is.EqualTo(payload));
+  }
+
+  [Test]
+  public void GivenAnUnknownCipher_WhenCreating_ThenRefusedBeforeAnythingIsWritten() {
+    using var ms = new MemoryStream();
+    var options = new FormatCreateOptions { Password = "pw", FormatSpecific = new() { ["Cipher"] = "anubis" } };
+    Assert.Throws<ArgumentException>(() => new LuksFormatDescriptor().Create(ms, [ArchiveInputInfo.InMemory("volume.img", new byte[512])], options));
+    Assert.That(ms.Length, Is.Zero);
+  }
+
+  [TestCase("0000")]
+  [TestCase("9999")]
+  public void GivenALuks2SectorSizeNoKernelUses_WhenRead_ThenInvalidData(string size) {
+    var image = Reference("camellia-sha512");
+    var json = System.Text.Encoding.ASCII.GetString(image, 4096, 12288);
+    var at = json.IndexOf("\"sector_size\":4096", StringComparison.Ordinal);
+    Assert.That(at, Is.Positive);
+    System.Text.Encoding.ASCII.GetBytes(size == "0000" ? "   0" : size).CopyTo(image, 4096 + at + "\"sector_size\":".Length);
+    image.AsSpan(448, 64).Clear();
+    System.Security.Cryptography.SHA256.HashData(image.AsSpan(0, 16384)).CopyTo(image, 448);
+    Assert.That(() => LuksVolume.Read(new MemoryStream(image)), Throws.TypeOf<InvalidDataException>().With.Message.Contains("sector size"));
+  }
+
+  [TestCase(8, "anubis")]
+  [TestCase(72, "tiger")]
+  public void GivenAKeySlotWeCannotOpen_WhenUnlocking_ThenItIsUnsupportedRatherThanAWrongPassphrase(int field, string name) {
+    var image = Create(SamplePayload(1, 10), "pw");
+    image.AsSpan(field, 32).Clear();
+    System.Text.Encoding.ASCII.GetBytes(name).CopyTo(image, field);
+    using var s = new MemoryStream(image);
+    Assert.That(() => LuksVolume.Read(s).TryUnlock(s, "pw"), Throws.TypeOf<NotSupportedException>().With.Message.Contains(name));
+  }
 }
 
 /// <summary>
@@ -193,17 +298,21 @@ public class LuksExternalConformanceTests {
     return FsInteropToolbox.WinToWsl(p);
   }
 
-  [Test]
-  public void GivenOurLuks1Volume_WhenCryptsetupOpensIt_ThenItsMappingIsOurPlaintext() {
+  [TestCase("aes", "sha256")]
+  [TestCase("serpent", "ripemd160")]
+  [TestCase("twofish", "whirlpool")]
+  [TestCase("camellia", "sha512")]
+  public void GivenOurLuks1Volume_WhenCryptsetupOpensIt_ThenItsMappingIsOurPlaintext(string cipher, string hash) {
     RequireCryptsetup();
     var payload = LuksTests.SamplePayload(256, 11);
     var image = Path.Combine(this._tmp, "ours.luks");
-    File.WriteAllBytes(image, LuksTests.Create(payload, Passphrase));
+    using (var fs = File.Create(image))
+      LuksVolume.WriteLuks1(fs, payload, Passphrase, 1000, hash, cipher: cipher);
     var wslImage = FsInteropToolbox.WinToWsl(image);
 
     var dump = Run($"cryptsetup luksDump {wslImage}");
     Assert.That(dump.ExitCode, Is.EqualTo(0), "luksDump refused our header");
-    Assert.That(dump.StdOut, Does.Contain("Version:").And.Contain("aes"));
+    Assert.That(dump.StdOut, Does.Contain("Version:").And.Contain(cipher).And.Contain(hash));
     var test = Run($"cryptsetup open --test-passphrase --key-file {this.PassFile()} {wslImage}");
     Assert.That(test.ExitCode, Is.EqualTo(0), "cryptsetup does not accept our key slot");
 
@@ -213,19 +322,22 @@ public class LuksExternalConformanceTests {
     Assert.That(File.ReadAllBytes(outFile), Is.EqualTo(payload));
   }
 
-  [TestCase("pbkdf2")]
-  [TestCase("argon2id")]
-  public void GivenOurLuks2Volume_WhenCryptsetupOpensIt_ThenItsMappingIsOurPlaintext(string kdf) {
+  [TestCase("pbkdf2", "aes")]
+  [TestCase("argon2id", "aes")]
+  [TestCase("pbkdf2", "serpent")]
+  [TestCase("argon2id", "twofish")]
+  [TestCase("pbkdf2", "camellia")]
+  public void GivenOurLuks2Volume_WhenCryptsetupOpensIt_ThenItsMappingIsOurPlaintext(string kdf, string cipher) {
     RequireCryptsetup();
     var payload = LuksTests.SamplePayload(256, 12);
     var image = Path.Combine(this._tmp, "ours2.luks");
     using (var fs = File.Create(image))
-      LuksVolume.WriteLuks2(fs, payload, Passphrase, kdf == "pbkdf2" ? LuksKdf.Pbkdf2(1000) : LuksKdf.Argon2id(2, 8192, 2), label: "cwb", digestIterations: 1000);
+      LuksVolume.WriteLuks2(fs, payload, Passphrase, kdf == "pbkdf2" ? LuksKdf.Pbkdf2(1000) : LuksKdf.Argon2id(2, 8192, 2), label: "cwb", digestIterations: 1000, cipher: cipher);
     var wslImage = FsInteropToolbox.WinToWsl(image);
 
     var dump = Run($"cryptsetup luksDump {wslImage}");
     Assert.That(dump.ExitCode, Is.EqualTo(0), "luksDump refused our LUKS2 header");
-    Assert.That(dump.StdOut, Does.Match(@"Version:\s+2").And.Contain(kdf).And.Contain("cwb"));
+    Assert.That(dump.StdOut, Does.Match(@"Version:\s+2").And.Contain(kdf).And.Contain("cwb").And.Contain($"{cipher}-xts-plain64"));
     Assert.That(dump.StdErr, Does.Not.Contain("orrupt").And.Not.Contain("checksum"), "cryptsetup distrusts one of our two headers");
     var test = Run($"cryptsetup open --test-passphrase --key-file {this.PassFile()} {wslImage}");
     Assert.That(test.ExitCode, Is.EqualTo(0), "cryptsetup does not accept our LUKS2 key slot");
@@ -286,7 +398,14 @@ public class LuksExternalConformanceTests {
   [TestCase("luks2", "aes-xts-plain64", 256)]
   [TestCase("luks2-argon2id", "aes-xts-plain64", 512)]
   [TestCase("luks2-argon2i", "aes-xts-plain64", 256)]
-  public void GivenACryptsetupVolume_WhenWeOpenIt_ThenThePlaintextMatches(string type, string cipher, int keyBits) {
+  [TestCase("luks1", "serpent-xts-plain64", 512, "ripemd160")]
+  [TestCase("luks1", "twofish-cbc-essiv:sha256", 256, "whirlpool")]
+  [TestCase("luks1", "serpent-cbc-plain64", 128)]
+  [TestCase("luks1", "camellia-cbc-plain", 192)]
+  [TestCase("luks2", "twofish-xts-plain64", 512)]
+  [TestCase("luks2", "camellia-xts-plain64", 256, "sha512")]
+  [TestCase("luks2-argon2id", "serpent-xts-plain64", 512)]
+  public void GivenACryptsetupVolume_WhenWeOpenIt_ThenThePlaintextMatches(string type, string cipher, int keyBits, string hash = "sha256") {
     RequireCryptsetup();
     var image = Path.Combine(this._tmp, "theirs.luks");
     var wslImage = FsInteropToolbox.WinToWsl(image);
@@ -301,7 +420,7 @@ public class LuksExternalConformanceTests {
       _ => "--type luks1 --pbkdf-force-iterations 1000 ",
     };
     Assert.That(Run($"truncate -s 20M {wslImage} && cryptsetup luksFormat -q {pbkdf}" +
-                    $"-c {cipher} -s {keyBits} --key-file {this.PassFile()} {wslImage}").ExitCode, Is.EqualTo(0), "luksFormat failed");
+                    $"-c {cipher} -s {keyBits} --hash {hash} --key-file {this.PassFile()} {wslImage}").ExitCode, Is.EqualTo(0), "luksFormat failed");
     var (_, exit) = ThroughMapping(wslImage, this.PassFile(), $"dd if={FsInteropToolbox.WinToWsl(plain)} of=MAPPER bs=512 conv=notrunc status=none");
     Assert.That(exit, Is.EqualTo(0), "writing through the mapping failed");
 

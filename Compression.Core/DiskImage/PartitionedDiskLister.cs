@@ -1,3 +1,4 @@
+using Compression.Core.DiskImage.Lvm;
 using Compression.Registry;
 
 namespace Compression.Core.DiskImage;
@@ -6,7 +7,8 @@ namespace Compression.Core.DiskImage;
 /// Partition-aware archive surface for raw disk image streams (VHD/VHDX/VMDK/Qcow2/VDI
 /// guest-disk views). When a valid MBR or GPT partition table is detected, presents
 /// each partition as a top-level directory <c>PartitionN_TypeName/</c> whose contents
-/// are the inner filesystem's entries (delegated through <see cref="InnerFsDetector"/>).
+/// are the inner filesystem's entries (delegated through <see cref="InnerFsDetector"/>)
+/// or, for an LVM2 physical volume, the logical volumes of its group.
 /// When no partition table is present, returns <c>null</c> so the caller can fall
 /// through to the existing single-FS-at-offset-0 path.
 /// </summary>
@@ -45,6 +47,13 @@ public static class PartitionedDiskLister {
       string scheme, string? password, List<ArchiveEntryInfo> result, ref int idx) {
     using var window = new PartitionWindowStream(disk, startOffset, size);
 
+    using (var group = TryOpenVolumeGroup(disk, startOffset, size))
+      if (group is not null) {
+        foreach (var e in LvmVolumeLister.List(group, password))
+          result.Add(e with { Index = idx++, Name = $"{prefix}/{e.Name}" });
+        return;
+      }
+
     var inner = InnerFsDetector.Detect(window);
     if (inner is IArchiveFormatOperations ops) {
       try {
@@ -61,6 +70,18 @@ public static class PartitionedDiskLister {
       idx++, $"{prefix}.raw", size, size, "Stored",
       IsDirectory: false, IsEncrypted: false, LastModified: null,
       Kind: $"{scheme}-partition"));
+  }
+
+  /// <summary>
+  /// The LVM2 volume group stored on a partition, or null when there is none to read. A group on
+  /// several partitions of the disk belongs to the first; the others stay raw.
+  /// </summary>
+  public static LvmVolumeGroup? TryOpenVolumeGroup(Stream disk, long startOffset, long size) {
+    try {
+      return LvmVolumeGroup.OpenOnDisk(disk, startOffset, size);
+    } catch (Exception e) when (e is IOException or InvalidDataException) {
+      return null;
+    }
   }
 
   /// <summary>
@@ -147,6 +168,16 @@ public static class PartitionedDiskLister {
 
     using var window = new PartitionWindowStream(disk, startOffset, size);
     var partOut = Path.Combine(outputDir, prefix);
+
+    if (TryOpenVolumeGroup(disk, startOffset, size) is { } group)
+      using (group)
+        try {
+          LvmVolumeLister.Extract(group, partOut, password, partFilter);
+          return;
+        } catch (LvmUnavailableException) when (files is null) {
+          // What could be read is there; the partition's own bytes stand in for the rest.
+        }
+
 
     var inner = InnerFsDetector.Detect(window);
     if (inner is IArchiveFormatOperations ops) {

@@ -27251,7 +27251,7 @@ Implements `IEquatable<OvaInput>`.
 
 ### Namespace `FileFormat.Pack200`
 
-[`Pack200BandReader`](#pack200bandreader) · [`Pack200Coding`](#pack200coding) · [`Pack200DecodeStatus`](#pack200decodestatus) · [`Pack200FormatDescriptor`](#pack200formatdescriptor) · [`Pack200Reader`](#pack200reader) · [`Pack200Segment`](#pack200segment)
+[`Pack200BandReader`](#pack200bandreader) · [`Pack200Coding`](#pack200coding) · [`Pack200DecodeStatus`](#pack200decodestatus) · [`Pack200File`](#pack200file) · [`Pack200FormatDescriptor`](#pack200formatdescriptor) · [`Pack200Reader`](#pack200reader) · [`Pack200Segment`](#pack200segment)
 
 #### `Pack200BandReader`
 
@@ -27262,7 +27262,7 @@ A forward-only cursor over the byte stream of a Pack200 segment that decodes ban
 | `Pack200BandReader` | `Pack200BandReader(byte[] data)` | Creates a reader positioned at the start of `data`. |
 | `Length` | `int Length { get; }` | Total number of bytes available. |
 | `Position` | `int Position { get; }` | Current byte offset of the cursor. |
-| `ReadBand` | `long[] ReadBand(Pack200Coding coding, int count)` | Reads `count` values as a single band, applying the coding's signedness per value and its running-delta accumulation across the band. |
+| `ReadBand` | `long[] ReadBand(Pack200Coding coding, int count)` | Reads `count` values as a single band whose primary encoding is `coding`, honouring a band coding specifier in front of the values. |
 | `ReadByte` | `int ReadByte()` | Reads a single raw byte, advancing the cursor. |
 | `ReadValue` | `long ReadValue(Pack200Coding coding)` | Decodes one value using `coding`. The delta flag is intentionally ignored here; callers use `ReadBand` to apply running deltas across a band. |
 
@@ -27275,9 +27275,12 @@ Implements `IEquatable<Pack200Coding>`.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Pack200Coding` | `Pack200Coding(int B, int H, int S, int D)` | A Pack200 (JSR-200) band coding, described by its (B, H, S, D) parameters. |
+| `Bci5` | `static readonly Pack200Coding Bci5` | BCI5 (B=5, H=4, S=0, D=0): renumbered bytecode indexes. |
+| `Branch5` | `static readonly Pack200Coding Branch5` | BRANCH5 (B=5, H=4, S=2, D=0): differences of renumbered bytecode indexes. |
 | `Byte1` | `static readonly Pack200Coding Byte1` | BYTE1 (B=1, H=256, S=0, D=0): a single raw byte. |
 | `Char3` | `static readonly Pack200Coding Char3` | CHAR3 (B=3, H=128, S=0, D=0): the default coding for cp_Utf8 characters. |
 | `Delta5` | `static readonly Pack200Coding Delta5` | DELTA5 (B=5, H=64, S=1, D=1): signed running-delta references (e.g. cp_Utf8_prefix, class_this). |
+| `Mdelta5` | `static readonly Pack200Coding Mdelta5` | MDELTA5 (B=5, H=64, S=2, D=1): mostly ascending references (method_descr). |
 | `Signed5` | `static readonly Pack200Coding Signed5` | SIGNED5 (B=5, H=64, S=1, D=0): signed literal values. |
 | `Udelta5` | `static readonly Pack200Coding Udelta5` | UDELTA5 (B=5, H=64, S=0, D=1): unsigned running-delta references (e.g. cp_Class, cp_String). |
 | `Unsigned5` | `static readonly Pack200Coding Unsigned5` | UNSIGNED5 (B=5, H=64, S=0, D=0): the default coding for most count/index bands. |
@@ -27295,6 +27298,21 @@ Decode status of a Pack200 segment. Listing must never throw, so an incompletely
 | --- | --- | --- |
 | `Full` | `0` | Header and class names were decoded successfully. |
 | `Partial` | `1` | Header decoded, but class names could not be fully resolved. |
+
+#### `Pack200File`
+
+A file a Pack200 archive holds: a class rebuilt from the bands, or a resource stored as it was.
+
+Implements `IEquatable<Pack200File>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Pack200File` | `Pack200File(string Name, ReadOnlyMemory<byte> Data, long ModTime, bool IsClass)` | A file a Pack200 archive holds: a class rebuilt from the bands, or a resource stored as it was. |
+| `Data` | `ReadOnlyMemory<byte> Data { get; init; }` | The content. |
+| `IsClass` | `bool IsClass { get; init; }` | Whether the content was rebuilt from the class bands. |
+| `IsDirectory` | `bool IsDirectory { get; }` | Whether the entry is a directory. |
+| `ModTime` | `long ModTime { get; init; }` | Seconds since the Unix epoch, or zero when the archive has no time. |
+| `Name` | `string Name { get; init; }` | The path with '/' as separator; a directory ends with it. |
 
 #### `Pack200FormatDescriptor`
 
@@ -27317,19 +27335,20 @@ Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
 | `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures. |
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Pack200 class-file reconstruction is not implemented. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Extracts the entries of the supplied container. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 
 #### `Pack200Reader`
 
-Decodes the segment structure of a Pack200 (JSR-200) archive: it inflates a gzip-wrapped `.pack.gz` when needed, parses the archive header, walks the constant-pool and class bands, and recovers the internal names of the classes the archive defines.
+Reads Pack200 (JSR-200) archives: raw segments or a gzip stream of them (`.pack.gz`). Every class file is rebuilt byte for byte as the format prescribes, so the result equals what `unpack200` writes.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Pack200Reader` | `Pack200Reader()` |  |
 | `Magic` | `static readonly byte[] Magic` | The Pack200 archive magic word, 0xCAFED00D, stored big-endian. |
 | `LooksLikePack200` | `static bool LooksLikePack200(ReadOnlySpan<byte> header)` | Returns true if `header` begins with the raw or gzip-wrapped Pack200 magic. |
-| `Read` | `Pack200Segment Read(Stream stream)` | Reads and decodes the first segment of a Pack200 archive from `stream`. |
+| `ReadFiles` | `IReadOnlyList<Pack200File> ReadFiles(Stream stream)` | Unpacks every file of every segment, in the order the archive gives them. |
+| `Read` | `Pack200Segment Read(Stream stream)` | Reads the first segment of an archive without keeping its files. |
 
 #### `Pack200Segment`
 

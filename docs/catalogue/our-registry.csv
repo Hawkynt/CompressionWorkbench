@@ -337,6 +337,7 @@ format,Lpc10,FS-1015 LPC-10,Audio,,.lpc10;.lpc,Y,Y,Y,
 format,Lrzip,Long Range Zip,Archive,,.lrz,Y,Y,Y,
 format,Luks,LUKS,Archive,,.luks,Y,Y,Y,
 format,Lustre,Lustre,Archive,Y,.lustre;.ost;.mdt,Y,Y,,
+format,Lvm2,LVM2 volume group,Archive,,.lvm,Y,Y,,
 format,Lynx,Commodore Lynx archive,Archive,,.lnx,Y,Y,Y,Y
 format,Lz4,LZ4,Stream,,.lz4,,Y,Y,
 format,LzExe,LZEXE (DOS exe),Archive,,,Y,Y,,
@@ -452,7 +453,7 @@ format,Os9Rbf,Microware OS-9 RBF,Archive,Y,.os9;.rbf,Y,Y,Y,Y
 format,Otc,OTC (OpenType collection),Archive,,.otc,Y,Y,,
 format,Otf,OTF (OpenType font — glyphs),Archive,,.otf,Y,Y,,
 format,Ova,OVA/OVF Virtual Appliance,Archive,,.ova,Y,Y,Y,
-format,Pack200,Pack200,Archive,,.pack;.pack.gz,Y,,,
+format,Pack200,Pack200,Archive,,.pack;.pack.gz,Y,Y,,
 format,PackDev,PackDev (Amiga),Archive,,.pkd;.dsq,Y,Y,,
 format,PackDisk,PackDisk (Amiga),Archive,,,Y,Y,,
 format,PackIt,PackIt,Archive,,.pit,Y,Y,Y,Y

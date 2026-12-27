@@ -5,13 +5,12 @@ namespace FileSystem.Refs;
 
 /// <summary>
 /// Native CoW editor for root #6 / schema 0xe0b0. Existing normal rows can be
-/// incremented/decremented, new normal rows are materialized from the active
-/// checkpoint clock, and rows are removed when every count/flag reaches zero.
+/// incremented/decremented, new normal rows are added, and rows are removed when
+/// every count/flag reaches zero.
 ///
-/// The Block Refcount tree is sparse: an untracked live data cluster is treated
-/// as having one implicit ordinary owner. Adding the first clone therefore
-/// materializes count 2, both when the containing 0x400 row is absent and when
-/// the row exists for unrelated shared clusters but the target slot is zero.
+/// The Block Refcount tree is sparse and counts the owners beyond the first: an
+/// untracked cluster and a zero slot both have one owner, and the first clone
+/// makes the count 1.
 /// </summary>
 internal sealed class RefsCowBlockRefcountEditor {
   private readonly RefsMetadataReader _metadata;
@@ -82,9 +81,7 @@ internal sealed class RefsCowBlockRefcountEditor {
             $"ReFS Block Refcount decrement targets untracked VLCN range 0x{rowStart:X}+0x400.");
 
         var key = RefsBlockRefcountCodec.BuildKey(rowStart);
-        var fresh = RefsBlockRefcountCodec.BuildFreshValue(
-          rowStart,
-          checked(this._metadata.ActiveCheckpointClock + 1));
+        var fresh = RefsBlockRefcountCodec.BuildFreshValue(rowStart);
         var changed = RefsBlockRefcountCodec.AddCloneReferences(fresh, requestedDeltas);
         rows.Insert(FindInsertion(rows, key, comparer), new RefsTreeRow(key, changed));
         continue;

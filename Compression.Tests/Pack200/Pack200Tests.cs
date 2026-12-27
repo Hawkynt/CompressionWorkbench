@@ -124,7 +124,7 @@ public class Pack200Tests {
   /// <summary>
   /// Builds a single Pack200 segment (options = 0, default codings) whose UTF-8 pool
   /// is [ "", "Hello", "java/lang/Object" ], with two Class entries and one defined
-  /// class "Hello". No JDK tooling required.
+  /// class "Hello" without members. No JDK tooling required.
   /// </summary>
   private static byte[] BuildMinimalSegment() {
     var b = new List<byte>();
@@ -156,8 +156,12 @@ public class Pack200Tests {
     // cp_Class -> Utf8 indices [1, 2] (ascending, UDELTA5)
     EncodeBand(b, Pack200Coding.Udelta5, 1, 2);
 
-    // class_this -> cp_Class index [0] ("Hello"), DELTA5
-    EncodeBand(b, Pack200Coding.Delta5, 0);
+    EncodeBand(b, Pack200Coding.Delta5, 0);           // class_this -> "Hello"
+    EncodeBand(b, Pack200Coding.Delta5, 1);           // class_super -> "java/lang/Object"
+    EncodeBand(b, Pack200Coding.Delta5, 0);           // class_interface_count
+    EncodeBand(b, Pack200Coding.Delta5, 0);           // class_field_count
+    EncodeBand(b, Pack200Coding.Delta5, 0);           // class_method_count
+    EncodeBand(b, Pack200Coding.Unsigned5, 0x21);     // class_flags_lo: public, super
 
     return b.ToArray();
   }
@@ -186,19 +190,24 @@ public class Pack200Tests {
     Assert.That(entries[0].Method, Is.EqualTo("pack200"));
   }
 
+  /// <summary>The class file the minimal segment stands for, written out by hand.</summary>
+  private static readonly byte[] _minimalClass = [
+    0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 52,
+    0, 5,
+    1, 0, 5, .. "Hello"u8,
+    1, 0, 16, .. "java/lang/Object"u8,
+    7, 0, 1,
+    7, 0, 2,
+    0, 0x21, 0, 3, 0, 4,
+    0, 0, 0, 0, 0, 0, 0, 0,
+  ];
+
   [Category("HappyPath")]
   [Test]
-  public void Descriptor_DoesNotAdvertiseOrFakeExtraction() {
-    var tmp = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
-    Directory.CreateDirectory(tmp);
-    try {
-      var d = new Pack200FormatDescriptor();
-      Assert.That(d.Capabilities.HasFlag(Compression.Registry.FormatCapabilities.CanExtract), Is.False);
-      Assert.Throws<NotSupportedException>(() => d.Extract(new MemoryStream(BuildMinimalSegment()), tmp, null, null));
-      Assert.That(Directory.GetFiles(tmp), Is.Empty);
-    } finally {
-      Directory.Delete(tmp, true);
-    }
+  public void MinimalSegment_BecomesAClassFile() {
+    var files = new Pack200Reader().ReadFiles(new MemoryStream(BuildMinimalSegment()));
+    Assert.That(files.Select(f => f.Name), Is.EqualTo(new[] { "Hello.class" }));
+    Assert.That(files[0].Data.ToArray(), Is.EqualTo(_minimalClass));
   }
 
   [Category("EdgeCase")]
@@ -219,5 +228,156 @@ public class Pack200Tests {
     var d = new Pack200FormatDescriptor();
     var entries = d.List(new MemoryStream(Encoding.ASCII.GetBytes("not a pack file")), null);
     Assert.That(entries, Is.Empty);
+  }
+
+  // ── Band coding specifiers (section 6.7) ──────────────────────────────────
+
+  [Category("HappyPath")]
+  [Test]
+  public void CanonicalCodings_FollowTheTableOfTheSpecification() => Assert.Multiple(() => {
+    Assert.That(Pack200Coding.Canonical, Has.Count.EqualTo(115));
+    Assert.That(Pack200Coding.Canonical[1 - 1], Is.EqualTo(new Pack200Coding(1, 256, 0, 0)));
+    Assert.That(Pack200Coding.Canonical[16 - 1], Is.EqualTo(new Pack200Coding(4, 256, 1, 1)));
+    Assert.That(Pack200Coding.Canonical[17 - 1], Is.EqualTo(new Pack200Coding(5, 4, 0, 0)));
+    Assert.That(Pack200Coding.Canonical[43 - 1], Is.EqualTo(new Pack200Coding(5, 64, 2, 1)));
+    Assert.That(Pack200Coding.Canonical[47 - 1], Is.EqualTo(new Pack200Coding(2, 192, 0, 0)));
+    Assert.That(Pack200Coding.Canonical[69 - 1], Is.EqualTo(new Pack200Coding(2, 248, 1, 1)));
+    Assert.That(Pack200Coding.Canonical[93 - 1], Is.EqualTo(new Pack200Coding(4, 192, 0, 0)));
+    Assert.That(Pack200Coding.Canonical[115 - 1], Is.EqualTo(new Pack200Coding(4, 248, 1, 1)));
+  });
+
+  // SIGNED5 announces specifier XB as the value -1-XB, which is the byte 2*XB+1.
+  [Category("HappyPath")]
+  [TestCase(new byte[] { 1, 128, 0 }, TestName = "Specifier_Default_KeepsThePrimaryCoding")]
+  [TestCase(new byte[] { 3, 64, 0 }, TestName = "Specifier_Canonical_ReplacesThePrimaryCoding")]
+  public void Specifier_Decodes(byte[] band)
+    => Assert.That(new Pack200BandReader(band).ReadBand(Pack200Coding.Signed5, 2), Is.EqualTo(new long[] { 64, 0 }));
+
+  [Category("HappyPath")]
+  [Test]
+  public void Specifier_Run_SwitchesTheCodingAfterItsLength() {
+    // 117 + 4 (KB follows) + 16 (B is default): two values as BYTE1, then SIGNED5.
+    var bytes = new List<byte>();
+    EncodeBand(bytes, Pack200Coding.Signed5, -1 - 137);
+    bytes.AddRange([200, 7]);
+    EncodeBand(bytes, Pack200Coding.Signed5, -3);
+    var reader = new Pack200BandReader([.. bytes]) { BandHeaders = new byte[] { 1, 1 } };
+    Assert.That(reader.ReadBand(Pack200Coding.Signed5, 3), Is.EqualTo(new long[] { 200, 7, -3 }));
+  }
+
+  [Category("HappyPath")]
+  [Test]
+  public void Specifier_Population_MixesTableAndOtherValues() {
+    // 141 + 1 (table default) + 2 (rest default) + 4 (tokens as bytes); the table 1000, -5 ends with its last value.
+    var bytes = new List<byte>();
+    EncodeBand(bytes, Pack200Coding.Signed5, -1 - 148);
+    EncodeBand(bytes, Pack200Coding.Signed5, 1000, -5, -5);
+    bytes.AddRange([1, 0, 2, 1]);
+    EncodeBand(bytes, Pack200Coding.Signed5, 42);
+    var reader = new Pack200BandReader([.. bytes]);
+    Assert.That(reader.ReadBand(Pack200Coding.Signed5, 4), Is.EqualTo(new long[] { 1000, 42, -5, 1000 }));
+  }
+
+  [Category("Boundary")]
+  [Test]
+  public void DeltaBand_OfASmallCoding_WrapsIntoItsRange() {
+    // (1,256,0,1) holds 0..255, so its sums are taken modulo 256.
+    var reader = new Pack200BandReader([3 * 2 + 1, 250, 10]);
+    Assert.That(reader.ReadBand(Pack200Coding.Signed5, 2), Is.EqualTo(new long[] { 250, 4 }));
+  }
+
+  // ── Archives of the JDK's pack200 ─────────────────────────────────────────
+
+  internal static readonly string[] Vectors = ["default.pack.gz", "effort9.pack", "stripped.pack", "layouts.pack", "nested.pack"];
+
+  internal static byte[] Vector(string name) {
+    using var stream = typeof(Pack200Tests).Assembly.GetManifestResourceStream("Pack200Vectors." + name)
+      ?? throw new FileNotFoundException(name);
+    using var copy = new MemoryStream();
+    stream.CopyTo(copy);
+    return copy.ToArray();
+  }
+
+  /// <summary>What unpack200 wrote for an archive: digest, size and name of every file.</summary>
+  private static string[] Expected(string name)
+    => [.. Encoding.UTF8.GetString(Vector("unpack200.txt")).Split('\n', StringSplitOptions.TrimEntries)
+      .Where(l => l.StartsWith(name + " ", StringComparison.Ordinal)).Select(l => l[(name.Length + 1)..])];
+
+  private static string Describe(ReadOnlySpan<byte> data, string name)
+    => $"{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(data))} {data.Length} {name}";
+
+  [Category("HappyPath")]
+  [TestCaseSource(nameof(Vectors))]
+  public void Vector_UnpacksAsUnpack200Does(string name) {
+    var expected = Expected(name);
+    Assert.That(expected, Is.Not.Empty);
+    var files = new Pack200Reader().ReadFiles(new MemoryStream(Vector(name)));
+    Assert.That(files.Select(f => Describe(f.Data.Span, f.Name)), Is.EqualTo(expected));
+  }
+
+  [Category("HappyPath")]
+  [Test]
+  public void ConcatenatedSegments_AddUp() {
+    byte[] both = [.. Vector("effort9.pack"), .. Vector("nested.pack")];
+    var files = new Pack200Reader().ReadFiles(new MemoryStream(both));
+    Assert.That(files.Select(f => Describe(f.Data.Span, f.Name)), Is.EqualTo(Expected("effort9.pack").Concat(Expected("nested.pack"))));
+  }
+
+  [Category("HappyPath")]
+  [Test]
+  public void Segment_NamesItsClasses() {
+    var segment = new Pack200Reader().Read(new MemoryStream(Vector("default.pack.gz")));
+    Assert.Multiple(() => {
+      Assert.That(segment.Status, Is.EqualTo(Pack200DecodeStatus.Full));
+      Assert.That(segment.ClassNames, Has.Count.EqualTo(13).And.Contains("demo/Sample$Member$Deep"));
+      Assert.That(segment.ResourceFileCount, Is.EqualTo(3), "two folders and readme.txt");
+    });
+  }
+
+  [Category("HappyPath")]
+  [Test]
+  public void Descriptor_ListsAndExtracts() {
+    var dir = Path.Combine(Path.GetTempPath(), "cwb_pack200_" + Guid.NewGuid().ToString("N"));
+    try {
+      var descriptor = new Pack200FormatDescriptor();
+      Assert.That(descriptor.Capabilities.HasFlag(Compression.Registry.FormatCapabilities.CanExtract), Is.True);
+
+      using var stream = new MemoryStream(Vector("default.pack.gz"));
+      var entries = descriptor.List(stream, null);
+      Assert.That(entries.Select(e => $"{e.OriginalSize} {e.Name}"), Is.EqualTo(Expected("default.pack.gz").Select(l => l[65..])));
+      Assert.That(entries.Single(e => e.Name == "readme.txt").LastModified, Is.EqualTo(DateTimeOffset.FromUnixTimeSeconds(1700000000).UtcDateTime));
+
+      stream.Position = 0;
+      descriptor.Extract(stream, dir, null, null);
+      Assert.Multiple(() => {
+        Assert.That(File.ReadAllText(Path.Combine(dir, "readme.txt")), Is.EqualTo("hello resource\n"));
+        Assert.That(Directory.Exists(Path.Combine(dir, "empty")), Is.True);
+        Assert.That(new FileInfo(Path.Combine(dir, "demo", "Sample.class")).Length, Is.EqualTo(entries.Single(e => e.Name == "demo/Sample.class").OriginalSize));
+      });
+    } finally {
+      if (Directory.Exists(dir))
+        Directory.Delete(dir, true);
+    }
+  }
+
+  [Category("ExceptionalCase")]
+  [Test]
+  public void DamagedArchive_IsRejected() {
+    var data = Vector("effort9.pack");
+    var random = new Random(200);
+    for (var i = 0; i < 2000; ++i) {
+      var damaged = data.ToArray();
+      damaged[random.Next(damaged.Length)] = (byte)random.Next(256);
+      if (i % 8 == 0)
+        damaged = damaged[..random.Next(damaged.Length)];
+      try {
+        new Pack200Reader().ReadFiles(new MemoryStream(damaged));
+      } catch (InvalidDataException) {
+        // the only failure a damaged archive may cause
+      }
+    }
+
+    Assert.Throws<InvalidDataException>(() => new Pack200Reader().ReadFiles(new MemoryStream(data[..^1])));
+    Assert.Throws<InvalidDataException>(() => new Pack200FormatDescriptor().Extract(new MemoryStream(data[..^1]), Path.GetTempPath(), null, null));
   }
 }

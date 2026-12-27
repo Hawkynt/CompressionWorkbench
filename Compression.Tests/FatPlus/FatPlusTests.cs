@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Text;
 using Compression.Lib;
 using Compression.Registry;
+using Compression.Tests.Support;
 using FileSystem.Fat;
 using FileSystem.FatPlus;
 
@@ -253,15 +254,18 @@ public class FatPlusTests {
         },
       };
 
-      using var output = new MemoryStream();
+      using var output = ScratchImage.Create();
       new FatPlusFormatDescriptor().Create(output, inputs, options);
-      var img = output.ToArray();
+      var oemName = new byte[8];
+      output.Position = 3;
+      output.ReadExactly(oemName);
 
       // FAT+ OEM signature must be present and the file must round-trip exactly.
       // (The 8.3 short name is derived from the temp file path, so we assert on
       // the preserved extension and the byte content rather than the base name.)
-      Assert.That(Encoding.ASCII.GetString(img, 3, 8), Is.EqualTo("FAT+    "));
-      using var r = new FatPlusReader(new MemoryStream(img));
+      Assert.That(Encoding.ASCII.GetString(oemName), Is.EqualTo("FAT+    "));
+      output.Position = 0;
+      using var r = new FatPlusReader(output);
       var entry = r.Entries.Single(e => !e.IsDirectory);
       Assert.That(entry.Name.ToUpperInvariant(), Does.EndWith(".BIN"));
       Assert.That(r.Extract(entry), Is.EqualTo(data));

@@ -44,6 +44,10 @@ settings. A fixture that must change process-wide state (the current directory, 
 variable, a global switch or observer) is marked `[NonParallelizable]` with the reason beside it.
 Add `-- NUnit.NumberOfTestWorkers=1` to run the suite sequentially, as the performance step does.
 
+Never hold a whole volume in memory when it can be large (HAMMER starts at 1 GB): a CI runner has
+16 GB for all fixtures that run at once. `Compression.Tests/Support/ScratchImage.cs` gives a
+writable copy of an image that goes to a scratch file above 64 MB.
+
 ### Default tier
 
 The tier that must pass. It excludes every category that needs an external tool

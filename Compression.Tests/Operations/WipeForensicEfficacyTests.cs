@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using Compression.Lib;
 using Compression.Registry;
+using Compression.Tests.Support;
 
 namespace Compression.Tests.Operations;
 
@@ -48,12 +49,9 @@ public class WipeForensicEfficacyTests {
       } catch (Exception ex) { Assert.Ignore($"{formatId}: cannot create probe image ({ex.GetType().Name})."); return; }
       if (!File.Exists(img) || new FileInfo(img).Length == 0) { Assert.Ignore($"{formatId}: no image produced."); return; }
 
-      var bytes = File.ReadAllBytes(img);
+      using var ms = ScratchImage.Load(img);
       // Precondition: the marker really landed in the image (else the test proves nothing).
-      if (!ContainsMarker(bytes)) { Assert.Ignore($"{formatId}: marker not stored verbatim (compressed/transformed) — not exercisable."); return; }
-
-      using var ms = new MemoryStream();
-      ms.Write(bytes); ms.Position = 0;
+      if (!ContainsMarker(ms)) { Assert.Ignore($"{formatId}: marker not stored verbatim (compressed/transformed) — not exercisable."); return; }
 
       // Identify the secret's stored name as the descriptor lists it.
       var names = SafeList(ops, ms);
@@ -72,7 +70,7 @@ public class WipeForensicEfficacyTests {
       }
 
       // Forensic assertion: no trace of the secret's bytes remains anywhere.
-      Assert.That(ContainsMarker(ms.ToArray()), Is.False,
+      Assert.That(ContainsMarker(ms), Is.False,
         $"{formatId}: deleted file's bytes survived wipe (forensic remnant)");
 
       // The sibling file must still be intact.
@@ -85,14 +83,18 @@ public class WipeForensicEfficacyTests {
     }
   }
 
-  private static bool ContainsMarker(byte[] data) {
-    for (var i = 0; i + Marker.Length <= data.Length; i++) {
-      var hit = true;
-      for (var j = 0; j < Marker.Length; j++)
-        if (data[i + j] != Marker[j]) { hit = false; break; }
-      if (hit) return true;
+  private static bool ContainsMarker(Stream image) {
+    var window = new byte[1 << 20];
+    var carried = 0;                      // the tail of the previous window, for a marker across the seam
+    image.Position = 0;
+    while (true) {
+      var read = image.ReadAtLeast(window.AsSpan(carried), window.Length - carried, throwOnEndOfStream: false);
+      var filled = carried + read;
+      if (window.AsSpan(0, filled).IndexOf(Marker) >= 0) return true;
+      if (filled < window.Length) return false;
+      carried = Marker.Length - 1;
+      window.AsSpan(filled - carried).CopyTo(window);
     }
-    return false;
   }
 
   private static List<string>? SafeList(IArchiveFormatOperations ops, Stream s) {

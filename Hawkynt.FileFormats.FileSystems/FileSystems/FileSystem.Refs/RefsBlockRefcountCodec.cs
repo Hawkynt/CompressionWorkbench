@@ -4,15 +4,19 @@ using System.Buffers.Binary;
 namespace FileSystem.Refs;
 
 /// <summary>
-/// Exact normal-row codec for root #6 / schema 0xe0b0. Existing-row updates
-/// preserve the modification stamp at +0x10 and trailing dword at +0x81c
-/// verbatim. Fresh rows require the caller to supply the checkpoint-derived
-/// modification stamp explicitly.
+/// Exact normal-row codec for root #6 / schema 0xe0b0: [start VLCN u64, cluster
+/// count u64 (0x400), u8 1, u32 1 at +0x14, total u32, one u16 per cluster, u32], as
+/// Windows Server 2022 and 2025 write it when they clone a file
+/// (FSCTL_DUPLICATE_EXTENTS_TO_FILE). Each word counts the owners beyond the
+/// first in its low 14 bits. Windows leaves the three bytes after +0x10 and the
+/// trailing dword (+0x81c) unset; existing-row updates preserve them verbatim.
 /// </summary>
 internal static class RefsBlockRefcountCodec {
   public const int EntriesPerRow = 0x400;
   public const int NormalValueSize = 0x820;
   public const int EntriesOffset = 0x1C;
+  /// <summary>The 1 at +0x10 and the 1 at +0x14 of every row Windows created.</summary>
+  public const ulong FreshHeader = 0x0000000100000001UL;
   public const ushort CountMask = 0x3FFF;
   public const ushort DedupMetadataMask = 0x4000;
   public const ushort DedupManagedMask = 0x8000;
@@ -67,11 +71,8 @@ internal static class RefsBlockRefcountCodec {
   }
 
   /// <summary>
-  /// Adds clone references to a sparse Block Refcount row. A completely zero
-  /// slot is not an unowned cluster: absence from the sparse table represents
-  /// the ordinary single allocation owner. Its first clone therefore adds that
-  /// implicit owner before the requested new references. Flagged zero-count
-  /// slots belong to a separate management class and are not given that baseline.
+  /// Adds clone references to a Block Refcount row. A zero slot is the ordinary
+  /// single owner, which the count leaves out, so the first clone makes it 1.
   /// </summary>
   public static byte[] AddCloneReferences(
       ReadOnlySpan<byte> original,
@@ -84,10 +85,7 @@ internal static class RefsBlockRefcountCodec {
     foreach (var (index, additional) in additionalReferences) {
       if (additional <= 0)
         throw new ArgumentOutOfRangeException(nameof(additionalReferences), "ReFS clone references must be positive.");
-      var raw = ReadRaw(original, index);
-      var count = raw & CountMask;
-      var flags = raw & ~CountMask;
-      deltas[index] = checked(additional + (count == 0 && flags == 0 ? 1 : 0));
+      deltas[index] = additional;
     }
     return AdjustCounts(original, deltas);
   }
@@ -107,12 +105,12 @@ internal static class RefsBlockRefcountCodec {
     return key;
   }
 
-  public static byte[] BuildFreshValue(ulong startVirtualLcn, ulong modificationStamp) {
+  public static byte[] BuildFreshValue(ulong startVirtualLcn) {
     ValidateRangeStart(startVirtualLcn);
     var value = new byte[NormalValueSize];
     BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(0x00, 8), startVirtualLcn);
     BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(0x08, 8), EntriesPerRow);
-    BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(0x10, 8), modificationStamp);
+    BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(0x10, 8), FreshHeader);
     // TotalRefCount and the trailing dword start at zero. Per-cluster words are
     // likewise zero until the caller materializes the first shared references.
     return value;
