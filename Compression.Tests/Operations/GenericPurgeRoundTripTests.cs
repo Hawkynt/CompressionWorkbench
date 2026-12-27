@@ -39,10 +39,7 @@ public class GenericPurgeRoundTripTests {
 
       var probe = MaintenanceOperationProbe.CreateImage(formatId, work);
 
-      using var stream = new MemoryStream();
-      using (var source = File.OpenRead(probe.Path))
-        source.CopyTo(stream);
-      stream.Position = 0;
+      using var stream = ScratchImage.Load(probe.Path);
       purgeable.Purge(stream);
 
       Assert.DoesNotThrow(() => MaintenanceOperationProbe.ListFiles(ops, stream),
