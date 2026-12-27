@@ -27,7 +27,7 @@ internal static class AndroidSparseConstants {
   /// <summary>Don't-care chunk: skipped region, materialised as zero bytes.</summary>
   public const ushort ChunkTypeDontCare = 0xCAC3;
 
-  /// <summary>CRC32 chunk: a 4-byte running CRC, carries no output blocks.</summary>
+  /// <summary>CRC32 chunk: a 4-byte CRC of the image so far, carries no output blocks.</summary>
   public const ushort ChunkTypeCrc32 = 0xCAC4;
 
   /// <summary>Major version emitted by <c>Create</c>.</summary>
@@ -38,4 +38,7 @@ internal static class AndroidSparseConstants {
 
   /// <summary>Default output block size used by <c>img2simg</c> and by <c>Create</c>.</summary>
   public const uint DefaultBlockSize = 4096;
+
+  /// <summary>Most bytes of the image one chunk covers when libsparse writes it (<c>MAX_BACKED_BLOCK_SIZE</c>).</summary>
+  public const uint MaxChunkData = 64 << 20;
 }

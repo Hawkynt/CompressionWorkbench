@@ -1,7 +1,9 @@
 #pragma warning disable CS1591
 using System.Globalization;
 using System.Text;
+using Compression.Core.DiskImage;
 using Compression.Registry;
+using Compression.Registry.Streaming;
 using static Compression.Registry.FormatHelpers;
 
 namespace FileFormat.AndroidSparse;
@@ -17,9 +19,11 @@ namespace FileFormat.AndroidSparse;
 ///
 /// <para><see cref="List"/> / <see cref="Extract"/> expand the container to a single
 /// <c>image.raw</c> plus a <c>metadata.ini</c> describing the geometry.
-/// <see cref="Create"/> packs a raw image back into a sparse container, emitting
-/// DONT_CARE for zero block-runs and RAW for everything else. Malformed input
-/// degrades gracefully without throwing.</para>
+/// <see cref="Create"/> equals <c>img2simg</c> byte for byte. Contents are streamed, so
+/// neither side is limited by memory. A damaged image gives what lies before the damage
+/// and <c>parse_status=partial</c>.</para>
+///
+/// <para>Specification: <c>docs/ANDROID-SUPER-ON-DISK.md</c>, "Android sparse images".</para>
 ///
 /// References:
 /// <list type="bullet">
@@ -28,6 +32,8 @@ namespace FileFormat.AndroidSparse;
 /// </list>
 /// </summary>
 public sealed class AndroidSparseFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable {
+  private const string MetadataName = "metadata.ini", ImageName = "image.raw";
+
   /// <summary>
   /// Gets the id.
   /// </summary>
@@ -80,23 +86,17 @@ public sealed class AndroidSparseFormatDescriptor : IFormatDescriptor, IArchiveF
   /// </summary>
   public string Description =>
     "Android sparse image (img2simg/simg2img): 28-byte header + RAW/FILL/DONT_CARE/CRC32 chunks. " +
-    "Expands to image.raw + metadata.ini; Create packs a raw image back into sparse form.";
+    "Expands to image.raw + metadata.ini; Create packs a raw image as img2simg does.";
 
   /// <summary>
   /// Lists the entries in the supplied container.
   /// </summary>
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
-    var data = ReadAll(stream);
-    var entries = new List<ArchiveEntryInfo> {
-      new(0, "metadata.ini", 0, 0, "sparse", false, false, null, Kind: "Tag"),
-    };
-    try {
-      var header = AndroidSparseCodec.ParseHeader(data);
-      entries.Add(new ArchiveEntryInfo(1, "image.raw", header.ExpandedLength, data.Length,
-        "sparse", false, false, null, Kind: "Track"));
-    } catch {
-      // Not a valid sparse image — expose only metadata (parse_status=partial).
-    }
+    var image = TryOpen(stream);
+    var metadata = RenderMetadata(image).Length;
+    List<ArchiveEntryInfo> entries = [new(0, MetadataName, metadata, metadata, "sparse", false, false, null, Kind: "Tag")];
+    if (image is not null)
+      entries.Add(new(1, ImageName, image.Length, stream.Length, "sparse", false, false, null, Kind: "Track"));
     return entries;
   }
 
@@ -104,62 +104,91 @@ public sealed class AndroidSparseFormatDescriptor : IFormatDescriptor, IArchiveF
   /// Decodes the supplied input.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    var data = ReadAll(stream);
-    var valid = TryExpand(data, out var raw, out var meta);
+    var image = TryOpen(stream);
+    if (Wants(files, MetadataName))
+      WriteFile(outputDir, MetadataName, RenderMetadata(image));
+    if (image is null || !Wants(files, ImageName))
+      return;
+    using var target = CreateEntryFile(outputDir, ImageName);
+    image.CopyTo(target);
+  }
 
-    if (Wants(files, "metadata.ini"))
-      WriteFile(outputDir, "metadata.ini", Encoding.UTF8.GetBytes(meta));
-
-    if (valid && Wants(files, "image.raw"))
-      WriteFile(outputDir, "image.raw", raw);
+  /// <summary>Opens an entry in place; the expanded image is a seekable view of the container.</summary>
+  public Stream OpenEntry(Stream archive, string entryName, string? password) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(entryName);
+    var image = TryOpen(archive);
+    if (entryName.Equals(MetadataName, StringComparison.OrdinalIgnoreCase))
+      return new MemoryStream(RenderMetadata(image), writable: false);
+    return image is not null && entryName.Equals(ImageName, StringComparison.OrdinalIgnoreCase)
+      ? image.OpenImage()
+      : throw new FileNotFoundException($"Android sparse: there is no entry '{entryName}'.");
   }
 
   /// <summary>
-  /// Performs the create operation.
+  /// Packs the first file as the raw image; a sparse image holds exactly one. The block size
+  /// comes from a <c>metadata.ini</c> as extracted, else it is 4096.
   /// </summary>
   public void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options) {
-    // The (single) file input is the raw image to sparsify. When several inputs
-    // are supplied the first file wins — sparse images hold exactly one image.
-    var raw = FilesOnly(inputs).Select(f => f.Data).FirstOrDefault() ?? [];
-    var sparse = AndroidSparseCodec.Build(raw, AndroidSparseConstants.DefaultBlockSize);
-    output.Write(sparse, 0, sparse.Length);
+    ArgumentNullException.ThrowIfNull(inputs);
+    Create(output, inputs.Where(i => !i.IsDirectory).Select(i => (i.ArchiveName, i.InMemoryContent is { } content
+      ? FilePayload.FromBytes(content)
+      : FilePayload.FromStream(new FileInfo(i.FullPath).Length, () => File.OpenRead(i.FullPath)))));
   }
 
-  private static bool TryExpand(byte[] data, out byte[] raw, out string metadata) {
+  /// <summary>Packs an image of any size without holding it in memory.</summary>
+  public void CreateFromStreams(Stream target, IEnumerable<StreamingArchiveInput> inputs, FormatCreateOptions options) {
+    ArgumentNullException.ThrowIfNull(inputs);
+    Create(target, inputs.Where(i => !i.IsDirectory).Select(i => (i.Name, FilePayload.FromStream(i.Size, i.OpenStream))));
+  }
+
+  private static void Create(Stream output, IEnumerable<(string Name, FilePayload Data)> inputs) {
+    var blockSize = AndroidSparseConstants.DefaultBlockSize;
+    FilePayload? raw = null;
+    foreach (var (name, data) in inputs)
+      if (name.Equals(MetadataName, StringComparison.OrdinalIgnoreCase))
+        blockSize = ReadBlockSize(Encoding.UTF8.GetString(data.ToArray())) ?? blockSize;
+      else
+        raw ??= data;
+    AndroidSparseWriter.Write(output, raw ?? FilePayload.Empty, blockSize);
+  }
+
+  private static uint? ReadBlockSize(string metadata) {
+    const string key = "block_size=";
+    foreach (var line in metadata.Split('\n', StringSplitOptions.TrimEntries))
+      if (line.StartsWith(key, StringComparison.Ordinal))
+        return uint.TryParse(line.AsSpan(key.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var size)
+          ? size
+          : throw new ArgumentException($"Android sparse: '{line}' in {MetadataName} is not a block size.");
+    return null;
+  }
+
+  private static AndroidSparseImage? TryOpen(Stream stream) {
     try {
-      var header = AndroidSparseCodec.ParseHeader(data);
-      raw = AndroidSparseCodec.Expand(data);
-      metadata = BuildMetadata(header, raw.Length, partial: raw.Length != header.ExpandedLength);
-      return true;
-    } catch {
-      raw = [];
-      metadata = "[AndroidSparse]\nvalid=0\nparse_status=partial\n";
-      return false;
+      return new(stream);
+    } catch (InvalidDataException) {
+      return null;
     }
   }
 
-  private static string BuildMetadata(AndroidSparseHeader h, long expandedLen, bool partial) {
-    var sb = new StringBuilder();
-    sb.Append("[AndroidSparse]\n");
-    sb.Append("valid=1\n");
-    sb.Append(CultureInfo.InvariantCulture, $"major_version={h.MajorVersion}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"minor_version={h.MinorVersion}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"block_size={h.BlockSize}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"total_blocks={h.TotalBlocks}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"total_chunks={h.TotalChunks}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"image_checksum={h.ImageChecksum}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"expanded_length={expandedLen}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"parse_status={(partial ? "partial" : "ok")}\n");
-    return sb.ToString();
+  private static byte[] RenderMetadata(AndroidSparseImage? image) {
+    if (image is null)
+      return "[AndroidSparse]\nvalid=0\nparse_status=partial\n"u8.ToArray();
+    var h = image.Header;
+    return Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"""
+      [AndroidSparse]
+      valid=1
+      major_version={h.MajorVersion}
+      minor_version={h.MinorVersion}
+      block_size={h.BlockSize}
+      total_blocks={h.TotalBlocks}
+      total_chunks={h.TotalChunks}
+      image_checksum={h.ImageChecksum}
+      expanded_length={image.Length}
+      parse_status={(image.IsComplete ? "ok" : "partial")}
+
+      """).ReplaceLineEndings("\n"));
   }
 
   private static bool Wants(string[]? files, string name)
     => files == null || files.Length == 0 || MatchesFilter(name, files);
-
-  private static byte[] ReadAll(Stream stream) {
-    if (stream.CanSeek) stream.Position = 0;
-    using var ms = new MemoryStream();
-    stream.CopyTo(ms);
-    return ms.ToArray();
-  }
 }
