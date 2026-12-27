@@ -49,6 +49,7 @@ Later runs (45433556177, 45441757023, 45447908924, 45479960118, 45485070018, 454
 | Add a new file | accepted | accepted | accepted (checksums written) | accepted | accepted | accepted (checksums written) |
 | Add a directory | accepted | accepted | accepted | accepted | accepted | accepted |
 | Remove | accepted | accepted | accepted | accepted | accepted | accepted |
+| Block clone of a 256 KiB file onto another (runs 52047050505, 52048781623) | accepted | accepted | accepted (entries in a page of their own) | accepted | accepted | accepted |
 | Replace, longer (new run) | accepted | accepted | accepted (entries outgrow the record and move to a page of their own, as Windows moves them; run 48240023577) | accepted (leaf grows) | accepted | accepted (leaf grows) |
 | Replace, slightly longer (run extended) | accepted | accepted | refused | refused | refused | refused |
 | Replace, shorter | accepted | accepted | accepted | accepted | accepted | accepted |
@@ -62,6 +63,12 @@ Later runs (45433556177, 45441757023, 45447908924, 45479960118, 45485070018, 454
 "Accepted" means Windows mounted the edited volume read-only and read-write, listed every file
 with the expected hash, passed `refsutil salvage -QS` and logged no ReFS warning or error.
 "Refused" means our editor declined before writing a byte.
+
+The clone's record and reference counts are the ones Windows writes for the same clone, except for
+where pages land and for bytes Windows leaves unset (`docs/REFS-FRESH-VOLUME-ON-DISK.md`, "Block
+refcount rows"). Windows counts the owners beyond the first, so a cluster two files share has count 1.
+The editor once took that for unshared: overwriting one of two files Windows had cloned changed the
+other, and removing one freed the clusters of both. Both edits are now refused.
 
 ## Volumes made from scratch
 

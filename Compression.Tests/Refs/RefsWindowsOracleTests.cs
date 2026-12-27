@@ -119,6 +119,41 @@ public sealed class RefsWindowsOracleTests {
   }
 
   [Test, Category("ExternalFsInterop")]
+  public void GivenAVolumeWindowsFormatted_WhenAFileIsClonedOntoAnother_ThenBothHoldItAndFurtherEditsOfThemAreRefused([ValueSource(nameof(Volumes))] string volume) {
+    var oracle = Load(volume);
+    var source = ImagePath(oracle);
+    var copy = Path.Combine(Path.GetTempPath(), "cwb_refs_clone_" + Guid.NewGuid().ToString("N")[..8] + ".refs");
+    File.Copy(source, copy);
+    var outDir = Path.Combine(Path.GetTempPath(), "cwb_refs_clone_x_" + Guid.NewGuid().ToString("N")[..8]);
+    try {
+      var descriptor = new RefsFormatDescriptor();
+      using (var stream = File.Open(copy, FileMode.Open, FileAccess.ReadWrite)) {
+        RefsOfflineBlockCloner.CloneWholeFile(stream, "clone-source.bin", "clone-destination.bin");
+        stream.Position = 0;
+        var cloned = SHA256.HashData(stream);
+        // Either edit would reach into the other file's clusters.
+        Assert.Throws<NotSupportedException>(() => descriptor.Add(stream, [Compression.Registry.ArchiveInputInfo.InMemory("clone-destination.bin", new byte[262144])]));
+        Assert.Throws<NotSupportedException>(() => descriptor.Remove(stream, ["clone-source.bin"]));
+        stream.Position = 0;
+        Assert.That(SHA256.HashData(stream), Is.EqualTo(cloned), "a refused edit leaves the image unchanged");
+        var metadata = RefsMetadataReader.Open(stream);
+        Assert.That(new RefsMetadataGraph(stream, metadata).FindStaleReferences(), Is.Empty);
+        stream.Position = 0;
+        descriptor.Extract(stream, outDir, null, null);
+      }
+      var expected = oracle.Files.ToDictionary(static f => f.Path, static f => f.Sha256);
+      expected["clone-destination.bin"] = expected["clone-source.bin"];
+      Assert.Multiple(() => {
+        foreach (var (path, sha256) in expected)
+          Assert.That(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(outDir, path.Replace('/', Path.DirectorySeparatorChar))))), Is.EqualTo(sha256), path);
+      });
+    } finally {
+      File.Delete(copy);
+      try { Directory.Delete(outDir, recursive: true); } catch { /* best effort */ }
+    }
+  }
+
+  [Test, Category("ExternalFsInterop")]
   public void GivenAVolumeWindowsFormatted_WhenAFileIsRenamed_ThenOnlyItsNameChanges([ValueSource(nameof(Volumes))] string volume) {
     var oracle = Load(volume);
     var source = ImagePath(oracle);

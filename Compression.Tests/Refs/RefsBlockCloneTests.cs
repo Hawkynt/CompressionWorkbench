@@ -59,7 +59,7 @@ public sealed class RefsBlockCloneTests {
   }
 
   [Test, Category("HappyPath")]
-  public void WholeFileClone_SharesTheSourceClustersAndMaterialisesCountTwo() {
+  public void WholeFileClone_SharesTheSourceClustersAndCountsTheSecondOwner() {
     var sourceBytes = Pattern(0x11, 2 * ClusterSize);
     var destinationBytes = Pattern(0x77, 2 * ClusterSize);
     var image = new RefsSyntheticVolume()
@@ -76,7 +76,7 @@ public sealed class RefsBlockCloneTests {
       "the fixture must start with a sparse Block Refcount tree");
 
     using (var stream = new MemoryStream(image, writable: true))
-      RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin");
+      RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin");
 
     var after = new RefsImageProbe(image);
     var afterCheckpoint = after.ActiveCheckpoint();
@@ -91,11 +91,11 @@ public sealed class RefsBlockCloneTests {
       Assert.That(afterFiles["bravo.bin"].Size, Is.EqualTo((ulong)sourceBytes.Length));
       Assert.That(afterFiles["bravo.bin"].AllocatedSize, Is.EqualTo((ulong)sourceBytes.Length));
 
-      // Structural: every shared cluster carries reference count 2.
+      // Structural: every shared cluster counts one owner beyond the first.
       foreach (var cluster in sourceClusters) {
         Assert.That(refcounts.ContainsKey(cluster), Is.True,
           $"PLCN 0x{cluster:X} has no Block Refcount row after the clone.");
-        Assert.That(refcounts[cluster].Count, Is.EqualTo(2),
+        Assert.That(refcounts[cluster].Count, Is.EqualTo(1),
           $"PLCN 0x{cluster:X} is not shared by exactly two streams.");
       }
 
@@ -119,7 +119,7 @@ public sealed class RefsBlockCloneTests {
   }
 
   [Test, Category("HappyPath")]
-  public void FirstClone_OnAZeroSlotOfAnExistingRow_BecomesTwoWithoutAddingARow() {
+  public void FirstClone_OnAZeroSlotOfAnExistingRow_BecomesOneWithoutAddingARow() {
     var sourceBytes = Pattern(0x21, ClusterSize);
     var image = new RefsSyntheticVolume()
       .WithFile("alpha.bin", sourceBytes)
@@ -138,7 +138,7 @@ public sealed class RefsBlockCloneTests {
     });
 
     using (var stream = new MemoryStream(image, writable: true))
-      RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin");
+      RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin");
 
     var after = new RefsImageProbe(image);
     var afterCheckpoint = after.ActiveCheckpoint();
@@ -148,8 +148,8 @@ public sealed class RefsBlockCloneTests {
       Assert.That(after.CountRefcountRows(afterCheckpoint), Is.EqualTo(1),
         "an existing row must be updated, not duplicated");
       foreach (var cluster in sourceClusters)
-        Assert.That(refcounts[cluster].Count, Is.EqualTo(2),
-          $"A zero slot must become 2 on first sharing, not 1 — PLCN 0x{cluster:X}.");
+        Assert.That(refcounts[cluster].Count, Is.EqualTo(1),
+          $"A zero slot must become 1 on first sharing — PLCN 0x{cluster:X}.");
       Assert.That(refcounts, Has.Count.EqualTo(sourceClusters.Count),
         "only the shared clusters may gain a non-zero reference word");
       foreach (var (start, totals) in after.ReadRefcountTotals(afterCheckpoint))
@@ -172,7 +172,7 @@ public sealed class RefsBlockCloneTests {
     var beforeAllocated = before.ReadAllocatedClusters(beforeCheckpoint);
 
     using (var stream = new MemoryStream(image, writable: true))
-      RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin");
+      RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin");
 
     var after = new RefsImageProbe(image);
     var afterCheckpoint = after.ActiveCheckpoint();
@@ -241,7 +241,7 @@ public sealed class RefsBlockCloneTests {
              image,
              (long)alternate * ClusterSize,
              (long)(alternate + (ulong)before.ClustersPerPage) * ClusterSize)) {
-      Assert.Throws<IOException>(() => RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin"));
+      Assert.Throws<IOException>(() => RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin"));
       Assert.That(stream.Tripped, Is.True, "the abort must happen while the alternate checkpoint is written");
     }
 
@@ -274,7 +274,7 @@ public sealed class RefsBlockCloneTests {
       .Build();
 
     using (var stream = new MemoryStream(image, writable: true))
-      RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin");
+      RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin");
 
     var cloned = new RefsImageProbe(image);
     var shared = cloned.ReadFiles(cloned.ActiveCheckpoint())["alpha.bin"].Clusters;
@@ -302,7 +302,7 @@ public sealed class RefsBlockCloneTests {
         Assert.That(allocated, Does.Contain(cluster),
           $"Shared PLCN 0x{cluster:X} was freed while a stream still references it.");
         var count = refcounts.TryGetValue(cluster, out var word) ? word.Count : (ushort)0;
-        Assert.That(count, Is.LessThanOrEqualTo(1),
+        Assert.That(count, Is.Zero,
           $"PLCN 0x{cluster:X} still claims more than one owner after the second stream moved away.");
       }
     });
@@ -347,7 +347,7 @@ public sealed class RefsBlockCloneTests {
 
     using var stream = new MemoryStream(image, writable: true);
     var error = Assert.Throws<NotSupportedException>(
-      () => RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin"));
+      () => RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin"));
     Assert.Multiple(() => {
       Assert.That(error!.Message, Does.Contain("equal source/destination logical sizes"));
       Assert.That(image, Is.EqualTo(untouched), "a refused clone must not touch a single byte");
@@ -364,7 +364,7 @@ public sealed class RefsBlockCloneTests {
 
     using var stream = new MemoryStream(image, writable: true);
     var error = Assert.Throws<NotSupportedException>(
-      () => RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin"));
+      () => RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin"));
     Assert.Multiple(() => {
       Assert.That(error!.Message, Does.Contain("cluster-aligned logical size"));
       Assert.That(image, Is.EqualTo(untouched));
@@ -382,7 +382,7 @@ public sealed class RefsBlockCloneTests {
 
     using var stream = new MemoryStream(image, writable: true);
     var error = Assert.Throws<NotSupportedException>(
-      () => RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin"));
+      () => RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin"));
     Assert.Multiple(() => {
       Assert.That(error!.Message, Does.Contain("extent-backed"));
       Assert.That(image, Is.EqualTo(untouched));
@@ -399,7 +399,7 @@ public sealed class RefsBlockCloneTests {
 
     using var stream = new MemoryStream(image, writable: true);
     Assert.Throws<NotSupportedException>(
-      () => RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin"));
+      () => RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin"));
     Assert.That(image, Is.EqualTo(untouched));
   }
 
@@ -412,12 +412,12 @@ public sealed class RefsBlockCloneTests {
       .Build();
 
     using (var stream = new MemoryStream(image, writable: true))
-      RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin");
+      RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin");
 
     var afterFirst = (byte[])image.Clone();
     using var second = new MemoryStream(image, writable: true);
     var error = Assert.Throws<NotSupportedException>(
-      () => RefsOfflineBlockCloner.CloneWholeFile(second, "alpha.bin", "carol.bin"));
+      () => RefsOfflineBlockCloner.CloneWholeFileCore(second, "alpha.bin", "carol.bin"));
     Assert.Multiple(() => {
       Assert.That(error!.Message, Does.Contain("already shared"));
       Assert.That(image, Is.EqualTo(afterFirst),
@@ -430,7 +430,7 @@ public sealed class RefsBlockCloneTests {
     var image = new RefsSyntheticVolume().WithFile("alpha.bin", Pattern(0xA5, ClusterSize)).Build();
     using var stream = new MemoryStream(image, writable: true);
     Assert.Throws<ArgumentException>(
-      () => RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "alpha.bin"));
+      () => RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "alpha.bin"));
   }
 
   [Test, Category("ErrorHandling")]
@@ -438,7 +438,7 @@ public sealed class RefsBlockCloneTests {
     var image = new RefsSyntheticVolume().WithFile("alpha.bin", Pattern(0xA6, ClusterSize)).Build();
     using var stream = new MemoryStream(image, writable: true);
     Assert.Throws<FileNotFoundException>(
-      () => RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "ghost.bin"));
+      () => RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "ghost.bin"));
   }
 
   [Test, Category("EdgeCase")]
@@ -454,7 +454,7 @@ public sealed class RefsBlockCloneTests {
     Assume.That(sourceView.Extents, Has.Count.EqualTo(3), "the fixture must fragment the source");
 
     using (var stream = new MemoryStream(image, writable: true))
-      RefsOfflineBlockCloner.CloneWholeFile(stream, "alpha.bin", "bravo.bin");
+      RefsOfflineBlockCloner.CloneWholeFileCore(stream, "alpha.bin", "bravo.bin");
 
     var after = new RefsImageProbe(image);
     var afterCheckpoint = after.ActiveCheckpoint();
@@ -468,7 +468,7 @@ public sealed class RefsBlockCloneTests {
       Assert.That(afterFiles["bravo.bin"].Extents.Select(e => (e.Vcn, e.Lcn, e.Run)),
         Is.EqualTo(sourceView.Extents.Select(e => (e.Vcn, e.Lcn, e.Run))));
       foreach (var cluster in sourceView.Clusters)
-        Assert.That(refcounts[cluster].Count, Is.EqualTo(2));
+        Assert.That(refcounts[cluster].Count, Is.EqualTo(1));
       Assert.That(after.ReadFileContent(afterFiles["bravo.bin"]), Is.EqualTo(sourceBytes));
       Assert.That(after.ReadFileContent(afterFiles["alpha.bin"]), Is.EqualTo(sourceBytes));
     });

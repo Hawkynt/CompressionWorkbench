@@ -143,6 +143,26 @@ Its root header holds the cluster count (0x80), the free count (0x88), 0x1C0E4 (
 (0xA0), 0x500 (0xA8), 0x8000 (0xB8), 0x80000029 (0xC0), 0x340000000 (0xC8) and 0x1290000 (0xD0).
 The Small and Container Allocators keep their covered and free counts at 0x80 and 0x88.
 
+## Block refcount rows
+
+A fresh volume has none. Windows Server 2022 and 2025 write them when a file is block-cloned
+(`FSCTL_DUPLICATE_EXTENTS_TO_FILE`); measured on 4 KiB, 64 KiB and integrity volumes of both,
+workflow runs 52047050505 and 52048781623.
+
+- **Key.** `[first virtual cluster u64, 0x400 u64]`, stored inside the value; the first cluster is a
+  multiple of 0x400.
+- **Value, 0x820 bytes.** The key, 1 (u8) at 0x10 and 1 (u32) at 0x14, the sum of the counts (u32) at
+  0x18, one u16 per cluster from 0x1C, and a dword at 0x81C. The three bytes at 0x11 and the dword at
+  0x81C are not set by Windows (they differ from volume to volume).
+- **Count (low 14 bits).** The owners beyond the first: 1 for two files sharing a cluster, 2 for
+  three. Clusters with one owner need no row; removing one of two owners leaves the row with count 0.
+- **ReFS 3.14.** Windows Server 2025 sets node flag 0x0800 when it adds a row, and the index's upper
+  word is then the row's first cluster less the node's +0x18. It also accepts a row added in the
+  form of the empty page (flags 0x600, upper word 0xFFFF).
+
+The clone itself rewrites only the destination's extent entries, with the cluster checksums of an
+integrity stream; entries in a page of their own stay in the destination's own page.
+
 ## Log control block
 
 - **Block header.** `MLog`, the signature, u32 1, u32 0x1000, the log GUID, u64 2 at 0x20, u32 1

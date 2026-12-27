@@ -10,6 +10,7 @@ The implementation is intentionally not structured as a one-off defragmenter. Pa
 - `RefsMetadataReader` — SUPB/CHKP bootstrap, root tables, container translation and B+ walking.
 - `RefsNamespaceReader` — directory/file resolution, resident streams and extent-backed data.
 - `RefsAllocatorMap` / `RefsAllocatorWriter` — allocation visibility plus exact Medium/Container/Small row mutation and tier-local free-run selection.
+- `RefsInPlaceClone` — whole-file block clone in place.
 - `RefsBlockRefcount` — Block Refcount lookup and shared-block detach/decrement semantics.
 - `RefsChecksum` — page-reference and SUPB/CHKP checksum algorithms.
 - `RefsMetadataGraph` — live MSB+ reachability, parent references, Merkle propagation and page repointing.
@@ -52,7 +53,9 @@ VBR and the three SUPB locations are format-fixed anchors and are therefore mode
 
 ReFS block cloning and snapshots mean an allocated data cluster can have more than one logical owner. Relocating one stream must therefore not blindly clear the old allocator bit. The current offline mover repoints the stream first, then decrements the affected Block Refcount entries while preserving the dedup ownership flags, recomputes each refcount-row total and Merkle ancestry, and releases only clusters whose final ownership count permits it.
 
-This closes the dangerous case where defragmenting one owner could otherwise free storage still referenced by another stream. Full clone/snapshot creation still requires Block Refcount row creation/increment semantics and remains part of the driver-readiness work.
+A Block Refcount word counts the owners beyond the first, as Windows Server 2022 and 2025 write it: 1 for two files sharing a cluster. Overwriting, resizing or removing a file with such clusters is refused.
+
+`RefsOfflineBlockCloner.CloneWholeFile` makes one existing file a block clone of another of the same length, in place (`RefsInPlaceClone`): the destination's record takes the source's extent entries, the refcount table counts one more owner per cluster, and the destination's former clusters are released. Windows Server 2022 and 2025 accept the result with 4 KiB clusters, 64 KiB clusters and integrity streams. Refused: lengths that differ or are not a whole number of clusters, sparse or already shared files, and a refcount page without room or, on ReFS 3.14, already indexed by cluster and without a row for the range. Snapshots are not made.
 
 ## Driver-grade target
 
