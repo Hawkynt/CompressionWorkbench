@@ -25,12 +25,13 @@ public sealed partial class LuksVolume {
 
   /// <summary>
   /// Writes a LUKS2 volume as <c>cryptsetup luksFormat --type luks2</c> lays one out: two binary
-  /// headers with their JSON areas (16 KiB each, SHA-256 checksummed), one aes-xts-plain64 key
-  /// slot with a 512-bit volume key and 4000 AF stripes at 32 KiB, a PBKDF2-SHA256 volume-key
-  /// digest, and the data segment at 16 MiB with dynamic size and 512-byte sectors.
+  /// headers with their JSON areas (16 KiB each, SHA-256 checksummed), one key slot with a
+  /// 512-bit volume key and 4000 AF stripes at 32 KiB, a PBKDF2-SHA256 volume-key digest, and the
+  /// data segment at 16 MiB with dynamic size and 512-byte sectors. Key slot and data are encrypted
+  /// with <paramref name="cipher"/> (one of <see cref="LuksCipher.Ciphers"/>) in xts-plain64 mode.
   /// </summary>
   public static void WriteLuks2(Stream output, ReadOnlySpan<byte> payload, string passphrase, LuksKdf kdf,
-      string? label = null, string? uuid = null, int digestIterations = 100_000) {
+      string? label = null, string? uuid = null, int digestIterations = 100_000, string cipher = "aes") {
     ArgumentNullException.ThrowIfNull(output);
     ArgumentNullException.ThrowIfNull(passphrase);
     ArgumentNullException.ThrowIfNull(kdf);
@@ -52,8 +53,10 @@ public sealed partial class LuksVolume {
       throw new ArgumentException("A LUKS2 label holds at most 47 bytes.", nameof(label));
 
     const int keyBytes = 64, stripes = 4000;
-    const string encryption = "aes-xts-plain64";
-    var hash = HashAlgorithmName.SHA256;
+    const string mode = "xts-plain64";
+    cipher = SupportedCipher(cipher);
+    var encryption = $"{cipher}-{mode}";
+    var hash = LuksHash.Get("sha256");
     var volumeKey = RandomNumberGenerator.GetBytes(keyBytes);
     var password = Encoding.UTF8.GetBytes(passphrase);
     uuid ??= Guid.NewGuid().ToString();
@@ -63,18 +66,18 @@ public sealed partial class LuksVolume {
     var slotKey = kdf.Kind switch {
       "argon2i" => Argon2.Hash(Argon2.Variant.Argon2i, password, slotSalt, kdf.Cost, kdf.MemoryKiB, kdf.Lanes, keyBytes),
       "argon2id" => Argon2.Hash(Argon2.Variant.Argon2id, password, slotSalt, kdf.Cost, kdf.MemoryKiB, kdf.Lanes, keyBytes),
-      _ => Rfc2898DeriveBytes.Pbkdf2(password, slotSalt, kdf.Cost, hash, keyBytes),
+      _ => hash.Pbkdf2(password, slotSalt, kdf.Cost, keyBytes),
     };
     var split = LuksAntiForensic.Split(volumeKey, stripes, hash);
     var areaSize = (split.Length + 4095) / 4096 * 4096;
     var material = new byte[areaSize];
     split.CopyTo(material, 0);
-    using (var c = new LuksCipher("aes", "xts-plain64", slotKey))
+    using (var c = new LuksCipher(cipher, mode, slotKey))
       c.Encrypt(material, 0);
     CryptographicOperations.ZeroMemory(slotKey);
 
     var digestSalt = RandomNumberGenerator.GetBytes(32);
-    var digest = Rfc2898DeriveBytes.Pbkdf2(volumeKey, digestSalt, digestIterations, hash, 32);
+    var digest = hash.Pbkdf2(volumeKey, digestSalt, digestIterations, 32);
     var json = Luks2Json(kdf, slotSalt, areaSize, digestSalt, digest, digestIterations, keyBytes, stripes, encryption);
     if (json.Length >= Luks2HeaderSize - 4096)
       throw new InvalidOperationException("LUKS2: the JSON metadata does not fit its area.");
@@ -85,7 +88,7 @@ public sealed partial class LuksVolume {
     material.CopyTo(head, Luks2KeyslotsOffset);
     output.Write(head);
 
-    using var dataCipher = new LuksCipher("aes", "xts-plain64", volumeKey);
+    using var dataCipher = new LuksCipher(cipher, mode, volumeKey);
     CryptographicOperations.ZeroMemory(volumeKey);
     var buffer = new byte[1 << 20];
     for (var done = 0; done < payload.Length;) {

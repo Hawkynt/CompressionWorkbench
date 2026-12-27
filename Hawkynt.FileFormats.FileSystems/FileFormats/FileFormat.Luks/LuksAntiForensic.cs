@@ -8,7 +8,7 @@ namespace FileFormat.Luks;
 /// a key is spread over <c>stripes</c> blocks joined by a hash-based diffusion.
 /// </summary>
 internal static class LuksAntiForensic {
-  public static byte[] Merge(ReadOnlySpan<byte> material, int keyBytes, int stripes, HashAlgorithmName hash) {
+  public static byte[] Merge(ReadOnlySpan<byte> material, int keyBytes, int stripes, LuksHash hash) {
     if (stripes < 1 || material.Length < (long)keyBytes * stripes)
       throw new InvalidDataException("LUKS: key material shorter than key size × stripes.");
     var d = new byte[keyBytes];
@@ -20,7 +20,7 @@ internal static class LuksAntiForensic {
     return d;
   }
 
-  public static byte[] Split(ReadOnlySpan<byte> key, int stripes, HashAlgorithmName hash) {
+  public static byte[] Split(ReadOnlySpan<byte> key, int stripes, LuksHash hash) {
     var keyBytes = key.Length;
     var material = new byte[keyBytes * stripes];
     RandomNumberGenerator.Fill(material.AsSpan(0, keyBytes * (stripes - 1)));
@@ -39,26 +39,13 @@ internal static class LuksAntiForensic {
   }
 
   /// <summary>Hashes each digest-sized piece prefixed by its big-endian index; the last piece may be short.</summary>
-  private static void Diffuse(Span<byte> block, HashAlgorithmName hash) {
-    using var h = IncrementalHash.CreateHash(hash);
-    var digestSize = h.HashLengthInBytes;
-    Span<byte> index = stackalloc byte[4];
-    Span<byte> digest = stackalloc byte[64];
-    for (int i = 0, offset = 0; offset < block.Length; ++i, offset += digestSize) {
-      var piece = block.Slice(offset, Math.Min(digestSize, block.Length - offset));
-      BinaryPrimitives.WriteUInt32BigEndian(index, (uint)i);
-      h.AppendData(index);
-      h.AppendData(piece);
-      h.GetHashAndReset(digest);
-      digest[..piece.Length].CopyTo(piece);
+  private static void Diffuse(Span<byte> block, LuksHash hash) {
+    for (int i = 0, offset = 0; offset < block.Length; ++i, offset += hash.Size) {
+      var piece = block.Slice(offset, Math.Min(hash.Size, block.Length - offset));
+      var message = new byte[4 + piece.Length];
+      BinaryPrimitives.WriteUInt32BigEndian(message, (uint)i);
+      piece.CopyTo(message.AsSpan(4));
+      hash.Compute(message).AsSpan(0, piece.Length).CopyTo(piece);
     }
   }
-
-  public static HashAlgorithmName HashName(string spec) => spec.ToLowerInvariant() switch {
-    "sha1" => HashAlgorithmName.SHA1,
-    "sha256" => HashAlgorithmName.SHA256,
-    "sha384" => HashAlgorithmName.SHA384,
-    "sha512" => HashAlgorithmName.SHA512,
-    _ => throw new NotSupportedException($"LUKS hash '{spec}' is not supported (sha1/sha256/sha384/sha512 are)."),
-  };
 }
