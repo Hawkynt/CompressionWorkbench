@@ -3,11 +3,16 @@ using System.Buffers.Binary;
 
 namespace FileSystem.Refs;
 
+/// <summary>
+/// One cluster's word. <paramref name="ReferenceCount"/> counts the owners beyond the first:
+/// after a block clone between two files Windows Server 2022 and 2025 hold 1 for each cluster
+/// the two share, and no row at all for clusters with one owner.
+/// </summary>
 internal readonly record struct RefsBlockRefcountEntry(
   ushort ReferenceCount,
   bool DedupMetadata,
   bool DedupManaged) {
-  public bool IsShared => this.ReferenceCount > 1 || this.DedupManaged || this.DedupMetadata;
+  public bool IsShared => this.ReferenceCount > 0 || this.DedupManaged || this.DedupMetadata;
 }
 
 /// <summary>
@@ -72,8 +77,9 @@ internal sealed class RefsBlockRefcount {
   /// Removes one live stream reference from every supplied physical cluster and
   /// returns the clusters whose allocator bit may now be cleared.
   ///
-  /// An untracked cluster has no sharing state and can be released immediately.
-  /// A normal tracked cluster is releasable when its count reaches zero. Dedup
+  /// The count holds the owners beyond the first, so a cluster is releasable only
+  /// when it is untracked or already at zero; one that reaches zero here still has
+  /// its last owner. Dedup
   /// metadata/store entries remain allocator-owned even at reference count zero:
   /// those flag bits describe an independent dedup-engine ownership class.
   /// </summary>
@@ -109,9 +115,6 @@ internal sealed class RefsBlockRefcount {
       var updated = (ushort)((raw & ~CountMask) | newCount);
       if (!edits.TryGetValue(row, out var rowEdits)) edits[row] = rowEdits = [];
       rowEdits[index] = updated;
-
-      if (newCount == 0 && !decoded.DedupManaged && !decoded.DedupMetadata)
-        safeToFree.Add(physical);
     }
 
     if (edits.Count == 0) return safeToFree;

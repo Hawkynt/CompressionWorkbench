@@ -81,14 +81,14 @@ public sealed class RefsBlockRefcountCodecTests {
   }
 
   [Test, Category("HappyPath")]
-  public void BuildFreshValue_InitializesRangeStampAndZeroTotal() {
-    var row = RefsBlockRefcountCodec.BuildFreshValue(0x123400UL, modificationStamp: 0xE5);
+  public void BuildFreshValue_InitializesRangeHeaderAndZeroTotal() {
+    var row = RefsBlockRefcountCodec.BuildFreshValue(0x123400UL);
 
     Assert.Multiple(() => {
       Assert.That(row, Has.Length.EqualTo(0x820));
       Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(0x00, 8)), Is.EqualTo(0x123400UL));
       Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(0x08, 8)), Is.EqualTo(0x400UL));
-      Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(0x10, 8)), Is.EqualTo(0xE5UL));
+      Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(0x10, 8)), Is.EqualTo(0x0000000100000001UL));
       Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(row.AsSpan(0x18, 4)), Is.Zero);
       Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(row.AsSpan(0x81C, 4)), Is.Zero);
       Assert.That(RefsBlockRefcountCodec.HasValidTotal(row), Is.True);
@@ -97,22 +97,22 @@ public sealed class RefsBlockRefcountCodecTests {
   }
 
   [Test, Category("HappyPath")]
-  public void AddCloneReferences_FreshRowMaterializesImplicitOwnerAsCountTwo() {
-    var row = RefsBlockRefcountCodec.BuildFreshValue(0x4000UL, modificationStamp: 0x99);
+  public void AddCloneReferences_FreshRowCountsOnlyTheOwnerBeyondTheFirst() {
+    var row = RefsBlockRefcountCodec.BuildFreshValue(0x4000UL);
 
     var changed = RefsBlockRefcountCodec.AddCloneReferences(
       row,
       new Dictionary<int, int> { [7] = 1 });
 
     Assert.Multiple(() => {
-      Assert.That(RefsBlockRefcountCodec.ReadCount(changed, 7), Is.EqualTo(2));
-      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(changed.AsSpan(0x18, 4)), Is.EqualTo(2));
-      Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(changed.AsSpan(0x10, 8)), Is.EqualTo(0x99UL));
+      Assert.That(RefsBlockRefcountCodec.ReadCount(changed, 7), Is.EqualTo(1));
+      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(changed.AsSpan(0x18, 4)), Is.EqualTo(1));
+      Assert.That(BinaryPrimitives.ReadUInt64LittleEndian(changed.AsSpan(0x10, 8)), Is.EqualTo(0x0000000100000001UL));
     });
   }
 
   [Test, Category("HappyPath")]
-  public void AddCloneReferences_ExistingRowZeroSlotStillMaterializesCountTwo() {
+  public void AddCloneReferences_ExistingRowZeroSlotBecomesOne() {
     var row = BuildRow(0x8000);
     WriteRaw(row, 3, 2); // another shared cluster makes the sparse row already exist
     RefsBlockRefcountCodec.RefreshTotal(row);
@@ -123,13 +123,13 @@ public sealed class RefsBlockRefcountCodecTests {
 
     Assert.Multiple(() => {
       Assert.That(RefsBlockRefcountCodec.ReadCount(changed, 3), Is.EqualTo(2));
-      Assert.That(RefsBlockRefcountCodec.ReadCount(changed, 9), Is.EqualTo(2));
-      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(changed.AsSpan(0x18, 4)), Is.EqualTo(4));
+      Assert.That(RefsBlockRefcountCodec.ReadCount(changed, 9), Is.EqualTo(1));
+      Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(changed.AsSpan(0x18, 4)), Is.EqualTo(3));
     });
   }
 
   [Test, Category("HappyPath")]
-  public void AddCloneReferences_TrackedSlotIncrementsWithoutImplicitBaseline() {
+  public void AddCloneReferences_TrackedSlotIncrements() {
     var row = BuildRow(0xC000);
     WriteRaw(row, 12, 2);
     RefsBlockRefcountCodec.RefreshTotal(row);
@@ -142,7 +142,7 @@ public sealed class RefsBlockRefcountCodecTests {
   }
 
   [Test, Category("HappyPath")]
-  public void AddCloneReferences_FlaggedZeroSlotDoesNotAssumeOrdinaryOwner() {
+  public void AddCloneReferences_FlaggedZeroSlotKeepsItsFlag() {
     var row = BuildRow(0x10000);
     WriteRaw(row, 5, RefsBlockRefcountCodec.DedupManagedMask);
     RefsBlockRefcountCodec.RefreshTotal(row);
@@ -172,7 +172,7 @@ public sealed class RefsBlockRefcountCodecTests {
   public void FreshRowBuilders_RejectUnalignedRangeStart() {
     Assert.Multiple(() => {
       Assert.Throws<ArgumentOutOfRangeException>(() => RefsBlockRefcountCodec.BuildKey(0x123401UL));
-      Assert.Throws<ArgumentOutOfRangeException>(() => RefsBlockRefcountCodec.BuildFreshValue(0x123401UL, 1));
+      Assert.Throws<ArgumentOutOfRangeException>(() => RefsBlockRefcountCodec.BuildFreshValue(0x123401UL));
     });
   }
 
