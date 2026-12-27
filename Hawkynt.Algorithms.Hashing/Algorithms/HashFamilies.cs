@@ -5,10 +5,10 @@ public static class Groestl {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(224, 256, 32),
-    new(384, 512, 128)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(224, 256, 32),
+    new HashSizeRange(384, 512, 128)
+  );
 
   /// <summary>
   /// Computes the Groestl hash of the supplied data.
@@ -25,9 +25,9 @@ public static class Streebog {
   /// <summary>
   /// Gets the supported hash-output sizes, in bits.
   /// </summary>
-  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = [
-    new(256, 512, 256)
-  ];
+  public static IReadOnlyList<HashSizeRange> SupportedHashSizes { get; } = HashSizeSets.Of(
+    new HashSizeRange(256, 512, 256)
+  );
 
   /// <summary>
   /// Computes the Streebog hash of the supplied data.

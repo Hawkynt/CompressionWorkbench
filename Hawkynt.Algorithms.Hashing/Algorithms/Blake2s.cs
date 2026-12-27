@@ -68,7 +68,7 @@ internal static class Blake2sCore {
       throw new ArgumentOutOfRangeException(nameof(outputBytes));
 
     Span<uint> h = stackalloc uint[8];
-    Iv.CopyTo(h);
+    Iv.AsSpan().CopyTo(h);
     h[0] ^= (uint)(outputBytes | (fanout << 16) | (depth << 24));
     h[1] ^= leafLength;
     h[2] ^= nodeOffset;
@@ -103,7 +103,7 @@ internal static class Blake2sCore {
     for (var i = 0; i < 16; ++i)
       m[i] = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(i * 4, 4));
     h.CopyTo(v);
-    Iv.CopyTo(v[8..]);
+    Iv.AsSpan().CopyTo(v[8..]);
     v[12] ^= (uint)counter;
     v[13] ^= (uint)(counter >> 32);
     if (final)

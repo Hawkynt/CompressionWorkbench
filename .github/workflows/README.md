@@ -15,6 +15,7 @@ Seven workflows — one of them an internal, shared build block — and four hel
 | `_build.yml`                    | `workflow_call` (internal)               | SFX-stub staging + multi-RID publish           |
 | `coverage.yml`                  | daily cron 03:17 UTC + manual            | Instrumented run + HTML coverage report        |
 | `generate.yml`                  | push to any branch but `main` + manual   | Refresh derived files, commit back to the branch |
+| `kernel-oracles.yml`            | PR/push touching Reiser4, Tux3 or `tools/kernel-oracles/` + weekly + manual | Build (cached) the Reiser4 short-key and linux-tux3 kernels, run their oracle tests under QEMU; not part of the merge gate |
 | `branch-screenshots.yml`        | push to any branch but `main`/`master` + manual | Recapture `docs/screenshots/*.png`, commit back |
 | `scripts/version.pl`            | invoked by the workflows                 | Compute `X.Y.Z.BUILD`                          |
 | `scripts/update-changelog.mjs`  | invoked by the workflows                 | Bucketise commits into CHANGELOG.md            |
