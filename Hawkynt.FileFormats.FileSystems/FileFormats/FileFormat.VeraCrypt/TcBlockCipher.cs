@@ -24,6 +24,30 @@ public abstract class TcBlockCipher : IDisposable {
     for (var i = 0; i < blocks.Length; i += this.BlockSize) this.Decrypt(blocks.Slice(i, this.BlockSize));
   }
 
+  /// <summary>CBC encryption (SP 800-38A 6.2) of whole blocks in place; <paramref name="iv"/> ends as the last ciphertext block.</summary>
+  public virtual void EncryptCbc(Span<byte> blocks, Span<byte> iv) {
+    var size = this.BlockSize;
+    for (var i = 0; i < blocks.Length; i += size) {
+      var block = blocks.Slice(i, size);
+      for (var k = 0; k < size; ++k) block[k] ^= iv[k];
+      this.Encrypt(block);
+      block.CopyTo(iv);
+    }
+  }
+
+  /// <summary>CBC decryption of whole blocks in place; <paramref name="iv"/> ends as the last ciphertext block.</summary>
+  public virtual void DecryptCbc(Span<byte> blocks, Span<byte> iv) {
+    var size = this.BlockSize;
+    Span<byte> ciphertext = stackalloc byte[size];
+    for (var i = 0; i < blocks.Length; i += size) {
+      var block = blocks.Slice(i, size);
+      block.CopyTo(ciphertext);
+      this.Decrypt(block);
+      for (var k = 0; k < size; ++k) block[k] ^= iv[k];
+      ciphertext.CopyTo(iv);
+    }
+  }
+
   public virtual void Dispose() => GC.SuppressFinalize(this);
 
   /// <summary>Key size in bytes the TrueCrypt/VeraCrypt tables give <paramref name="name"/> for one cipher key.</summary>
@@ -47,6 +71,8 @@ public abstract class TcBlockCipher : IDisposable {
     public override void Decrypt(Span<byte> block) => this._c.Decrypt(block[..AesBlockCipher.BlockSize]);
     public override void EncryptBlocks(Span<byte> blocks) => this._c.Encrypt(blocks);
     public override void DecryptBlocks(Span<byte> blocks) => this._c.Decrypt(blocks);
+    public override void EncryptCbc(Span<byte> blocks, Span<byte> iv) => this._c.EncryptCbc(blocks, iv);
+    public override void DecryptCbc(Span<byte> blocks, Span<byte> iv) => this._c.DecryptCbc(blocks, iv);
   }
 
   private sealed class TripleDesCipher(ReadOnlySpan<byte> key) : TcBlockCipher {

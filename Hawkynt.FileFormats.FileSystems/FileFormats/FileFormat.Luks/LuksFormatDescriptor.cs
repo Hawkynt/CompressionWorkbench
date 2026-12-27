@@ -11,8 +11,8 @@ namespace FileFormat.Luks;
 /// decrypted data segment as <c>volume.img</c>; extracting the volume needs the passphrase,
 /// which opens a PBKDF2 or Argon2 key slot and is checked against the volume-key digest. With
 /// the passphrase the data segment is also a block device, so the filesystem inside mounts
-/// read-only or read-write. Creates LUKS1 and LUKS2 volumes (aes-xts-plain64) that cryptsetup
-/// opens. Ciphers other than AES-XTS/CBC are refused.
+/// read-only or read-write. Creates LUKS1 and LUKS2 volumes that cryptsetup opens. Ciphers:
+/// AES, Serpent, Twofish and Camellia, read in XTS and CBC mode and written as xts-plain64.
 /// </summary>
 /// <remarks>Specification: <c>docs/LUKS-ON-DISK.md</c>.</remarks>
 public sealed class LuksFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable, ISyntheticEntryNames, IFormatOptionsSchema, IEncryptedBlockDeviceProvider {
@@ -30,15 +30,20 @@ public sealed class LuksFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   public IReadOnlyList<string> Extensions => [".luks"];
   public IReadOnlyList<string> CompoundExtensions => [];
   public IReadOnlyList<MagicSignature> MagicSignatures => [new([(byte)'L', (byte)'U', (byte)'K', (byte)'S', 0xBA, 0xBE], Confidence: 0.95)];
-  public IReadOnlyList<FormatMethodInfo> Methods => [new("aes-xts-plain64", "AES-XTS (plain64)")];
+  public IReadOnlyList<FormatMethodInfo> Methods => [
+    new("aes-xts-plain64", "AES-XTS (plain64)"), new("serpent-xts-plain64", "Serpent-XTS (plain64)"),
+    new("twofish-xts-plain64", "Twofish-XTS (plain64)"), new("camellia-xts-plain64", "Camellia-XTS (plain64)"),
+  ];
   public string? TarCompressionFormatId => null;
   public AlgorithmFamily Family => AlgorithmFamily.Archive;
-  public string Description => "LUKS1/LUKS2 encrypted volume (PBKDF2/Argon2 key slots, AES-XTS/CBC); mounts with the passphrase; creates LUKS1/LUKS2";
+  public string Description => "LUKS1/LUKS2 encrypted volume (PBKDF2/Argon2 key slots, AES/Serpent/Twofish/Camellia in XTS/CBC); mounts with the passphrase; creates LUKS1/LUKS2";
   public IReadOnlySet<string> SyntheticEntryNames => Synthetic;
 
   public IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; } = [
     new("Version", "LUKS version", FormatOptionKind.Enum, "1", ["1", "2"],
       "LUKS1 (one PBKDF2 key slot) or LUKS2 (PBKDF2 or Argon2 key slot, redundant JSON headers).", IsOptimizationAxis: false),
+    new("Cipher", "Cipher", FormatOptionKind.Enum, "aes", ["aes", "serpent", "twofish", "camellia"],
+      "Block cipher of the key slot and the data, in xts-plain64 mode with a 512-bit key.", IsOptimizationAxis: false),
     new("Kdf", "Key-slot KDF", FormatOptionKind.Enum, "pbkdf2", ["pbkdf2", "argon2id", "argon2i"],
       "Key derivation for the LUKS2 key slot; LUKS1 is always PBKDF2.", IsOptimizationAxis: false),
     new("Iterations", "PBKDF2 iterations", FormatOptionKind.Integer, "100000", null,
@@ -99,7 +104,7 @@ public sealed class LuksFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
       ?? throw new ArchivePasswordException("LUKS: no key slot opens with this passphrase.", passwordWasSupplied: true);
   }
 
-  /// <summary>Encrypts the single input (whole 512-byte sectors) into a new LUKS1 volume.</summary>
+  /// <summary>Encrypts the single input (whole 512-byte sectors) into a new LUKS1 or LUKS2 volume.</summary>
   public void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options) {
     ArgumentNullException.ThrowIfNull(output);
     ArgumentNullException.ThrowIfNull(options);
@@ -113,10 +118,13 @@ public sealed class LuksFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     }
     if (payload is null) throw new ArgumentException("LUKS needs the volume image to encrypt.", nameof(inputs));
     var iterations = options.TryGetInt("Iterations", out var it) ? it : 100_000;
+    var cipher = options.GetString("Cipher") ?? CipherOf(options.MethodName) ?? "aes";
+    if (!LuksCipher.IsSupported(cipher, "xts-plain64"))
+      throw new ArgumentException($"LUKS volumes are created with {string.Join(", ", LuksCipher.Ciphers)}, not '{cipher}'.", nameof(options));
     var version = options.TryGetInt("Version", out var ver) ? ver : 1;
     switch (version) {
       case 1:
-        LuksVolume.WriteLuks1(output, payload, options.Password, iterations);
+        LuksVolume.WriteLuks1(output, payload, options.Password, iterations, cipher: cipher);
         break;
       case 2:
         var kdf = (options.GetString("Kdf") ?? "pbkdf2").ToLowerInvariant() switch {
@@ -127,12 +135,16 @@ public sealed class LuksFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
             options.TryGetInt("Argon2Lanes", out var l) ? l : 4),
           var other => throw new ArgumentException($"LUKS2 key slots support pbkdf2, argon2id and argon2i, not '{other}'.", nameof(options)),
         };
-        LuksVolume.WriteLuks2(output, payload, options.Password, kdf, digestIterations: iterations);
+        LuksVolume.WriteLuks2(output, payload, options.Password, kdf, digestIterations: iterations, cipher: cipher);
         break;
       default:
         throw new ArgumentException($"LUKS version {version} cannot be created (1 and 2 can).", nameof(options));
     }
   }
+
+  /// <summary>The cipher of one of this format's <see cref="Methods"/>, or <see langword="null"/> for any other name.</summary>
+  private static string? CipherOf(string? method)
+    => LuksCipher.Ciphers.FirstOrDefault(c => $"{c}-xts-plain64".Equals(method, StringComparison.OrdinalIgnoreCase));
 
   private static byte[] Metadata(LuksVolume v) {
     var sb = new StringBuilder();

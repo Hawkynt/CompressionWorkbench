@@ -151,7 +151,7 @@ meet it in everyday files). The weights are a judgement call and are shown in th
 | 16 | sfArk | compression | UniExtract, Wikipedia | 1 | compressed SoundFont distribution format |
 | 17 | CAB self-extractor (IExpress / MSCF SFX) | installer | UniExtract | 3 | `CabReader` requires `MSCF` at offset 0, so SFX-wrapped cabinets are not found |
 | 18 | LUKS | disk image | binwalk | 3 | the standard Linux disk-encryption header |
-| 19 | Linux LVM2 | partition table | 7-Zip | 3 | common on Linux servers; partition type 0x8E is recognised, the volumes are not |
+| 19 | Linux LVM2 | partition table | 7-Zip | 3 | common on Linux servers; read by `Lvm2` (docs/LVM2-ON-DISK.md); not written |
 | 20 | Linux kernel image (zImage/Image) | firmware | binwalk | 3 | every embedded Linux firmware |
 | 21 | StuffIt Arsenic (method 15) | codec | XAD | 3 | the default method of StuffIt 5 and later, so most later `.sit` files cannot be extracted |
 | 22 | VMFS | filesystem | Wikipedia | 3 | VMware datastores |

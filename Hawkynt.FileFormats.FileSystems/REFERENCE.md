@@ -4958,21 +4958,22 @@ Implements `IArchiveFormatOperations`, `IFormatDescriptor`.
 
 #### `LuksCipher`
 
-The dm-crypt sector ciphers LUKS uses: AES in XTS or CBC mode with the `plain`, `plain64` or `essiv:<hash>` IV generators. Every sector is processed on its own, its IV derived from the sector number (plus the segment's IV tweak).
+The dm-crypt sector ciphers LUKS uses: AES, Serpent, Twofish or Camellia in XTS or CBC mode with the `plain`, `plain64` or `essiv:sha256` IV generators. Every sector is processed on its own, its IV derived from the sector number (plus the segment's IV tweak).
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `LuksCipher` | `LuksCipher(string cipher, string mode, ReadOnlySpan<byte> key)` |  |
+| `Ciphers` | `static IReadOnlyList<string> Ciphers { get; }` | The block ciphers this class implements, as the kernel and cryptsetup spell them. |
 | `Decrypt` | `void Decrypt(Span<byte> data, ulong firstSector, int sectorSize = 512)` | Decrypts whole sectors in place; `firstSector` is the IV sector of the first one. |
 | `Dispose` | `void Dispose()` |  |
 | `Encrypt` | `void Encrypt(Span<byte> data, ulong firstSector, int sectorSize = 512)` | Encrypts whole sectors in place. |
-| `IsSupported` | `static bool IsSupported(string cipher, string mode)` | The `cipher-mode` strings this class implements, as cryptsetup spells them. |
+| `IsSupported` | `static bool IsSupported(string cipher, string mode)` | Whether this class implements `cipher` with the `mode-iv` string `mode`, as cryptsetup spells them. |
 
 #### `LuksFormatDescriptor`
 
-LUKS1/LUKS2 encrypted volume (dm-crypt). Lists the header as `metadata.ini` and the decrypted data segment as `volume.img`; extracting the volume needs the passphrase, which opens a PBKDF2 or Argon2 key slot and is checked against the volume-key digest. With the passphrase the data segment is also a block device, so the filesystem inside mounts read-only or read-write. Creates LUKS1 and LUKS2 volumes (aes-xts-plain64) that cryptsetup opens. Ciphers other than AES-XTS/CBC are refused.
+LUKS1/LUKS2 encrypted volume (dm-crypt). Lists the header as `metadata.ini` and the decrypted data segment as `volume.img`; extracting the volume needs the passphrase, which opens a PBKDF2 or Argon2 key slot and is checked against the volume-key digest. With the passphrase the data segment is also a block device, so the filesystem inside mounts read-only or read-write. Creates LUKS1 and LUKS2 volumes that cryptsetup opens. Ciphers: AES, Serpent, Twofish and Camellia, read in XTS and CBC mode and written as xts-plain64.
 
 Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IEncryptedBlockDeviceProvider`, `IFormatDescriptor`, `IFormatOptionsSchema`, `ISyntheticEntryNames`.
 
@@ -4995,7 +4996,7 @@ Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IEncryptedBlockDevi
 | `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` |  |
 | `SyntheticEntryNames` | `IReadOnlySet<string> SyntheticEntryNames { get; }` |  |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
-| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Encrypts the single input (whole 512-byte sectors) into a new LUKS1 volume. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Encrypts the single input (whole 512-byte sectors) into a new LUKS1 or LUKS2 volume. |
 | `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
 | `OpenBlockDevice` | `IRandomAccessBlockDevice OpenBlockDevice(Stream image, EncryptedVolumeCredentials credentials, bool writable, bool leaveOpen = true)` | The decrypted data segment as a block device; the filesystem inside mounts through it. |
@@ -5069,8 +5070,38 @@ A LUKS1 or LUKS2 volume header and the operations that need the passphrase: unlo
 | `TryUnlock` | `byte[] TryUnlock(Stream stream, string passphrase)` | Tries every active key slot; returns the verified volume key, or `null` when none opens. |
 | `Unlock` | `byte[] Unlock(Stream stream, string passphrase)` | Tries every active key slot; returns the verified volume key. |
 | `VerifyKey` | `bool VerifyKey(ReadOnlySpan<byte> volumeKey)` |  |
-| `WriteLuks1` | `static void WriteLuks1(Stream output, ReadOnlySpan<byte> payload, string passphrase, int iterations = 100000, string hash = "sha256", string uuid = null)` | Writes a LUKS1 volume: aes-xts-plain64 with a 512-bit volume key, PBKDF2 over `hash`, one active key slot, 4000 stripes, payload at 2 MiB. |
-| `WriteLuks2` | `static void WriteLuks2(Stream output, ReadOnlySpan<byte> payload, string passphrase, LuksKdf kdf, string label = null, string uuid = null, int digestIterations = 100000)` | Writes a LUKS2 volume as `cryptsetup luksFormat --type luks2` lays one out: two binary headers with their JSON areas (16 KiB each, SHA-256 checksummed), one aes-xts-plain64 key slot with a 512-bit volume key and 4000 AF stripes at 32 KiB, a PBKDF2-SHA256 volume-key digest, and the data segment at 16 MiB with dynamic size and 512-byte sectors. |
+| `WriteLuks1` | `static void WriteLuks1(Stream output, ReadOnlySpan<byte> payload, string passphrase, int iterations = 100000, string hash = "sha256", string uuid = null, string cipher = "aes")` | Writes a LUKS1 volume: `cipher` (one of `Ciphers`) in xts-plain64 mode with a 512-bit volume key, PBKDF2 over `hash`, one active key slot, 4000 stripes, payload at 2 MiB. |
+| `WriteLuks2` | `static void WriteLuks2(Stream output, ReadOnlySpan<byte> payload, string passphrase, LuksKdf kdf, string label = null, string uuid = null, int digestIterations = 100000, string cipher = "aes")` | Writes a LUKS2 volume as `cryptsetup luksFormat --type luks2` lays one out: two binary headers with their JSON areas (16 KiB each, SHA-256 checksummed), one key slot with a 512-bit volume key and 4000 AF stripes at 32 KiB, a PBKDF2-SHA256 volume-key digest, and the data segment at 16 MiB with dynamic size and 512-byte sectors. Key slot and data are encrypted with `cipher` (one of `Ciphers`) in xts-plain64 mode. |
+
+### Namespace `FileFormat.Lvm2`
+
+[`Lvm2FormatDescriptor`](#lvm2formatdescriptor)
+
+#### `Lvm2FormatDescriptor`
+
+A Linux LVM2 physical volume: lists the logical volumes of its group, each as the filesystem or disk inside it or as `name.raw`, plus the group's metadata text. Linear, striped, mirrored, RAID 0/1/4/5/6/10, snapshot and thin volumes read as device-mapper shows them; a group on several disks is completed from the physical volumes in the same directory. Read-only.
+
+Implements `IArchiveFormatOperations`, `IFormatDescriptor`, `ISyntheticEntryNames`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Lvm2FormatDescriptor` | `Lvm2FormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` |  |
+| `Category` | `FormatCategory Category { get; }` |  |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` |  |
+| `DefaultExtension` | `string DefaultExtension { get; }` |  |
+| `Description` | `string Description { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` |  |
+| `Family` | `AlgorithmFamily Family { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | The label, in any of the four sectors lvm2 looks at; it writes the second. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
+| `SyntheticEntryNames` | `IReadOnlySet<string> SyntheticEntryNames { get; }` |  |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a volume, or a file inside its filesystem, in place. |
 
 ### Namespace `FileFormat.Mdf`
 
@@ -6508,9 +6539,11 @@ Implements `IDisposable`.
 | `BlockSize` | `abstract int BlockSize { get; }` | Block size in bytes (16, or 8 for the legacy 64-bit ciphers). |
 | `Create` | `static TcBlockCipher Create(string name, ReadOnlySpan<byte> key)` | Key size in bytes the TrueCrypt/VeraCrypt tables give `name` for one cipher key. |
 | `DecryptBlocks` | `virtual void DecryptBlocks(Span<byte> blocks)` | Decrypts whole blocks in place, each on its own (ECB). |
+| `DecryptCbc` | `virtual void DecryptCbc(Span<byte> blocks, Span<byte> iv)` | CBC decryption of whole blocks in place; `iv` ends as the last ciphertext block. |
 | `Decrypt` | `abstract void Decrypt(Span<byte> block)` | Decrypts one block in place. |
 | `Dispose` | `virtual void Dispose()` |  |
 | `EncryptBlocks` | `virtual void EncryptBlocks(Span<byte> blocks)` | Encrypts whole blocks in place, each on its own (ECB). |
+| `EncryptCbc` | `virtual void EncryptCbc(Span<byte> blocks, Span<byte> iv)` | CBC encryption (SP 800-38A 6.2) of whole blocks in place; `iv` ends as the last ciphertext block. |
 | `Encrypt` | `abstract void Encrypt(Span<byte> block)` | Encrypts one block in place. |
 
 #### `TcCipher`

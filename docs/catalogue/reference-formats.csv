@@ -259,7 +259,7 @@ MBR partition table,mbr,partition-table,R,,,R,,,,,2,https://en.wikipedia.org/wik
 GUID Partition Table (GPT),gpt,partition-table,R,,,D,,,,,2,https://uefi.org/specifications,PartitionedDisk,Y,Y,Y,OK,sgdisk / gdisk,512- and 4096-byte LBAs; create/modify checked with sgdisk -v; sfdisk --verify and fdisk -b 4096
 Raw disk image,img;raw;dd;bin,disk-image,,,,,,,Y,,1,,PartitionedDisk,Y,Y,Y,OK,dd,files inside partitions are edited in place by the partition filesystem's own editor
 Atari AHDI partition table,ahd;img,partition-table,,,,,,,Y,,1,https://en.wikipedia.org/wiki/Atari_TOS,PartitionedDisk,Y,Y,Y,PARTIAL,parted (atari label),root sector records and the XGM extended chain read at the offsets parted and partx report; the ICD extension records are not read and the table is not created or edited (AtariAhdiParser.cs)
-Linux LVM2,lvm,partition-table,R,,,,,,,,1,,,,,,MISSING,,https://man7.org/linux/man-pages/man8/lvm.8.html
+Linux LVM2,lvm,partition-table,R,,,,,,,,1,https://man7.org/linux/man-pages/man8/lvm.8.html,Lvm2,Y,,,PARTIAL,,"read-only: linear, striped, mirror, RAID 0/1/4/5/6/10, snapshot and thin volumes equal the device-mapper view of Linux 7.3; cache, writecache, VDO, integrity and reshaping arrays refused; spec docs/LVM2-ON-DISK.md"
 Android logical partitions (super.img),img;lp,partition-table,R,,,,,,,,1,https://source.android.com/docs/core/ota/dynamic_partitions,AndroidSuper,Y,Y,Y,OK,lpmake,"created, added and replaced partitions byte-identical to lpmake and lpadd (android-tools 37.0.1); sets over several block devices are read, not written; an image whose metadata slots differ is not edited; spec docs/ANDROID-SUPER-ON-DISK.md"
 Apple Disk Image (UDIF),dmg;smi;img,disk-image,R,,,R,R,fmt/1071,Y,Y,6,https://en.wikipedia.org/wiki/Apple_Disk_Image,Dmg,Y,Y,Y,OK,,
 Apple sparse image / sparse bundle,sparseimage;sparsebundle,disk-image,,,,,,,Y,,1,,Sparseimage;Sparsebundle,Y,Y,Y,OK,,
@@ -348,7 +348,7 @@ SEAMA firmware header,seama,firmware,,,,D,,,,,1,https://openwrt.org/docs/techref
 SHRS encrypted firmware,shrs,firmware,,,,D,,,,,1,,,,,,MISSING,,
 TP-Link firmware header,tplink,firmware,,,,D,,,,,1,,,,,,MISSING,,
 Autel obfuscated firmware,,firmware,,,,R,,,,,1,,,,,,MISSING,,
-LUKS encrypted volume,luks,disk-image,,,,D,,,,,1,https://gitlab.com/cryptsetup/cryptsetup/-/wikis/home,Luks,Y,Y,,PARTIAL,,"LUKS1/LUKS2 read (PBKDF2 and Argon2i/id key slots, AES-XTS/CBC), LUKS1 create; both directions verified against cryptsetup; non-AES ciphers and editing refused; spec docs/LUKS-ON-DISK.md"
+LUKS encrypted volume,luks,disk-image,,,,D,,,,,1,https://gitlab.com/cryptsetup/cryptsetup/-/wikis/home,Luks,Y,Y,,PARTIAL,,"LUKS1/LUKS2 read (PBKDF2 and Argon2i/id key slots; AES, Serpent, Twofish and Camellia in XTS/CBC) and created with each cipher (xts-plain64); both directions verified against cryptsetup; CAST5, detached headers, online reencryption and editing refused; spec docs/LUKS-ON-DISK.md"
 DirectX shader bytecode (DXBC),dxbc,executable,,,,R,,,,,1,https://github.com/microsoft/DirectXShaderCompiler/blob/main/include/dxc/DxilContainer/DxilContainer.h,Dxbc,Y,Y,Y,OK,,
 ELF,elf;so;o,executable,R,,,D,,fmt/688;fmt/689;fmt/690;fmt/691,,,3,https://refspecs.linuxfoundation.org/elf/elf.pdf,Elf,Y,,,OK,,
 Windows PE,exe;dll;sys,executable,R,,,D,,fmt/899;fmt/900;x-fmt/411,,,3,https://learn.microsoft.com/windows/win32/debug/pe-format,Mz;PeResources;PeSections,Y,,,OK,,"resources (PeResources), DOS stub/overlay (Mz) and sections/certificate/debug/symbols/gaps (PeSections), read-only like every source"

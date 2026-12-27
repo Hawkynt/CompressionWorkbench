@@ -190,6 +190,9 @@ public sealed class DmCryptPlainExternalConformanceTests {
     new object[] { "aes-xts-plain64", "ripemd160", 512, 0L, 0L },
     new object[] { "aes-cbc-plain", "sha1", 128, 4L, 100L },
     new object[] { "aes-xts-plain64", "sha256:20", 512, 0L, 33L },
+    new object[] { "serpent-xts-plain64", "sha256", 512, 0L, 5L },
+    new object[] { "twofish-cbc-essiv:sha256", "ripemd160", 256, 0L, 0L },
+    new object[] { "camellia-xts-plain", "sha512", 256, 8L, 0L },
   ];
 
   [TestCaseSource(nameof(Cases))]
