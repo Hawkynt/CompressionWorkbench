@@ -1,0 +1,26 @@
+AOSP liblp (Android logical partitions) — structures and allocation rules converted to C#
+
+Source:   https://android.googlesource.com/platform/system/core/+/refs/heads/main/fs_mgr/liblp
+          https://android.googlesource.com/platform/system/extras/+/refs/heads/main/partition_tools
+          (lpmake.cc: the computed device size; lpadd.cc: what replacing a partition does)
+Revision: main as of 2026-12-27
+Licence:  Apache-2.0
+
+SuperMetadata, SuperImage and SuperIni are a conversion into this codebase of the structures in
+include/liblp/metadata_format.h, the checks of reader.cpp and the allocation rules of builder.cpp,
+not a verbatim copy. Magic numbers, field offsets and sizes are copied exactly, as the format
+requires. lpmake, lpadd and lpunpack are also run as black-box oracles.
+
+Copyright (C) 2018 The Android Open Source Project
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.

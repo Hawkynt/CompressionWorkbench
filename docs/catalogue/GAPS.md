@@ -161,7 +161,7 @@ meet it in everyday files). The weights are a judgement call and are shown in th
 | 26 | AFF (v1–3) | disk image | Wikipedia | 2 | forensic image; only AFF4 is implemented (`Aff4`) |
 | 27 | Android Archive (AAR library) | package | PRONOM | 2 | ZIP-based Android library package |
 | 28 | Android Verified Boot (vbmeta) | firmware | 7-Zip | 2 | Android firmware metadata |
-| 29 | Android logical partitions (`super.img`) | partition table | 7-Zip | 2 | the dynamic-partition container on every recent Android device |
+| 29 | Android logical partitions (`super.img`) | partition table | 7-Zip | 2 | the dynamic-partition container on every recent Android device; read and written by `AndroidSuper` (docs/ANDROID-SUPER-ON-DISK.md) |
 | 30 | Apple Archive (`.aar`) | archive | Wikipedia | 2 | Apple's current archive format (`aa` tool) |
 | 31 | Clickteam Install Creator | installer | UniExtract | 2 | Windows installer |
 | 32 | Dreamcast GDI | disk image | UniExtract | 2 | GD-ROM dumps |
