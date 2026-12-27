@@ -3,23 +3,39 @@ namespace Hawkynt.Algorithms.Checksums;
 internal static class ChecksumSizeSets {
   internal const int MaximumByteAlignedBits = int.MaxValue & ~7;
 
-  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits8 = [ChecksumSizeRange.Exact(8)];
-  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits16 = [ChecksumSizeRange.Exact(16)];
-  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits32 = [ChecksumSizeRange.Exact(32)];
-  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits64 = [ChecksumSizeRange.Exact(64)];
-  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits128 = [ChecksumSizeRange.Exact(128)];
-  internal static readonly IReadOnlyList<ChecksumSizeRange> PowerOfTwoOrByteAligned = [
+  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits8 = Of(ChecksumSizeRange.Exact(8));
+  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits16 = Of(ChecksumSizeRange.Exact(16));
+  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits32 = Of(ChecksumSizeRange.Exact(32));
+  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits64 = Of(ChecksumSizeRange.Exact(64));
+  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits128 = Of(ChecksumSizeRange.Exact(128));
+  internal static readonly IReadOnlyList<ChecksumSizeRange> PowerOfTwoOrByteAligned = Of(
     ChecksumSizeRange.Exact(1),
     ChecksumSizeRange.Exact(2),
     ChecksumSizeRange.Exact(4),
     new(8, MaximumByteAlignedBits, 8)
-  ];
-  internal static readonly IReadOnlyList<ChecksumSizeRange> EvenPowerOfTwoOrByteAligned = [
+  );
+  internal static readonly IReadOnlyList<ChecksumSizeRange> EvenPowerOfTwoOrByteAligned = Of(
     ChecksumSizeRange.Exact(2),
     ChecksumSizeRange.Exact(4),
     new(8, MaximumByteAlignedBits, 8)
-  ];
-  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits8To64 = [new(8, 64)];
+  );
+  internal static readonly IReadOnlyList<ChecksumSizeRange> Bits8To64 = Of(new ChecksumSizeRange(8, 64));
+
+  // .NET Framework 3.5 and 4.0 have no IReadOnlyList; FrameworkExtensions.Backports declares it, but
+  // arrays there do not implement it, so those frameworks wrap the array.
+  private static IReadOnlyList<ChecksumSizeRange> Of(params ChecksumSizeRange[] ranges)
+#if NET45_OR_GREATER || NETSTANDARD || NETCOREAPP
+    => ranges;
+#else
+    => new ReadOnlyArray(ranges);
+
+  private sealed class ReadOnlyArray(ChecksumSizeRange[] items) : IReadOnlyList<ChecksumSizeRange> {
+    public ChecksumSizeRange this[int index] => items[index];
+    public int Count => items.Length;
+    public IEnumerator<ChecksumSizeRange> GetEnumerator() => ((IEnumerable<ChecksumSizeRange>)items).GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => items.GetEnumerator();
+  }
+#endif
 }
 
 // Static extension members provide a uniform Type.SupportedChecksumSizes surface without

@@ -203,7 +203,9 @@ with today's toolchain: objtool's warnings are not errors, and objtool treats an
 without a symbol table as having no symbols. `Compression.Tests/Tux3/KernelOracle/kernel-run.sh`
 boots it under QEMU (1 GiB) with a busybox initramfs; `CWB_TUX3_BZIMAGE` names the image (default
 `~/.cache/cwb/tux3-kernel/bzImage`). Nothing of it is in this repository; the kernel tests skip
-without it. It mounts volumes of the user tools and of this writer, writes through the page cache
+without it. `tools/kernel-oracles/tux3-kernel.sh <out>` builds it (fetching the tree by its full
+commit id), and `.github/workflows/kernel-oracles.yml` builds it once, caches it and runs the kernel
+tests with `CWB_REQUIRE_KERNEL_ORACLES=1`, under which a missing or unbootable kernel fails them. It mounts volumes of the user tools and of this writer, writes through the page cache
 (files of any size, holes, devices, renames), and logs a warning on every non-waiting sync that
 says nothing about the volume.
 
