@@ -10,15 +10,16 @@ The key derivation is not in any normative document. It was derived from the beh
 `cryptsetup` 2.8 (`open --type plain` with a passphrase on standard input), whose implementation
 is GPL-licensed and was read for orientation only, not converted. Every rule below is pinned by
 `DmCryptPlainExternalConformanceTests`, which runs cryptsetup in both directions. Sector
-encryption is shared with LUKS: AES per IEEE 1619 (XTS) and the dm-crypt IV generators.
+encryption is shared with LUKS: AES, Serpent, Twofish or Camellia in
+XTS (IEEE 1619) or CBC mode with the dm-crypt IV generators.
 
 ## Parameters
 
 | Parameter | cryptsetup option | Default | Meaning |
 | --- | --- | --- | --- |
-| `Cipher` | `-c` | `aes-xts-plain64` | `cipher-mode-iv`: AES with `xts-plain64`, `xts-plain`, `cbc-plain64`, `cbc-plain`, `cbc-essiv:sha256` |
+| `Cipher` | `-c` | `aes-xts-plain64` | `cipher-mode-iv`: `aes`, `serpent`, `twofish` or `camellia` with `xts-plain64`, `xts-plain`, `cbc-plain64`, `cbc-plain`, `cbc-essiv:sha256` |
 | `Hash` | `-h` | `sha256` | passphrase hash, optionally `hash:bytes`; `plain` uses the passphrase as the key |
-| `KeySize` | `-s` | `256` | key size in bits (XTS keys are two AES keys) |
+| `KeySize` | `-s` | `256` | key size in bits (XTS keys are two cipher keys) |
 | `Offset` | `--offset` | `0` | data start, in 512-byte sectors |
 | `Skip` | `--skip` | `0` | IV sector number of the first data sector |
 | `Size` | `--size` | rest of device | data length in 512-byte sectors |
@@ -45,7 +46,7 @@ Supported hashes: `sha1`, `sha256`, `sha384`, `sha512`, `ripemd160`, `whirlpool`
 
 Data sector *i* (0-based, 512 bytes, at byte `(Offset + i) × 512`) is encrypted with IV sector
 `Skip + i`. The IV generators are the same as LUKS's: `plain` is the low 32 bits of that number,
-`plain64` is all 64, little-endian, and `essiv:sha256` is AES-encrypted under SHA-256(key).
+`plain64` is all 64, little-endian, and `essiv:sha256` encrypts it with the same cipher under SHA-256(key).
 
 ## Checks
 

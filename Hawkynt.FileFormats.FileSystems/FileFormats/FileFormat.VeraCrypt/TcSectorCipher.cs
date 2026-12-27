@@ -138,7 +138,7 @@ public sealed class TcSectorCipher : ISectorCipher {
   }
 
   /// <summary>XTS over one data unit: the tweaks of all its blocks are XORed in and out around one bulk ECB pass.</summary>
-  private static void Xts(TcBlockCipher cipher, TcBlockCipher tweakCipher, Span<byte> unit, long dataUnit, bool encrypt) {
+  internal static void Xts(TcBlockCipher cipher, TcBlockCipher tweakCipher, Span<byte> unit, long dataUnit, bool encrypt) {
     Span<byte> tweaks = stackalloc byte[unit.Length];
     var tweak = tweaks[..16];
     tweak.Clear();
@@ -318,23 +318,10 @@ public sealed class TcSectorCipher : ISectorCipher {
   }
 
   private static void Cbc(TcBlockCipher cipher, Span<byte> data, ReadOnlySpan<byte> iv, bool encrypt) {
-    var bs = cipher.BlockSize;
-    Span<byte> prev = stackalloc byte[bs];
-    Span<byte> saved = stackalloc byte[bs];
-    iv.CopyTo(prev);
-    for (var i = 0; i < data.Length; i += bs) {
-      var b = data.Slice(i, bs);
-      if (encrypt) {
-        for (var k = 0; k < bs; ++k) b[k] ^= prev[k];
-        cipher.Encrypt(b);
-        b.CopyTo(prev);
-      } else {
-        b.CopyTo(saved);
-        cipher.Decrypt(b);
-        for (var k = 0; k < bs; ++k) b[k] ^= prev[k];
-        saved.CopyTo(prev);
-      }
-    }
+    Span<byte> chain = stackalloc byte[cipher.BlockSize];
+    iv.CopyTo(chain);
+    if (encrypt) cipher.EncryptCbc(data, chain);
+    else cipher.DecryptCbc(data, chain);
   }
 
   public void Dispose() {
