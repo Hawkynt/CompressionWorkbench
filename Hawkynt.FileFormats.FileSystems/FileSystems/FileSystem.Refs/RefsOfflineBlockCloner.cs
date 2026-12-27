@@ -158,8 +158,8 @@ public static class RefsOfflineBlockCloner {
 
     var refcounts = new RefsBlockRefcount(metadata);
     foreach (var physical in expectedPhysical) {
-      if (!refcounts.TryGetPhysical(physical, out var entry) || entry.ReferenceCount != 2)
-        throw new IOException($"ReFS block clone PLCN 0x{physical:X} does not have the expected reference count 2.");
+      if (!refcounts.TryGetPhysical(physical, out var entry) || entry.ReferenceCount != 1)
+        throw new IOException($"ReFS block clone PLCN 0x{physical:X} is not counted as shared by two owners.");
     }
   }
 
