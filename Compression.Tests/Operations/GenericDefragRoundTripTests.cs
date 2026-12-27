@@ -28,10 +28,7 @@ public class GenericDefragRoundTripTests {
       var ops = FormatRegistry.GetArchiveOps(formatId)!;
       var probe = MaintenanceOperationProbe.CreateImage(formatId, work);
 
-      using var stream = new MemoryStream();
-      using (var source = File.OpenRead(probe.Path))
-        source.CopyTo(stream);
-      stream.Position = 0;
+      using var stream = ScratchImage.Load(probe.Path);
       var before = MaintenanceOperationProbe.ListFiles(ops, stream).Count;
       stream.Position = 0;
       ((IArchiveDefragmentable)ops).Defragment(stream);

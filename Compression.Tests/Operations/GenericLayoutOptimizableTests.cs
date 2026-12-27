@@ -37,19 +37,15 @@ public class GenericLayoutOptimizableTests {
         Assert.That(analysis.ImageSize, Is.GreaterThanOrEqualTo(0), $"{formatId}: AnalyzeLayout returned an invalid image size.");
       }
 
-      byte[] rebuilt;
+      using var rebuilt = ScratchImage.Create();
       using (var source = File.OpenRead(probe.Path))
-      using (var target = new MemoryStream()) {
-        optimizable.RebuildStreaming(source, target, new LayoutRebuildOptions());
-        rebuilt = target.ToArray();
-      }
+        optimizable.RebuildStreaming(source, rebuilt, new LayoutRebuildOptions());
 
       Assert.That(rebuilt.Length, Is.GreaterThan(0), $"{formatId}: layout rebuild produced an empty image.");
-      using var rebuiltStream = new MemoryStream(rebuilt, writable: false);
-      Assert.That(MaintenanceOperationProbe.ListFiles(ops, rebuiltStream), Has.Count.GreaterThanOrEqualTo(before),
+      Assert.That(MaintenanceOperationProbe.ListFiles(ops, rebuilt), Has.Count.GreaterThanOrEqualTo(before),
         $"{formatId}: layout rebuild dropped entries the reader listed before it ran.");
       if (probe.PayloadObservable)
-        MaintenanceOperationProbe.AssertProbeFiles(ops, rebuiltStream, formatId);
+        MaintenanceOperationProbe.AssertProbeFiles(ops, rebuilt, formatId);
     } finally {
       try { Directory.Delete(work, true); } catch { /* best effort */ }
     }

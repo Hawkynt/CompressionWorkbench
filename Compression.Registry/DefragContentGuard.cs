@@ -13,8 +13,9 @@ namespace Compression.Registry;
 /// the file listed at the right length and full of the wrong bytes, which no
 /// count-based check notices.</para>
 ///
-/// <para>The guard is for volumes small enough to hold in memory twice, which is
-/// what these formats are: a floppy is a few hundred kilobytes.</para>
+/// <para>Most of these volumes are floppies of a few hundred kilobytes, and their
+/// snapshot stays in memory. A larger one — a HAMMER volume is a gigabyte at least —
+/// is snapshotted to a scratch file.</para>
 /// </remarks>
 public static class DefragContentGuard {
 
@@ -37,9 +38,7 @@ public static class DefragContentGuard {
     ArgumentNullException.ThrowIfNull(inPlace);
     ArgumentNullException.ThrowIfNull(rebuild);
 
-    archive.Position = 0;
-    using var snapshot = new MemoryStream();
-    archive.CopyTo(snapshot);
+    using var snapshot = Snapshot(archive);
 
     IReadOnlyList<byte[]> before;
     try {
@@ -126,11 +125,57 @@ public static class DefragContentGuard {
     image.Position = 0;
   }
 
-  private static void Restore(Stream archive, MemoryStream snapshot) {
+  /// <summary>Images up to this size are snapshotted in memory, larger ones on disk.</summary>
+  private const long MaxInMemorySnapshotBytes = 64L * 1024 * 1024;
+
+  private const int CopyChunkBytes = 1 << 20;
+
+  private static Stream Snapshot(Stream archive) {
     archive.Position = 0;
-    snapshot.Position = 0;
-    snapshot.CopyTo(archive);
+    if (archive.Length <= MaxInMemorySnapshotBytes) {
+      var copy = new MemoryStream();
+      archive.CopyTo(copy);
+      return copy;
+    }
+
+    var scratch = RebuildVerb.CreateScratchStream();
+    try {
+      // Runs of zeros are skipped, so a mostly empty volume costs little disk
+      // where the scratch directory supports holes.
+      scratch.SetLength(archive.Length);
+      var chunk = new byte[CopyChunkBytes];
+      for (var position = 0L; position < scratch.Length;) {
+        var read = archive.ReadAtLeast(chunk, chunk.Length, throwOnEndOfStream: false);
+        if (read == 0) throw new EndOfStreamException("The image ended before its reported length.");
+        if (chunk.AsSpan(0, read).ContainsAnyExcept((byte)0)) {
+          scratch.Position = position;
+          scratch.Write(chunk, 0, read);
+        }
+        position += read;
+      }
+      return scratch;
+    } catch {
+      scratch.Dispose();
+      throw;
+    }
+  }
+
+  /// <summary>Puts the snapshot back, writing only the chunks the pass changed.</summary>
+  private static void Restore(Stream archive, Stream snapshot) {
     archive.SetLength(snapshot.Length);
+    var size = (int)Math.Min(CopyChunkBytes, snapshot.Length);
+    var original = new byte[size];
+    var current = new byte[size];
+    for (var position = 0L; position < snapshot.Length; position += size) {
+      var length = (int)Math.Min(size, snapshot.Length - position);
+      snapshot.Position = position;
+      snapshot.ReadExactly(original, 0, length);
+      archive.Position = position;
+      archive.ReadExactly(current, 0, length);
+      if (original.AsSpan(0, length).SequenceEqual(current.AsSpan(0, length))) continue;
+      archive.Position = position;
+      archive.Write(original, 0, length);
+    }
     archive.Flush();
     archive.Position = 0;
   }
