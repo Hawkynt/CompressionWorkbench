@@ -17936,11 +17936,11 @@ Implements `IEquatable<RefsFormatOptions>`.
 
 #### `RefsOfflineBlockCloner`
 
-Performs the bounded offline ReFS block-clone operation for two existing, equal-sized ordinary extent-backed files. The destination's stream mapping is replaced by the source mapping through immutable object/Object-Table CoW, while root #6 gains the corresponding shared-cluster reference counts in the same alternate-checkpoint publication. This is deliberately narrower than FSCTL_DUPLICATE_EXTENTS_TO_FILE: it clones a whole cluster-aligned file only, does not create names or extend EOF, and refuses resident, sparse, integrity, already-shared and otherwise undecoded stream layouts. Native mounted-driver/MLog semantics remain fail-closed.
+Block-clones a whole file onto an existing one of the same length on an unmounted ReFS image. This is narrower than FSCTL_DUPLICATE_EXTENTS_TO_FILE: it does not create names, extend a file or clone part of one.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `CloneWholeFile` | `static void CloneWholeFile(Stream image, string sourcePath, string destinationPath)` | Replaces the contents of an existing destination file with a metadata-only clone of an existing source file on an unmounted ReFS image. |
+| `CloneWholeFile` | `static void CloneWholeFile(Stream image, string sourcePath, string destinationPath)` | Replaces the contents of an existing destination file with a metadata-only clone of an existing source file, in place (`RefsInPlaceClone`). |
 
 #### `RefsVolumeFormatter`
 

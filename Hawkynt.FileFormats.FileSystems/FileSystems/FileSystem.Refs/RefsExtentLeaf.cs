@@ -152,7 +152,12 @@ internal static class RefsExtentLeaf {
   /// The virtual LCNs of the extent page a ReFS 3.7 record references (see
   /// <see cref="WriteIndirect"/>), or an empty list when its extents are embedded.
   /// </summary>
-  public static IReadOnlyList<ulong> IndirectPage(byte[] value) {
+  public static IReadOnlyList<ulong> IndirectPage(byte[] value)
+    => IndirectReference(value) is var at && at < 0 ? []
+      : Enumerable.Range(0, 4).Select(i => U64(value, at + i * 8)).Where(static v => v != 0).ToList();
+
+  /// <summary>The offset of that page's reference (0x30 bytes) in the record, or -1 when its extents are embedded.</summary>
+  public static int IndirectReference(byte[] value) {
     for (var p = 0x80; p + 0x28 <= value.Length; p += 4) {
       if (U32(value, p) != 0x28 || U32(value, p + 12) != (Legacy | 0x101) || U32(value, p + 20) != 1) continue;
       var indexStart = (int)U32(value, p + 16);
@@ -162,9 +167,9 @@ internal static class RefsExtentLeaf {
       var valueOffset = BinaryPrimitives.ReadUInt16LittleEndian(value.AsSpan(row + 10));
       var valueLength = BinaryPrimitives.ReadUInt16LittleEndian(value.AsSpan(row + 12));
       if (valueLength < 0x20 || row + valueOffset + valueLength > value.Length) continue;
-      return Enumerable.Range(0, 4).Select(i => U64(value, row + valueOffset + i * 8)).Where(static v => v != 0).ToList();
+      return row + valueOffset;
     }
-    return [];
+    return -1;
   }
 
   /// <summary>The entries serialized from data offset 0x28, each 8-byte aligned, and their offsets.</summary>
