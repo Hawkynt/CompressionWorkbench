@@ -337,27 +337,31 @@ public sealed class HammerWriter {
       this._undoArray[n] = this.AllocUndoBigblock();
     for (; n < MaxUndoBigblocks; ++n)
       this._undoArray[n] = BlockmapUnavailL;
+  }
 
-    // Pre-initialise UNDO blocks with DUMMY fifo records (HAMMER v4+).
-    var scan = this._blockmap[ZoneUndo].FirstOffset;
+  /// <summary>
+  /// Pre-initialises the UNDO FIFO with DUMMY records (HAMMER v4+). The area is 512 MB at
+  /// least, so it goes straight to the output one buffer at a time.
+  /// </summary>
+  private void WriteUndoRecords(Stream output) {
+    var buffer = new byte[Bufsize];
     uint seqno = 0;
-    while (scan < this._blockmap[ZoneUndo].AllocOffset) {
-      const int bytes = UndoAlign;
-      var rec = new byte[bytes];
-      // hammer_fifo_head: hdr_signature(2), hdr_type(2), hdr_size(4), hdr_seq(4), hdr_crc(4).
-      BinaryPrimitives.WriteUInt16LittleEndian(rec.AsSpan(0, 2), HeadSignature);
-      BinaryPrimitives.WriteUInt16LittleEndian(rec.AsSpan(2, 2), HeadTypeDummy);
-      BinaryPrimitives.WriteUInt32LittleEndian(rec.AsSpan(4, 4), bytes);
-      BinaryPrimitives.WriteUInt32LittleEndian(rec.AsSpan(8, 4), seqno++);
-      // hammer_fifo_tail (out-of-band at end): tail_signature(2), tail_type(2), tail_size(4).
-      BinaryPrimitives.WriteUInt16LittleEndian(rec.AsSpan(bytes - 8, 2), TailSignature);
-      BinaryPrimitives.WriteUInt16LittleEndian(rec.AsSpan(bytes - 6, 2), HeadTypeDummy);
-      BinaryPrimitives.WriteUInt32LittleEndian(rec.AsSpan(bytes - 4, 4), bytes);
-      this.SetFifoHeadCrc(rec, bytes);
-
-      var undoPhys = this.UndoToPhys(scan);
-      this.WriteAtPhys(undoPhys, rec);
-      scan += bytes;
+    for (var scan = this._blockmap[ZoneUndo].FirstOffset; scan < this._blockmap[ZoneUndo].AllocOffset; scan += Bufsize) {
+      for (var at = 0; at < Bufsize; at += UndoAlign) {
+        var rec = buffer.AsSpan(at, UndoAlign);
+        // hammer_fifo_head: hdr_signature(2), hdr_type(2), hdr_size(4), hdr_seq(4), hdr_crc(4).
+        BinaryPrimitives.WriteUInt16LittleEndian(rec[..2], HeadSignature);
+        BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(2, 2), HeadTypeDummy);
+        BinaryPrimitives.WriteUInt32LittleEndian(rec.Slice(4, 4), UndoAlign);
+        BinaryPrimitives.WriteUInt32LittleEndian(rec.Slice(8, 4), seqno++);
+        // hammer_fifo_tail (out-of-band at end): tail_signature(2), tail_type(2), tail_size(4).
+        BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(UndoAlign - 8, 2), TailSignature);
+        BinaryPrimitives.WriteUInt16LittleEndian(rec.Slice(UndoAlign - 6, 2), HeadTypeDummy);
+        BinaryPrimitives.WriteUInt32LittleEndian(rec.Slice(UndoAlign - 4, 4), UndoAlign);
+        SetFifoHeadCrc(rec);
+      }
+      output.Seek(this.UndoToPhys(scan), SeekOrigin.Begin);
+      output.Write(buffer, 0, buffer.Length);
     }
   }
 
@@ -783,14 +787,14 @@ public sealed class HammerWriter {
   private void SetBlockmapCrc(byte[] e) =>
     BinaryPrimitives.WriteUInt32LittleEndian(e.AsSpan(36, 4), HammerCrc.DataCrc(VolVersion, e.AsSpan(0, 36)));
 
-  private void SetFifoHeadCrc(byte[] rec, int bytes) {
+  private static void SetFifoHeadCrc(Span<byte> rec) {
     // hammer_fifo_head layout: hdr_signature(2)@0, hdr_type(2)@2, hdr_size(4)@4,
     // hdr_seq(4)@8, hdr_crc(4)@12. HAMMER_FIFO_HEAD_CRCOFF = offsetof(hdr_crc) = 12.
     // hammer_crc_get_fifo_head = datacrc(head, 12) ^ datacrc(head+1, bytes - sizeof(*head)).
     // sizeof(struct hammer_fifo_head) == 16, so the second chunk is [16, bytes).
-    var crc = HammerCrc.DataCrc(VolVersion, rec.AsSpan(0, 12))
-            ^ HammerCrc.DataCrc(VolVersion, rec.AsSpan(16, bytes - 16));
-    BinaryPrimitives.WriteUInt32LittleEndian(rec.AsSpan(12, 4), crc);
+    var crc = HammerCrc.DataCrc(VolVersion, rec[..12])
+            ^ HammerCrc.DataCrc(VolVersion, rec[16..]);
+    BinaryPrimitives.WriteUInt32LittleEndian(rec.Slice(12, 4), crc);
   }
 
   private void SetBtreeCrc(byte[] node) {
@@ -934,6 +938,7 @@ public sealed class HammerWriter {
       output.Seek(offset, SeekOrigin.Begin);
       output.Write(buf, 0, buf.Length);
     }
+    this.WriteUndoRecords(output);
     output.Seek(size, SeekOrigin.Begin);
     output.Flush();
   }

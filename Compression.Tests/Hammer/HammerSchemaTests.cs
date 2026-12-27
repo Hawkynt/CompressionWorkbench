@@ -14,8 +14,8 @@ public class HammerSchemaTests {
     Assert.That(schema.Any(o => o.Key == "Label"), Is.True);
   }
 
-  // The HAMMER UNDO-FIFO floor forces a ~1 GB (sparse) volume, too large for a
-  // MemoryStream — write to a temp file with holes and read the bytes back.
+  // The HAMMER UNDO-FIFO floor forces a ~1 GB (sparse) volume — write it to a
+  // temp file with holes and read back only what is needed.
   [Test, Category("HappyPath")]
   public void Create_Label_RoundTripsThroughVolumeHeader() {
     var d = new HammerFormatDescriptor();
@@ -29,8 +29,10 @@ public class HammerSchemaTests {
             FormatSpecific = new Dictionary<string, string> { ["Label"] = "customlbl" },
           });
 
-      var image = File.ReadAllBytes(path);
-      var hdr = HammerVolumeOndisk.TryParse(image);
+      using var image = File.OpenRead(path);
+      var header = new byte[64 * 1024];
+      image.ReadExactly(header);
+      var hdr = HammerVolumeOndisk.TryParse(header);
       Assert.That(hdr.Valid, Is.True);
       Assert.That(hdr.VolLabel, Is.EqualTo("customlbl"));
 

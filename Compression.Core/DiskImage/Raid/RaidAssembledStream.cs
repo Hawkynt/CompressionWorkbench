@@ -8,8 +8,8 @@ namespace Compression.Core.DiskImage.Raid;
 ///   <item><description><b>Linear</b> — member data regions concatenated in role order.</description></item>
 ///   <item><description><b>RAID0</b> — chunks round-robin across all members.</description></item>
 ///   <item><description><b>RAID1</b> — read from the first available mirror.</description></item>
-///   <item><description><b>RAID4/5/6</b> — striped with parity chunks skipped; RAID5 uses
-///     mdadm's default left-symmetric rotation, RAID6 left-symmetric P+Q.</description></item>
+///   <item><description><b>RAID4/5/6</b> — striped with parity chunks skipped, in the md layout the
+///     array names (left-symmetric is mdadm's default).</description></item>
 ///   <item><description><b>RAID10</b> — stripe over mirrored pairs (near layout).</description></item>
 /// </list>
 /// A single missing member is transparently reconstructed by XOR where the level
@@ -178,55 +178,63 @@ public sealed class RaidAssembledStream : Stream {
 
   /// <summary>
   /// Maps a logical data slot within a stripe to (physical data disk, parity disk,
-  /// Q disk) for the array's parity level and layout. Q disk is -1 for RAID4/5.
+  /// Q disk) for the array's parity level and md layout number. Q disk is -1 for RAID4/5.
+  /// The layouts and their formulas are listed in <c>docs/LVM2-ON-DISK.md</c>.
   /// </summary>
   private (int disk, int pd, int qd) MapParity(int idxInStripe, long stripe) {
     var raidDisks = this._array.RaidDisks;
-    var dataDisks = raidDisks - 1;
-
     switch (this._array.Level) {
-      case RaidLevel.Raid4: {
-        var pd = raidDisks - 1;
-        return (idxInStripe, pd, -1);
-      }
+      case RaidLevel.Raid4:
+        return (idxInStripe, raidDisks - 1, -1);
       case RaidLevel.Raid5: {
-        var mod = (int)(stripe % raidDisks);
-        switch (this._array.Layout) {
-          case 0: { // left-asymmetric
-            var pd = dataDisks - mod;
-            var dd = idxInStripe >= pd ? idxInStripe + 1 : idxInStripe;
-            return (dd, pd, -1);
-          }
-          case 1: { // right-asymmetric
-            var pd = mod;
-            var dd = idxInStripe >= pd ? idxInStripe + 1 : idxInStripe;
-            return (dd, pd, -1);
-          }
-          case 3: { // right-symmetric
-            var pd = mod;
-            var dd = (pd + 1 + idxInStripe) % raidDisks;
-            return (dd, pd, -1);
-          }
-          default: { // 2 = left-symmetric (mdadm default)
-            var pd = dataDisks - mod;
-            var dd = (pd + 1 + idxInStripe) % raidDisks;
-            return (dd, pd, -1);
-          }
-        }
+        var (disk, pd) = MapSingleParity(this._array.Layout, raidDisks, idxInStripe, stripe);
+        return (disk, pd, -1);
       }
       case RaidLevel.Raid6: {
-        // Left-symmetric P+Q (mdadm default). Other RAID6 layouts are not supported.
-        if (this._array.Layout is not (2 or 8))
-          throw new NotSupportedException($"RAID6 layout {this._array.Layout} is not supported (only left-symmetric).");
         var mod = (int)(stripe % raidDisks);
-        var pd = raidDisks - 1 - mod;
-        var qd = (pd + 1) % raidDisks;
-        var dd = (pd + 2 + idxInStripe) % raidDisks;
-        return (dd, pd, qd);
+        var last = raidDisks - 1;
+        switch (this._array.Layout) {
+          case 0: return AfterParityPair(last - mod);                          // left-asymmetric
+          case 1 or 8: return AfterParityPair(mod);                            // right-asymmetric, zero restart
+          case 9: return AfterParityPair(last - (int)((stripe + 1) % raidDisks)); // N restart
+          case 2: return BehindParity(last - mod, 2, 1);                       // left-symmetric (mdadm default)
+          case 3: return BehindParity(mod, 2, 1);                              // right-symmetric
+          case 10: return BehindParity(last - mod, 1, last);                   // N continue: Q before P
+          case 5: return (idxInStripe, raidDisks - 2, last);                   // both fixed at the end
+          case >= 16 and <= 19: {                                              // RAID5 layout, Q fixed at the end
+            var (disk, pd) = MapSingleParity(this._array.Layout - 16, last, idxInStripe, stripe);
+            return (disk, pd, last);
+          }
+          default:
+            throw new NotSupportedException($"RAID6 layout {this._array.Layout} is not supported.");
+        }
       }
       default:
         throw new NotSupportedException($"Level {this._array.Level} is not a parity level.");
     }
+
+    // Data keeps its order and steps over P and the Q that follows it (which wraps to disk 0).
+    (int, int, int) AfterParityPair(int pd) => pd == raidDisks - 1
+      ? (idxInStripe + 1, pd, 0)
+      : (idxInStripe >= pd ? idxInStripe + 2 : idxInStripe, pd, pd + 1);
+
+    // Data starts behind the parity and wraps around.
+    (int, int, int) BehindParity(int pd, int dataStep, int qStep)
+      => ((pd + dataStep + idxInStripe) % raidDisks, pd, (pd + qStep) % raidDisks);
+  }
+
+  /// <summary>Data and parity disk of a RAID5 layout over <paramref name="disks"/> disks.</summary>
+  private static (int disk, int pd) MapSingleParity(int layout, int disks, int idxInStripe, long stripe) {
+    var mod = (int)(stripe % disks);
+    var pd = layout switch {
+      1 or 3 => mod,               // right-asymmetric, right-symmetric
+      4 => 0,                      // parity first
+      5 => disks - 1,              // parity last
+      _ => disks - 1 - mod,        // left-asymmetric, left-symmetric (2, mdadm default)
+    };
+    return layout is 0 or 1 or 4 or 5
+      ? (idxInStripe >= pd ? idxInStripe + 1 : idxInStripe, pd)
+      : ((pd + 1 + idxInStripe) % disks, pd);
   }
 
   /// <summary>

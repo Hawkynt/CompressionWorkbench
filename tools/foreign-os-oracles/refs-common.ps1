@@ -54,3 +54,35 @@ function Write-Partition([string] $Vhd, [long] $Offset, [string] $Source) {
   try { $dst.Position = $Offset; $src.CopyTo($dst) } finally { $src.Dispose(); $dst.Dispose() }
 }
 
+# Block clone of a whole file onto an existing one of the same length
+# (FSCTL_DUPLICATE_EXTENTS_TO_FILE; both files must be a whole number of clusters long).
+function Copy-Extents([string] $Source, [string] $Destination) {
+  if (-not ('Cwb.BlockClone' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace Cwb {
+  public static class BlockClone {
+    [StructLayout(LayoutKind.Sequential)]
+    struct DuplicateExtentsData { public IntPtr FileHandle; public long SourceFileOffset; public long TargetFileOffset; public long ByteCount; }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle device, uint code, ref DuplicateExtentsData input, int inputSize, IntPtr output, int outputSize, out int returned, IntPtr overlapped);
+    public static void Run(string source, string destination) {
+      using (var from = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+      using (var to = new FileStream(destination, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) {
+        if (from.Length != to.Length) throw new InvalidOperationException("the files differ in length");
+        var data = new DuplicateExtentsData { FileHandle = from.SafeFileHandle.DangerousGetHandle(), ByteCount = from.Length };
+        int returned;
+        if (!DeviceIoControl(to.SafeFileHandle, 0x00098344, ref data, Marshal.SizeOf(typeof(DuplicateExtentsData)), IntPtr.Zero, 0, out returned, IntPtr.Zero))
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+      }
+    }
+  }
+}
+'@
+  }
+  [Cwb.BlockClone]::Run($Source, $Destination)
+}

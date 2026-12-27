@@ -4596,7 +4596,7 @@ Inherits `Stream`. Implements `IAsyncDisposable`, `IDisposable`.
 
 #### `PartitionedDiskLister`
 
-Partition-aware archive surface for raw disk image streams (VHD/VHDX/VMDK/Qcow2/VDI guest-disk views). When a valid MBR or GPT partition table is detected, presents each partition as a top-level directory `PartitionN_TypeName/` whose contents are the inner filesystem's entries (delegated through `InnerFsDetector`). When no partition table is present, returns `null` so the caller can fall through to the existing single-FS-at-offset-0 path.
+Partition-aware archive surface for raw disk image streams (VHD/VHDX/VMDK/Qcow2/VDI guest-disk views). When a valid MBR or GPT partition table is detected, presents each partition as a top-level directory `PartitionN_TypeName/` whose contents are the inner filesystem's entries (delegated through `InnerFsDetector`) or, for an LVM2 physical volume, the logical volumes of its group. When no partition table is present, returns `null` so the caller can fall through to the existing single-FS-at-offset-0 path.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
@@ -4607,6 +4607,7 @@ Partition-aware archive surface for raw disk image streams (VHD/VHDX/VMDK/Qcow2/
 | `MakePartitionPrefix` | `static string MakePartitionPrefix(PartitionEntry part)` | The directory name a partition is listed under: `Partition{N}_{TypeName}`, with N one-based and the type name reduced to letters, digits, '-' and '_'. |
 | `Resolve` | `static PartitionTarget Resolve(IEnumerable<PartitionTarget> targets, string entryName, out string innerPath)` | Finds the partition an entry name addresses. `innerPath` is the rest of the name below the partition's prefix — empty when the name is the partition itself (`PartitionN_Type` or `PartitionN_Type.raw`). |
 | `TryAdd` | `static bool TryAdd(Stream disk, IReadOnlyList<ArchiveInputInfo> inputs)` | Partition-aware `Add`. Returns `false` when no partition table exists (or the stream is read-only) so the caller can fall through to its single-filesystem path. |
+| `TryOpenVolumeGroup` | `static LvmVolumeGroup TryOpenVolumeGroup(Stream disk, long startOffset, long size)` | The LVM2 volume group stored on a partition, or null when there is none to read. A group on several partitions of the disk belongs to the first; the others stay raw. |
 | `TryRemove` | `static bool TryRemove(Stream disk, string[] entryNames)` | Partition-aware `Remove`. Returns `false` when no partition table exists (or the stream is read-only). Entry name shapes: `PartitionN_Type/inner` removes a file — or a folder with everything beneath it — through the partition filesystem's own in-place editor; `PartitionN_Type` or `PartitionN_Type.raw` deletes the partition's table entry (GPT and MBR, including logical partitions, and Apple Partition Map entries, which become free space), leaving its sectors as they were. |
 
 #### `PartitionedDiskLister.PartitionTarget`
@@ -4683,6 +4684,74 @@ Parses the Sun disk label (SunOS / Solaris SPARC "VTOC" label) in sector 0. Big-
 | --- | --- | --- |
 | `IsSunLabel` | `static bool IsSunLabel(ReadOnlySpan<byte> sector0)` | Reports whether `sector0` is a Sun label with a valid checksum. |
 | `Parse` | `static List<PartitionEntry> Parse(ReadOnlySpan<byte> sector0)` | Parses the label's slices, excluding the whole-disk slice and empty slots. |
+
+### Namespace `Compression.Core.DiskImage.Lvm`
+
+[`LvmLogicalVolume`](#lvmlogicalvolume) · [`LvmPhysicalVolume`](#lvmphysicalvolume) · [`LvmUnavailableException`](#lvmunavailableexception) · [`LvmVolumeGroup`](#lvmvolumegroup) · [`LvmVolumeLister`](#lvmvolumelister)
+
+#### `LvmLogicalVolume`
+
+A logical volume a user sees, as opposed to the parts others are made of.
+
+Implements `IEquatable<LvmLogicalVolume>`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LvmLogicalVolume` | `LvmLogicalVolume(string Name, long Length, string Type, string Unavailable)` | A logical volume a user sees, as opposed to the parts others are made of. |
+| `Length` | `long Length { get; init; }` | Its size in bytes. |
+| `Name` | `string Name { get; init; }` | Its name in the group. |
+| `Type` | `string Type { get; init; }` | The type of its first segment, in lvm2's words. |
+| `Unavailable` | `string Unavailable { get; init; }` | Why it cannot be read, or null. |
+
+#### `LvmPhysicalVolume`
+
+An LVM2 physical volume: the label in one of the first four sectors, the PV header behind it and the newest metadata text found in the volume's metadata areas.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `MetadataText` | `string MetadataText { get; }` | The newest intact metadata text on this volume, or null when it carries none. |
+| `Stream` | `Stream Stream { get; }` | The bytes of the volume. |
+| `Uuid` | `string Uuid { get; }` | The 32-character UUID, without dashes. |
+| `IsPresent` | `static bool IsPresent(Stream stream)` | Whether the stream starts with an intact LVM2 label. The position is preserved. |
+| `Read` | `static LvmPhysicalVolume Read(Stream stream)` | Reads label, header and metadata; null when the stream holds no LVM2 label. |
+
+#### `LvmUnavailableException`
+
+A volume that is described by the metadata but cannot be read from what is at hand.
+
+Inherits `NotSupportedException`. Implements `ISerializable`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `LvmUnavailableException` | `LvmUnavailableException(string reason)` | A volume that is described by the metadata but cannot be read from what is at hand. |
+| `Reason` | `string Reason { get; }` | The reason alone, as a clause. |
+
+#### `LvmVolumeGroup`
+
+An LVM2 volume group opened from the raw bytes of its physical volumes: the logical volumes and, for each, a read-only stream with the content `/dev/mapper` would show.
+
+Implements `IDisposable`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `MetadataText` | `string MetadataText { get; }` | The group's metadata exactly as stored. |
+| `Name` | `string Name { get; }` | Name of the group. |
+| `Volumes` | `IReadOnlyList<LvmLogicalVolume> Volumes { get; }` | The volumes a user sees, in metadata order. Thin and cache pools are parts, not volumes. |
+| `Dispose` | `void Dispose()` | Closes the files `OpenWithNeighbours` opened; the caller's streams stay open. |
+| `OpenVolume` | `Stream OpenVolume(string name)` | Opens a volume of `Volumes`. The stream is valid while the group and its disks are. |
+| `OpenWithNeighbours` | `static LvmVolumeGroup OpenWithNeighbours(Stream first)` | As `Open`; a physical volume that is a file is completed with the physical volumes found in the same directory. Those files are closed with the group. |
+| `Open` | `static LvmVolumeGroup Open(Stream first, IEnumerable<Stream> others)` | Opens the group that `first` belongs to, completed with those of `others` that belong to it too. Null when `first` is no physical volume, or no volume at hand carries intact metadata naming it. |
+
+#### `LvmVolumeLister`
+
+A volume group as an archive: each volume is a directory with the files of the filesystem in it (or the partitions of the disk in it), or one `name.raw` entry when nothing is recognised. `metadata.txt` is the group's metadata as stored.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `MetadataName` | `const string MetadataName` | Name of the entry holding the group's metadata text. |
+| `Extract` | `static void Extract(LvmVolumeGroup group, string outputDir, string password, string[] files)` | Extracts everything, or the entries `files` name. Volumes that cannot be read do not keep the others from being extracted; they are reported afterwards. |
+| `List` | `static List<ArchiveEntryInfo> List(LvmVolumeGroup group, string password)` | Lists the group's volumes. A volume that cannot be read says so in its method. |
+| `OpenEntry` | `static Stream OpenEntry(LvmVolumeGroup group, string entryName, string password)` | Opens a listed entry without extracting the volume around it; null when it needs extraction. |
 
 ### Namespace `Compression.Core.DiskImage.Raid`
 
@@ -4776,7 +4845,7 @@ Fully described, ready-to-read RAID array: its personality, geometry and the ord
 
 #### `RaidAssembledStream`
 
-Read-only, seekable virtual guest-disk stream assembled from the member devices of a `RaidArray`. It maps every virtual LBA to a (member, byte-offset) pair according to the array's personality: Linear — member data regions concatenated in role order.RAID0 — chunks round-robin across all members.RAID1 — read from the first available mirror.RAID4/5/6 — striped with parity chunks skipped; RAID5 uses mdadm's default left-symmetric rotation, RAID6 left-symmetric P+Q.RAID10 — stripe over mirrored pairs (near layout). A single missing member is transparently reconstructed by XOR where the level permits (RAID5 always; RAID6 data-disk recovery from P; RAID1/10 from a surviving mirror).
+Read-only, seekable virtual guest-disk stream assembled from the member devices of a `RaidArray`. It maps every virtual LBA to a (member, byte-offset) pair according to the array's personality: Linear — member data regions concatenated in role order.RAID0 — chunks round-robin across all members.RAID1 — read from the first available mirror.RAID4/5/6 — striped with parity chunks skipped, in the md layout the array names (left-symmetric is mdadm's default).RAID10 — stripe over mirrored pairs (near layout). A single missing member is transparently reconstructed by XOR where the level permits (RAID5 always; RAID6 data-disk recovery from P; RAID1/10 from a surviving mirror).
 
 Inherits `Stream`. Implements `IAsyncDisposable`, `IDisposable`.
 

@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using Compression.Registry;
 using Compression.Tests.Documentation;
+using Compression.Tests.Support;
 
 namespace Compression.Tests.Operations;
 
@@ -118,7 +119,7 @@ public sealed class FilesystemWriteRoundTripTests {
 
     // ISZ's default CD/DVD profile accepts complete 2048-byte sectors.
     var payload = Payload(1, formatId == "Isz" ? 2048 : 512);
-    var image = Create(formatId, [ArchiveInputInfo.InMemory(Probe, payload)]);
+    using var image = Create(formatId, [ArchiveInputInfo.InMemory(Probe, payload)]);
     Assert.That(image, Is.Not.Null, $"{formatId} claims CanCreate but produced no image.");
 
     var listed = Names(formatId, image!);
@@ -150,7 +151,7 @@ public sealed class FilesystemWriteRoundTripTests {
       Assert.Ignore($"{formatId}: edited by numbered unit rather than by name — {fixtureName} covers that path.");
 
     var seed = Payload(2, formatId == "Isz" ? 2048 : 384);
-    var image = Create(formatId, [ArchiveInputInfo.InMemory(Seed, seed)]);
+    using var image = Create(formatId, [ArchiveInputInfo.InMemory(Seed, seed)]);
     Assert.That(image, Is.Not.Null, $"{formatId} claims CanModify but a probe image cannot be created.");
 
     if (Names(formatId, image!).Any(n => Matches(n, SeedStem))) {
@@ -168,17 +169,18 @@ public sealed class FilesystemWriteRoundTripTests {
   /// be addressed by one. The refusal names the vocabulary it does take, and the
   /// edit is then put in that vocabulary rather than counted as a pass.
   /// </remarks>
-  private void EditByName(string formatId, IArchiveModifiable modifier, byte[] image, byte[] seed) {
+  private void EditByName(string formatId, IArchiveModifiable modifier, Stream image, byte[] seed) {
     var added = Payload(3, 512);
-    byte[] withProbe;
+    Stream mutated;
     try {
-      withProbe = Mutate(formatId, image,
+      mutated = Mutate(formatId, image,
         m => Add(modifier, formatId, m, [ArchiveInputInfo.InMemory(Probe, added)]), "Add");
     } catch (NotSupportedException) {
       this.EditByOwnEntry(formatId, modifier, image);
       return;
     }
 
+    using var withProbe = mutated;
     this.AssertReadsBack(formatId, withProbe, ProbeStem, added, "after add");
     this.AssertReadsBack(formatId, withProbe, SeedStem, seed, "after add (survivor)");
 
@@ -187,9 +189,11 @@ public sealed class FilesystemWriteRoundTripTests {
     // and the bare leaf second. Both together, in one call, is what a strict
     // remover reads as "one of these is missing".
     var stored = Names(formatId, withProbe).First(n => Matches(n, ProbeStem));
-    var afterRemove = Mutate(formatId, withProbe, m => Remove(modifier, formatId, m, [stored]), "Remove");
-    if (Names(formatId, afterRemove).Any(n => Matches(n, ProbeStem)) && Leaf(stored) != stored)
-      afterRemove = Mutate(formatId, withProbe, m => Remove(modifier, formatId, m, [Leaf(stored)]), "Remove");
+    using var removedByName = Mutate(formatId, withProbe, m => Remove(modifier, formatId, m, [stored]), "Remove");
+    using var removedByLeaf = Names(formatId, removedByName).Any(n => Matches(n, ProbeStem)) && Leaf(stored) != stored
+      ? Mutate(formatId, withProbe, m => Remove(modifier, formatId, m, [Leaf(stored)]), "Remove")
+      : null;
+    var afterRemove = removedByLeaf ?? removedByName;
     Assert.That(Names(formatId, afterRemove).Any(n => Matches(n, ProbeStem)), Is.False,
       $"{formatId}: '{stored}' is still listed after Remove.");
     this.AssertReadsBack(formatId, afterRemove, SeedStem, seed, "after remove (survivor)");
@@ -206,11 +210,10 @@ public sealed class FilesystemWriteRoundTripTests {
   /// A format that refuses every one of its own entries has no edit path at all,
   /// and the refusals are reported together.
   /// </remarks>
-  private void EditByOwnEntry(string formatId, IArchiveModifiable modifier, byte[] image) {
+  private void EditByOwnEntry(string formatId, IArchiveModifiable modifier, Stream image) {
     var ops = (IArchiveFormatOperations)FormatRegistry.GetArchiveOps(formatId)!;
-    List<ArchiveEntryInfo> entries;
-    using (var stream = new MemoryStream(image, writable: false))
-      entries = ops.List(stream, PasswordFor(formatId)).Where(e => !e.IsDirectory).ToList();
+    image.Position = 0;
+    var entries = ops.List(image, PasswordFor(formatId)).Where(e => !e.IsDirectory).ToList();
 
     // metadata.ini and its kin are rendered from the header, not stored, so
     // rewriting one asks the format to accept a report of itself as input.
@@ -231,9 +234,9 @@ public sealed class FilesystemWriteRoundTripTests {
       if (current == null) { refusals.Add($"{candidate.Name}: listed but not extractable"); continue; }
 
       var replacement = Payload(4, current.Length);
-      byte[] edited;
+      Stream mutated;
       try {
-        edited = Mutate(formatId, image,
+        mutated = Mutate(formatId, image,
           m => Add(modifier, formatId, m, [ArchiveInputInfo.InMemory(candidate.Name, replacement)]), "Add");
       } catch (Exception ex) when (ex is NotSupportedException or ArgumentException or InvalidDataException) {
         refusals.Add($"{candidate.Name}: {ex.Message}");
@@ -244,6 +247,7 @@ public sealed class FilesystemWriteRoundTripTests {
       // the image stores -- an EnCase section table is rebuilt from the sections it
       // describes -- so an entry that does not come back is the next candidate's
       // turn, not a verdict. At least one of them has to be real.
+      using var edited = mutated;
       var back = this.ExtractAll(formatId, edited)
         .FirstOrDefault(e => e.Leaf.Equals(Leaf(candidate.Name), StringComparison.OrdinalIgnoreCase)).Bytes;
       if (back != null && back.Length >= replacement.Length
@@ -275,7 +279,7 @@ public sealed class FilesystemWriteRoundTripTests {
       var descriptor = descriptors.Single(d => d.Id == id);
       if (!descriptor.Capabilities.HasFlag(FormatCapabilities.CanCreate)) continue;
       try {
-        var image = Create(id, [ArchiveInputInfo.InMemory(Probe, Payload(1, 512))]);
+        using var image = Create(id, [ArchiveInputInfo.InMemory(Probe, Payload(1, 512))]);
         if (image != null && Names(id, image).Count > 0) fixedUp.Add(id);
       } catch { /* still a gap */ }
     }
@@ -305,27 +309,36 @@ public sealed class FilesystemWriteRoundTripTests {
 
   // ── helpers ──────────────────────────────────────────────────────────────
 
-  private static byte[]? Create(string formatId, IReadOnlyList<ArchiveInputInfo> inputs) {
+  private static Stream? Create(string formatId, IReadOnlyList<ArchiveInputInfo> inputs) {
     if (FormatRegistry.GetArchiveOps(formatId) is not IArchiveCreatable creator) return null;
-    using var image = new MemoryStream();
-    creator.Create(image, inputs, new FormatCreateOptions { Password = PasswordFor(formatId) });
-    return image.Length == 0 ? null : image.ToArray();
+    var image = ScratchImage.Create();
+    try {
+      creator.Create(image, inputs, new FormatCreateOptions { Password = PasswordFor(formatId) });
+      if (image.Length > 0) return image;
+    } catch {
+      image.Dispose();
+      throw;
+    }
+    image.Dispose();
+    return null;
   }
 
-  private static byte[] Mutate(string formatId, byte[] image, Action<MemoryStream> edit, string step) {
-    using var stream = new MemoryStream();
-    stream.Write(image, 0, image.Length);
-    stream.Position = 0;
-    edit(stream);
-    var result = stream.ToArray();
-    Assert.That(result.Length, Is.GreaterThan(0), $"{formatId}: {step} left an empty image.");
-    return result;
+  private static Stream Mutate(string formatId, Stream image, Action<Stream> edit, string step) {
+    var copy = ScratchImage.Copy(image);
+    try {
+      edit(copy);
+      Assert.That(copy.Length, Is.GreaterThan(0), $"{formatId}: {step} left an empty image.");
+      return copy;
+    } catch {
+      copy.Dispose();
+      throw;
+    }
   }
 
-  private static List<string> Names(string formatId, byte[] image) {
+  private static List<string> Names(string formatId, Stream image) {
     var ops = (IArchiveFormatOperations)FormatRegistry.GetArchiveOps(formatId)!;
-    using var stream = new MemoryStream(image, writable: false);
-    return ops.List(stream, PasswordFor(formatId)).Where(e => !e.IsDirectory).Select(e => e.Name).ToList();
+    image.Position = 0;
+    return ops.List(image, PasswordFor(formatId)).Where(e => !e.IsDirectory).Select(e => e.Name).ToList();
   }
 
   private static void Add(
@@ -357,7 +370,7 @@ public sealed class FilesystemWriteRoundTripTests {
       ? TestPassword
       : null;
 
-  private void AssertReadsBack(string formatId, byte[] image, string stem, byte[] expected, string step) {
+  private void AssertReadsBack(string formatId, Stream image, string stem, byte[] expected, string step) {
     var extracted = this.ExtractAll(formatId, image);
     var got = extracted.FirstOrDefault(e => Matches(e.Leaf, stem)).Bytes;
     Assert.That(got, Is.Not.Null,
@@ -374,7 +387,7 @@ public sealed class FilesystemWriteRoundTripTests {
       $"{formatId}: '{stem}' extracted {got.Length} bytes for a {expected.Length}-byte write {step}.");
   }
 
-  private void AssertEveryEntryExtracts(string formatId, byte[] image, string step) {
+  private void AssertEveryEntryExtracts(string formatId, Stream image, string step) {
     var extracted = this.ExtractAll(formatId, image)
       .Select(e => e.Leaf).ToHashSet(StringComparer.OrdinalIgnoreCase);
     var missing = Names(formatId, image).Select(Leaf).Where(n => !extracted.Contains(n)).ToList();
@@ -383,13 +396,13 @@ public sealed class FilesystemWriteRoundTripTests {
   }
 
   /// <summary>Extracts into a scratch directory of its own and reads the bytes back out of it.</summary>
-  private List<(string Leaf, byte[] Bytes)> ExtractAll(string formatId, byte[] image) {
+  private List<(string Leaf, byte[] Bytes)> ExtractAll(string formatId, Stream image) {
     var outDir = Path.Combine(this._scratch, formatId + "_" + Guid.NewGuid().ToString("N")[..8]);
     Directory.CreateDirectory(outDir);
     try {
       var ops = (IArchiveFormatOperations)FormatRegistry.GetArchiveOps(formatId)!;
-      using (var stream = new MemoryStream(image, writable: false))
-        ops.Extract(stream, outDir, PasswordFor(formatId), null);
+      image.Position = 0;
+      ops.Extract(image, outDir, PasswordFor(formatId), null);
       return Directory.EnumerateFiles(outDir, "*", SearchOption.AllDirectories)
         .Select(path => (Path.GetFileName(path), File.ReadAllBytes(path)))
         .ToList();

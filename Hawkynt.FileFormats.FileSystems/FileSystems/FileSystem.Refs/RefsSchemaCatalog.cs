@@ -65,9 +65,10 @@ internal sealed class RefsSchemaCatalog {
     var result = new Dictionary<uint, RefsSchemaDefinition>();
     try {
       foreach (var row in metadata.WalkRoot(rootIndex)) {
-        if (row.Key.Length != 8 || row.Value.Length < DefinitionSize) continue;
+        // Windows Server 2022/2025 volumes key the definitions with a bare u32.
+        if (row.Key.Length < 4 || row.Value.Length < DefinitionSize) continue;
         var schemaId = BinaryPrimitives.ReadUInt32LittleEndian(row.Key.AsSpan(0, 4));
-        if (BinaryPrimitives.ReadUInt32LittleEndian(row.Key.AsSpan(4, 4)) != 0) continue;
+        if (row.Key.AsSpan(4).ContainsAnyExcept((byte)0)) continue;
 
         var definitionSize = BinaryPrimitives.ReadUInt32LittleEndian(row.Value.AsSpan(0x00, 4));
         var keyDescriptorSize = BinaryPrimitives.ReadUInt32LittleEndian(row.Value.AsSpan(0x04, 4));
