@@ -13,7 +13,10 @@
 //   refs-probe read <image.refs> <out.json>    what our reader lists and extracts (path, size, sha256)
 //   refs-probe mutate <image.refs> <op> <out.refs> <result.json>
 //        op: rename | rename-long | rename-unicode | replace-same | replace-grow | replace-shrink | replace-grow-small | add | add-dir | remove | remove-small
-//            | add-many | add-dir-many | rename-many | replace-many | add-many-split | add-dir1-grow | create | create-files | clone | defrag
+//            | add-many | add-dir-many | rename-many | replace-many | add-many-split | add-dir1-grow | clone | defrag
+//            | remove-leaf | remove-1m | grow-remove | grow-resident | shrink-resident | grow-sizes (capture only: always refused)
+//        op, a new volume over the whole image: create | create-plain | create-files | create-file1 | create-fit | create-integrity
+//            | create-64k | create-64k-integrity
 //
 // Every result is JSON so the PowerShell side can compare it with Get-FileHash.
 

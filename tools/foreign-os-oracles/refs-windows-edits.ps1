@@ -83,9 +83,10 @@ foreach ($name in $Variants) {
     'replace-grow-small' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-grow-small.bin') (Join-Path $r 'replace-me.bin') -Force }
     'remove'       = { param($r) Remove-Item (Join-Path $r 'remove-me.bin') -Force }
     'remove-1m'    = { param($r) Remove-Item (Join-Path $r 'data-1m.bin') -Force }
+    # Windows only removes the file here; ours grows it first, then removes it.
     'grow-remove'  = { param($r) Remove-Item (Join-Path $r 'replace-me.bin') -Force }
     'remove-leaf'  = { param($r) foreach ($n in 'f002.txt', 'f003.txt', 'f004.txt') { Remove-Item (Join-Path $r "many/$n") -Force } }
-    'remove-small' ={ param($r) Remove-Item (Join-Path $r 'many/f007.txt') -Force }
+    'remove-small' = { param($r) Remove-Item (Join-Path $r 'many/f007.txt') -Force }
     'add'          = { param($r) Copy-Item (Join-Path $WorkDir 'added.bin') (Join-Path $r 'added.bin') -Force }
     'add-dir'      = { param($r) New-Item -ItemType Directory -Path (Join-Path $r 'new-folder') | Out-Null }
     # "many" holds 200 files over several directory pages.
@@ -95,8 +96,8 @@ foreach ($name in $Variants) {
     # Files of "many" grown to sizes around where ReFS 3.14 stops keeping them in their rows.
     'grow-sizes' = { param($r) $i = 30; foreach ($n in 2048, 3000, 3500, 3800, 4000, 4096, 6000, 8000, 12000, 16000) { $b = [byte[]]::new($n); (New-Object Random $n).NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $r ('many/f{0:D3}.txt' -f $i)), $b); $i++ } }
     'shrink-resident' = { param($r) [IO.File]::WriteAllBytes((Join-Path $r 'many/f022.txt'), [byte[]](0x61, 0x62, 0x0A)) }
-    'grow-resident' ={ param($r) Copy-Item (Join-Path $WorkDir 'grow-resident.bin') (Join-Path $r 'many/f021.txt') -Force }
-    'replace-many' ={ param($r) Copy-Item (Join-Path $WorkDir 'replace-grow-small.bin') (Join-Path $r 'many/f020.txt') -Force }
+    'grow-resident' = { param($r) Copy-Item (Join-Path $WorkDir 'grow-resident.bin') (Join-Path $r 'many/f021.txt') -Force }
+    'replace-many' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-grow-small.bin') (Join-Path $r 'many/f020.txt') -Force }
     # 24 files sorting into one page of "many", enough to split it.
     'add-many-split' = { param($r) foreach ($i in 0..23) { Copy-Item (Join-Path $WorkDir ('split-{0:D2}.bin' -f $i)) (Join-Path $r ('many/f015-{0:D2}.bin' -f $i)) -Force } }
     # 120 files into dir1, a one-page directory, enough to grow it a level at 4 and 64 KiB.
