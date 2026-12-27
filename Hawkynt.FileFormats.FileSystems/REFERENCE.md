@@ -2938,6 +2938,41 @@ One fragment of a vendor_boot ramdisk table (header v4) or the single vendor ram
 | `Name` | `byte[] Name { get; set; }` | The 32-byte NUL-padded name field, kept raw. |
 | `Type` | `uint Type { get; set; }` |  |
 
+### Namespace `FileFormat.AndroidSuper`
+
+[`AndroidSuperFormatDescriptor`](#androidsuperformatdescriptor)
+
+#### `AndroidSuperFormatDescriptor`
+
+Android logical partitions: the `super` partition of Android 10 and later. Each logical partition is one entry, `name.img` as `lpunpack` names it; `metadata.ini` renders the geometry, groups and attributes.
+
+Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IFormatDescriptor`, `ISyntheticEntryNames`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `AndroidSuperFormatDescriptor` | `AndroidSuperFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` |  |
+| `Category` | `FormatCategory Category { get; }` |  |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` |  |
+| `DefaultExtension` | `string DefaultExtension { get; }` |  |
+| `Description` | `string Description { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` |  |
+| `Family` | `AlgorithmFamily Family { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | The geometry's magic and struct size: behind the reserved 4 KiB, in its copy, or leading a super_empty.img. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
+| `SyntheticEntryNames` | `IReadOnlySet<string> SyntheticEntryNames { get; }` |  |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds partitions, or replaces those of the same name keeping their group and attributes. A `metadata.ini` among the inputs sets group and attributes of the partitions added with it. Nothing is written unless everything fits. |
+| `CreateFromStreams` | `void CreateFromStreams(Stream target, IEnumerable<StreamingArchiveInput> inputs, FormatCreateOptions options)` |  |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Builds an image from partition images named `name.img` and, optionally, a `metadata.ini` as extracted; without one, `lpmake`'s usual parameters and a device of the size its `--device-size auto` gives. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Extracts the partitions. One that cannot be read does not keep the others back; it is reported at the end. |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a partition in place. |
+| `Purge` | `void Purge(Stream archive)` | Removes every partition; geometry, groups and device stay. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes partitions and wipes their contents; the groups stay. |
+
 ### Namespace `FileFormat.AndroidVbmeta`
 
 [`AndroidVbmetaFormatDescriptor`](#androidvbmetaformatdescriptor) · [`AvbDescriptor`](#avbdescriptor) · [`AvbDescriptorText`](#avbdescriptortext) · [`AvbVbmeta`](#avbvbmeta)

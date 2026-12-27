@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using System.Security.Cryptography;
 using System.Text;
+using Compression.Tests.Support;
 using FileSystem.UnixV7;
 
 namespace Compression.Tests.UnixV7;
@@ -131,7 +132,7 @@ public sealed class UnixV7KernelMountTests {
   private (int ExitCode, string Output) Guestfish(string img, IEnumerable<string> commands) {
     var script = Path.Combine(_tmp, $"gf_{Guid.NewGuid():N}.txt");
     File.WriteAllText(script, string.Join('\n', ["run", .. commands]) + "\n");
-    var r = FsInteropToolbox.RunWsl($"{ApplianceEnv} timeout 600 guestfish -a {Unquoted(img)} -f {Unquoted(script)} 2>&1");
+    var r = LibguestfsAppliance.Run($"{ApplianceEnv} timeout 600 guestfish -a {Unquoted(img)} -f {Unquoted(script)} 2>&1");
     return (r.ExitCode, r.StdOut + r.StdErr);
   }
 
@@ -155,7 +156,7 @@ public sealed class UnixV7KernelMountTests {
   // Probes the appliance's kernel for the sysv module only — never with a volume
   // this package wrote, so a broken writer fails the tests instead of skipping them.
   private static bool Probe() {
-    var r = FsInteropToolbox.RunWsl(
+    var r = LibguestfsAppliance.Run(
       $"{ApplianceEnv} printf 'debug sh \"modprobe sysv && grep -w v7 /proc/filesystems\"\\n' | (cd /tmp && timeout 600 guestfish -N cwb_v7probe.img=disk:1M; rm -f cwb_v7probe.img) 2>&1");
     return r.StdOut.Contains("v7", StringComparison.Ordinal);
   }
