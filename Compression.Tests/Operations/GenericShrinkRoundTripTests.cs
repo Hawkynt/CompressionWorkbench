@@ -31,22 +31,18 @@ public class GenericShrinkRoundTripTests {
       using (var source = File.OpenRead(probe.Path))
         before = MaintenanceOperationProbe.ListFiles(ops, source).Count;
 
-      byte[] shrunk;
+      using var shrunk = ScratchImage.Create();
       using (var source = File.OpenRead(probe.Path))
-      using (var target = new MemoryStream()) {
-        ((IArchiveShrinkable)ops).Shrink(source, target);
-        shrunk = target.ToArray();
-      }
+        ((IArchiveShrinkable)ops).Shrink(source, shrunk);
 
       Assert.That(shrunk.Length, Is.GreaterThan(0), $"{formatId}: shrink produced an empty image.");
-      Assert.That(shrunk.LongLength, Is.LessThanOrEqualTo(originalSize),
-        $"{formatId}: shrink grew the image from {originalSize} to {shrunk.LongLength} bytes.");
+      Assert.That(shrunk.Length, Is.LessThanOrEqualTo(originalSize),
+        $"{formatId}: shrink grew the image from {originalSize} to {shrunk.Length} bytes.");
 
-      using var rebuilt = new MemoryStream(shrunk, writable: false);
-      Assert.That(MaintenanceOperationProbe.ListFiles(ops, rebuilt), Has.Count.GreaterThanOrEqualTo(before),
+      Assert.That(MaintenanceOperationProbe.ListFiles(ops, shrunk), Has.Count.GreaterThanOrEqualTo(before),
         $"{formatId}: shrink dropped entries the reader listed before it ran.");
       if (probe.PayloadObservable)
-        MaintenanceOperationProbe.AssertProbeFiles(ops, rebuilt, formatId);
+        MaintenanceOperationProbe.AssertProbeFiles(ops, shrunk, formatId);
     } finally {
       try { Directory.Delete(work, true); } catch { /* best effort */ }
     }
