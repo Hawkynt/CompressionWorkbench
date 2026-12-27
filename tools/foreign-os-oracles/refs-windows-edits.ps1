@@ -73,6 +73,7 @@ foreach ($name in $Variants) {
 
   $edits = [ordered]@{
     'noop'         = { param($r) }
+    'clone'        = { param($r) Copy-Extents (Join-Path $r 'clone-source.bin') (Join-Path $r 'clone-destination.bin') }
     'replace-same' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-same.bin') (Join-Path $r 'replace-me.bin') -Force }
     'replace-grow' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-grow.bin') (Join-Path $r 'replace-me.bin') -Force }
     'replace-shrink' = { param($r) Copy-Item (Join-Path $WorkDir 'replace-shrink.bin') (Join-Path $r 'replace-me.bin') -Force }
