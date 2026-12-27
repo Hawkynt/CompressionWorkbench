@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using System.Text.RegularExpressions;
 using Compression.Core.DiskImage;
+using Compression.Core.DiskImage.Lvm;
 using Compression.Registry;
 
 namespace FileFormat.PartitionedDisk;
@@ -10,7 +11,8 @@ namespace FileFormat.PartitionedDisk;
 /// virtual machine's flat disk writes it — identified by the partition table it carries rather
 /// than by its name. Each partition is listed as a <c>PartitionN_Type/</c> directory holding the
 /// filesystem found inside it (detected from the partition's own bytes); a partition whose
-/// content is not recognised is listed as a single <c>PartitionN_Type.raw</c> entry.
+/// content is not recognised is listed as a single <c>PartitionN_Type.raw</c> entry. An LVM2
+/// physical volume is listed with the logical volumes of its group.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -119,6 +121,9 @@ public sealed class PartitionedDiskFormatDescriptor : IFormatDescriptor, IArchiv
       var window = new PartitionWindowStream(archive, target.Offset, target.Size);
       if (innerPath.Length == 0)
         return new ReadOnlyWindow(window);
+      if (PartitionedDiskLister.TryOpenVolumeGroup(archive, target.Offset, target.Size) is { } group
+          && LvmVolumeLister.OpenEntry(group, innerPath, password) is { } entry)
+        return entry;
       if (InnerFsDetector.Detect(window) is IArchiveFormatOperations inner) {
         window.Position = 0;
         return inner.OpenEntry(window, innerPath, password);

@@ -337,6 +337,7 @@ format,Lpc10,FS-1015 LPC-10,Audio,,.lpc10;.lpc,Y,Y,Y,
 format,Lrzip,Long Range Zip,Archive,,.lrz,Y,Y,Y,
 format,Luks,LUKS,Archive,,.luks,Y,Y,Y,
 format,Lustre,Lustre,Archive,Y,.lustre;.ost;.mdt,Y,Y,,
+format,Lvm2,LVM2 volume group,Archive,,.lvm,Y,Y,,
 format,Lynx,Commodore Lynx archive,Archive,,.lnx,Y,Y,Y,Y
 format,Lz4,LZ4,Stream,,.lz4,,Y,Y,
 format,LzExe,LZEXE (DOS exe),Archive,,,Y,Y,,

@@ -5037,6 +5037,36 @@ A LUKS1 or LUKS2 volume header and the operations that need the passphrase: unlo
 | `WriteLuks1` | `static void WriteLuks1(Stream output, ReadOnlySpan<byte> payload, string passphrase, int iterations = 100000, string hash = "sha256", string uuid = null)` | Writes a LUKS1 volume: aes-xts-plain64 with a 512-bit volume key, PBKDF2 over `hash`, one active key slot, 4000 stripes, payload at 2 MiB. |
 | `WriteLuks2` | `static void WriteLuks2(Stream output, ReadOnlySpan<byte> payload, string passphrase, LuksKdf kdf, string label = null, string uuid = null, int digestIterations = 100000)` | Writes a LUKS2 volume as `cryptsetup luksFormat --type luks2` lays one out: two binary headers with their JSON areas (16 KiB each, SHA-256 checksummed), one aes-xts-plain64 key slot with a 512-bit volume key and 4000 AF stripes at 32 KiB, a PBKDF2-SHA256 volume-key digest, and the data segment at 16 MiB with dynamic size and 512-byte sectors. |
 
+### Namespace `FileFormat.Lvm2`
+
+[`Lvm2FormatDescriptor`](#lvm2formatdescriptor)
+
+#### `Lvm2FormatDescriptor`
+
+A Linux LVM2 physical volume: lists the logical volumes of its group, each as the filesystem or disk inside it or as `name.raw`, plus the group's metadata text. Linear, striped, mirrored, RAID 0/1/4/5/6/10, snapshot and thin volumes read as device-mapper shows them; a group on several disks is completed from the physical volumes in the same directory. Read-only.
+
+Implements `IArchiveFormatOperations`, `IFormatDescriptor`, `ISyntheticEntryNames`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Lvm2FormatDescriptor` | `Lvm2FormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` |  |
+| `Category` | `FormatCategory Category { get; }` |  |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` |  |
+| `DefaultExtension` | `string DefaultExtension { get; }` |  |
+| `Description` | `string Description { get; }` |  |
+| `DisplayName` | `string DisplayName { get; }` |  |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` |  |
+| `Family` | `AlgorithmFamily Family { get; }` |  |
+| `Id` | `string Id { get; }` |  |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | The label, in any of the four sectors lvm2 looks at; it writes the second. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
+| `SyntheticEntryNames` | `IReadOnlySet<string> SyntheticEntryNames { get; }` |  |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a volume, or a file inside its filesystem, in place. |
+
 ### Namespace `FileFormat.Mdf`
 
 [`MdfEntry`](#mdfentry) · [`MdfFormatDescriptor`](#mdfformatdescriptor) · [`MdfInPlaceModifier`](#mdfinplacemodifier) · [`MdfInPlaceModifier.SectorGeometry`](#mdfinplacemodifiersectorgeometry) · [`MdfLayoutMap`](#mdflayoutmap) · [`MdfReader`](#mdfreader)
