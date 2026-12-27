@@ -88,8 +88,8 @@ public class ConvertArchiveInMemoryTests {
     // We can't easily inject a throwing writer mid-stream without a custom
     // descriptor, so this test verifies the atomic-rename guarantee a
     // different way: if the writer succeeds the file exists; if it would
-    // crash mid-write, RebuildToFileAtomic stages bytes in RAM first and
-    // only renames once they're all there. Use the existing pipeline and
+    // crash mid-write, RebuildToFileAtomic stages the image in a sibling temp
+    // file and only renames once it is complete. Use the existing pipeline and
     // assert that the final on-disk file matches a round-tripped readback
     // byte-exact, proving no truncation/torn intermediate ever landed.
     var dir = MakeTempDir();
