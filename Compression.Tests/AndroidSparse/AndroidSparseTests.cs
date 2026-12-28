@@ -1,178 +1,366 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Compression.Registry;
+using Compression.Registry.Streaming;
 using FileFormat.AndroidSparse;
 
 namespace Compression.Tests.AndroidSparse;
 
+/// <summary>
+/// Android sparse images against AOSP's own tools: what we create equals <c>img2simg</c>'s output byte for byte, what
+/// we read equals <c>simg2img</c>'s. See ReferenceVectors/README.md; the layout is in docs/ANDROID-SUPER-ON-DISK.md.
+/// </summary>
 [TestFixture]
-public class AndroidSparseTests {
-  private const uint BlockSize = 4096;
+public sealed class AndroidSparseTests {
+  private const int Block = 4096;
+  private const ushort Raw = 0xCAC1, Fill = 0xCAC2, DontCare = 0xCAC3;
 
-  // A raw image with a leading non-zero block, a zero block-run (-> DONT_CARE),
-  // and a trailing non-zero block. Size is an exact multiple of the block size so
-  // the sparse round-trip is byte-identical.
-  private static byte[] BuildRawImage() {
-    var raw = new byte[BlockSize * 4];
-    for (var i = 0; i < BlockSize; ++i)
-      raw[i] = (byte)(i & 0xFF);                       // block 0: data
-    // blocks 1..2 stay zero -> DONT_CARE
-    for (var i = 0; i < BlockSize; ++i)
-      raw[BlockSize * 3 + i] = (byte)0xA5;             // block 3: data
-    return raw;
+  private static readonly AndroidSparseFormatDescriptor Descriptor = new();
+  private string _dir = null!;
+
+  [SetUp]
+  public void SetUp() => this._dir = Directory.CreateTempSubdirectory("cwb_simg_").FullName;
+
+  [TearDown]
+  public void TearDown() => Directory.Delete(this._dir, true);
+
+  // ── the recipes of make.sh ───────────────────────────────────────────
+
+  private static readonly byte[] Words = MemoryMarshal.AsBytes(Enumerable.Range(0, 1024).Select(j => unchecked((uint)j * 0x01000193)).ToArray().AsSpan()).ToArray();
+
+  /// <summary>A block of data: its number, then words that all differ.</summary>
+  private static byte[] Data(long block) {
+    var result = (byte[])Words.Clone();
+    BinaryPrimitives.WriteInt64LittleEndian(result, block);
+    return result;
   }
 
-  private static byte[] BuildSyntheticSparse() {
-    var raw = BuildRawImage();
-    return AndroidSparseCodec.Build(raw, BlockSize);
+  private static byte[] Filled(uint word) {
+    var result = new uint[Block / 4];
+    Array.Fill(result, word);
+    return MemoryMarshal.AsBytes(result.AsSpan()).ToArray();
   }
 
-  [Test, Category("HappyPath")]
-  public void Descriptor_Properties() {
-    var d = new AndroidSparseFormatDescriptor();
-    Assert.Multiple(() => {
-      Assert.That(d.Id, Is.EqualTo("AndroidSparse"));
-      Assert.That(d.Extensions, Contains.Item(".simg"));
-      Assert.That(d.MagicSignatures, Has.Count.EqualTo(1));
-      // On-disk magic bytes 3A FF 26 ED (LE u32 0xED26FF3A, per libsparse).
-      Assert.That(d.MagicSignatures[0].Bytes, Is.EqualTo(new byte[] { 0x3A, 0xFF, 0x26, 0xED }));
+  /// <summary>A raw image of runs of blocks (a fill word, or null for data) and a partial last block, never held in memory.</summary>
+  private static BlockStream RawImage((uint? Word, int Blocks)[] runs, byte[]? tail = null) {
+    var blocks = runs.Sum(r => (long)r.Blocks);
+    var fills = runs.Select(r => r.Word is { } word ? Filled(word) : null).ToArray();
+    return new(blocks * Block + (tail?.Length ?? 0), block => {
+      if (block == blocks) return tail!;
+      var first = 0L;
+      for (var i = 0; ; first += runs[i++].Blocks)
+        if (block < first + runs[i].Blocks) return fills[i] ?? Data(block);
     });
   }
 
-  [Test, Category("HappyPath")]
-  public void List_ExposesImageAndMetadata() {
-    var sparse = BuildSyntheticSparse();
-    var d = new AndroidSparseFormatDescriptor();
-    using var ms = new MemoryStream(sparse);
-    var entries = d.List(ms, null);
-    Assert.That(entries.Any(e => e.Name == "metadata.ini"), Is.True);
-    var img = entries.FirstOrDefault(e => e.Name == "image.raw");
-    Assert.That(img, Is.Not.Null);
-    Assert.That(img!.OriginalSize, Is.EqualTo(BlockSize * 4));
+  private static BlockStream Small() => RawImage([(null, 3), (0, 5), (null, 1), (0xA5A5A5A5, 2), (0x04030201, 3), (0, 1), (null, 2)], Data(17)[..1000]);
+  private static BlockStream ZeroTail() => RawImage([(0, 2)], new byte[100]);
+  private static BlockStream Large() => RawImage([(null, 1), (0, 1048581), (null, 16387), (0xFFFFFFFF, 2), (null, 1)]);
+
+  private static byte[] Bytes(Stream stream) {
+    using var result = new MemoryStream();
+    stream.CopyTo(result);
+    return result.ToArray();
   }
 
-  [Test, Category("HappyPath")]
-  public void Extract_ExpandsToRawByteIdentical() {
-    var raw = BuildRawImage();
-    var sparse = AndroidSparseCodec.Build(raw, BlockSize);
-    var d = new AndroidSparseFormatDescriptor();
-    var dir = FreshDir("asparse_x");
-    try {
-      using var ms = new MemoryStream(sparse);
-      d.Extract(ms, dir, null, null);
-      var expanded = File.ReadAllBytes(Path.Combine(dir, "image.raw"));
-      Assert.That(expanded, Is.EqualTo(raw));
-      var meta = File.ReadAllText(Path.Combine(dir, "metadata.ini"));
-      Assert.That(meta, Does.Contain("block_size=4096"));
-      Assert.That(meta, Does.Contain("parse_status=ok"));
-    } finally {
-      Directory.Delete(dir, true);
+  private static string Hash(Stream stream) {
+    stream.Position = 0;
+    return Convert.ToHexStringLower(SHA256.HashData(stream));
+  }
+
+  private static byte[] Create(params (string Name, byte[] Data)[] inputs) {
+    using var output = new MemoryStream();
+    Descriptor.Create(output, [.. inputs.Select(i => ArchiveInputInfo.InMemory(i.Name, i.Data))], new());
+    return output.ToArray();
+  }
+
+  private static byte[] Header(uint blocks, uint chunks, ushort major = 1) {
+    var result = new byte[28];
+    var words = result.AsSpan();
+    BinaryPrimitives.WriteUInt32LittleEndian(words, 0xED26FF3A);
+    BinaryPrimitives.WriteUInt16LittleEndian(words[4..], major);
+    BinaryPrimitives.WriteUInt16LittleEndian(words[8..], 28);
+    BinaryPrimitives.WriteUInt16LittleEndian(words[10..], 12);
+    BinaryPrimitives.WriteUInt32LittleEndian(words[12..], Block);
+    BinaryPrimitives.WriteUInt32LittleEndian(words[16..], blocks);
+    BinaryPrimitives.WriteUInt32LittleEndian(words[20..], chunks);
+    return result;
+  }
+
+  private static byte[] Chunk(ushort type, uint blocks, uint payload) {
+    var result = new byte[12];
+    BinaryPrimitives.WriteUInt16LittleEndian(result, type);
+    BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(4), blocks);
+    BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(8), 12 + payload);
+    return result;
+  }
+
+  private static Stream Open(Stream image, string name) => ((IArchiveFormatOperations)Descriptor).OpenEntry(image, name, null);
+  private static string Metadata(Stream image) => Encoding.UTF8.GetString(Bytes(Open(image, "metadata.ini")));
+
+  [Test]
+  public void Descriptor_Properties() => Assert.Multiple(() => {
+    Assert.That(Descriptor.Id, Is.EqualTo("AndroidSparse"));
+    Assert.That(Descriptor.Extensions, Contains.Item(".simg"));
+    Assert.That(Descriptor.MagicSignatures.Single().Bytes, Is.EqualTo(new byte[] { 0x3A, 0xFF, 0x26, 0xED }));
+  });
+
+  // ── creating ─────────────────────────────────────────────────────────
+
+  [TestCase("small", "afd9aabe799e3c80a0c78d86104606bd1171d51b765b0426c829f06c8e956cd7")]
+  [TestCase("zerotail", "08d9094feecf7ccd0ba9b4053f66485d7dad72d1e6e0632676bbdd65b8ba3f18")]
+  public void Create_EqualsImg2Simg(string name, string expected) {
+    var raw = Bytes(name == "small" ? Small() : ZeroTail());
+    Assert.That(Hash(new MemoryStream(Create(("disk.raw", raw)))), Is.EqualTo(expected));
+  }
+
+  /// <summary>Over 4 GiB of image, a fill and a data run beyond the 64 MiB a chunk may hold, and nothing held in memory.</summary>
+  [Test]
+  public void Create_LargeImage_EqualsImg2Simg() {
+    using var output = File.Create(Path.Combine(this._dir, "large.simg"));
+    ((IArchiveCreatable)Descriptor).CreateFromStreams(output, [new StreamingArchiveInput("large.raw", Large().Length, false, Large)], new());
+    Assert.That(Hash(output), Is.EqualTo("831936685ce61b15ab90c79348dfe756cdb7dc7d4f6d8e800a1dfb093d06af92"));
+
+    using var image = Open(output, "image.raw");
+    using var raw = Large();
+    Assert.That(image.Length, Is.EqualTo(raw.Length));
+    foreach (var block in new long[] { 0, 1, 1048581, 1048582, 1048582 + 16383, 1048582 + 16384, 1048582 + 16387, raw.Length / Block - 1 }) {
+      image.Position = raw.Position = block * Block;
+      byte[] actual = new byte[Block], expected = new byte[Block];
+      image.ReadExactly(actual);
+      raw.ReadExactly(expected);
+      Assert.That(actual, Is.EqualTo(expected), $"block {block}");
     }
   }
 
-  [Test, Category("HappyPath")]
-  public void Create_ThenExtract_RoundTrips() {
-    var raw = BuildRawImage();
-    var d = new AndroidSparseFormatDescriptor();
-    using var sparseMs = new MemoryStream();
-    d.Create(sparseMs, [Compression.Registry.ArchiveInputInfo.InMemory("image.raw", raw)],
-      new Compression.Registry.FormatCreateOptions());
-    var sparse = sparseMs.ToArray();
+  /// <summary>A streaming input may be opened only once, and it need not seek.</summary>
+  [TestCase(true)]
+  [TestCase(false)]
+  public void Create_OpensItsInputOnce(bool canSeek) {
+    var opened = 0;
+    using var output = new MemoryStream();
+    ((IArchiveCreatable)Descriptor).CreateFromStreams(output, [new StreamingArchiveInput("small.raw", Small().Length, false, () => {
+      ++opened;
+      return canSeek ? Small() : new BufferedStream(new GZipStream(new MemoryStream(Gzipped(Small())), CompressionMode.Decompress));
+    })], new());
+    Assert.Multiple(() => {
+      Assert.That(opened, Is.EqualTo(1));
+      Assert.That(Hash(output), Is.EqualTo("afd9aabe799e3c80a0c78d86104606bd1171d51b765b0426c829f06c8e956cd7"));
+    });
+  }
 
-    // Sparse must be materially smaller than raw thanks to the DONT_CARE run.
-    Assert.That(sparse.Length, Is.LessThan(raw.Length));
+  private static byte[] Gzipped(Stream stream) {
+    using var result = new MemoryStream();
+    using (var gzip = new GZipStream(result, CompressionLevel.Fastest))
+      stream.CopyTo(gzip);
+    return result.ToArray();
+  }
 
-    var dir = FreshDir("asparse_rt");
-    try {
-      using var read = new MemoryStream(sparse);
-      d.Extract(read, dir, null, null);
-      var expanded = File.ReadAllBytes(Path.Combine(dir, "image.raw"));
-      Assert.That(expanded, Is.EqualTo(raw));
-    } finally {
-      Directory.Delete(dir, true);
+  /// <summary>What was extracted builds the same image again: metadata.ini gives the block size and is not the contents.</summary>
+  [Test]
+  public void Create_TakesTheBlockSizeFromMetadata() {
+    var raw = Bytes(Small());
+    var simg = Create(("metadata.ini", "[AndroidSparse]\nblock_size=1024\n"u8.ToArray()), ("image.raw", raw));
+    Assert.That(Hash(new MemoryStream(simg)), Is.EqualTo("b099f2286272bdb38d24d0933dacde2ffa32c4dedfe9a63061cbb32cb42ba76e"));
+
+    var metadata = Encoding.UTF8.GetBytes(Metadata(new MemoryStream(simg)));
+    var image = Bytes(Open(new MemoryStream(simg), "image.raw"));
+    Assert.That(Create(("metadata.ini", metadata), ("image.raw", image)), Is.EqualTo(simg));
+  }
+
+  [TestCase("0")]
+  [TestCase("1022")]
+  [TestCase("134217728")]
+  [TestCase("many")]
+  public void Create_RefusesAnImpossibleBlockSize(string size)
+    => Assert.Throws<ArgumentException>(() => Create(("metadata.ini", Encoding.UTF8.GetBytes($"block_size={size}\n")), ("image.raw", new byte[Block])));
+
+  // ── reading ──────────────────────────────────────────────────────────
+
+  /// <summary>The image is rounded up to whole blocks, as simg2img's.</summary>
+  [Test]
+  public void Extract_RoundTrips() {
+    var raw = Bytes(Small());
+    using var simg = new MemoryStream(Create(("small.raw", raw)));
+    Descriptor.Extract(simg, this._dir, null, null);
+    var padded = new byte[18 * Block];
+    raw.CopyTo(padded, 0);
+    Assert.Multiple(() => {
+      Assert.That(File.ReadAllBytes(Path.Combine(this._dir, "image.raw")), Is.EqualTo(padded));
+      Assert.That(File.ReadAllText(Path.Combine(this._dir, "metadata.ini")), Does.Contain("block_size=4096\n").And.Contain("parse_status=ok\n"));
+      Assert.That(Descriptor.List(simg, null).Select(e => (e.Name, e.OriginalSize)), Is.EqualTo(new[] {
+        ("metadata.ini", new FileInfo(Path.Combine(this._dir, "metadata.ini")).Length), ("image.raw", (long)padded.Length),
+      }));
+    });
+  }
+
+  /// <summary>ext2simg's image: data, skipped blocks and a CRC32 chunk.</summary>
+  [Test]
+  public void Extract_Ext2SimgImage_EqualsSimg2Img() {
+    using var file = typeof(AndroidSparseTests).Assembly.GetManifestResourceStream("AndroidSparseVectors.ext4.simg.gz")!;
+    using var simg = new MemoryStream(Bytes(new GZipStream(file, CompressionMode.Decompress)));
+    Descriptor.Extract(simg, this._dir, null, null);
+    using var image = File.OpenRead(Path.Combine(this._dir, "image.raw"));
+    Assert.Multiple(() => {
+      Assert.That(Hash(image), Is.EqualTo("0017f241f9b1e3d0f277a6a5e72a3b290a31f79eea1ba7b6d1e1ed2043ab73e8"));
+      Assert.That(Metadata(simg), Does.Contain("total_chunks=9\n").And.Contain("parse_status=ok\n"));
+    });
+  }
+
+  /// <summary>Older libsparse wrote data runs whole, so a chunk may hold almost 4 GiB; what follows it lies past 2 GiB.</summary>
+  [Test]
+  public void Read_DataChunkOver2GiB() {
+    const uint blocks = 0x80000 + 3;
+    const long payload = (long)blocks * Block, payloadAt = 28 + 12;
+    var tail = (byte[])[.. Chunk(DontCare, 0x200000, 0), .. Chunk(Raw, 1, Block), .. Data(99)];
+    using var simg = new PatchedStream(payloadAt + payload + tail.Length,
+      (0, [.. Header(blocks + 0x200000 + 1, 3), .. Chunk(Raw, blocks, (uint)payload)]),
+      (payloadAt + payload - 8, "the end."u8.ToArray()),
+      (payloadAt + payload, tail));
+
+    using var image = Open(simg, "image.raw");
+    var last = new byte[Block];
+    var end = new byte[16];
+    image.Position = image.Length - Block;
+    image.ReadExactly(last);
+    image.Position = payload - 8;
+    image.ReadExactly(end);
+    Assert.Multiple(() => {
+      Assert.That(image.Length, Is.EqualTo((blocks + 0x200000L + 1) * Block));
+      Assert.That(last, Is.EqualTo(Data(99)));
+      Assert.That(end, Is.EqualTo("the end.\0\0\0\0\0\0\0\0"u8.ToArray()));
+      Assert.That(Metadata(simg), Does.Contain("parse_status=ok\n"));
+    });
+  }
+
+  [Test]
+  public void Extract_ImageOver2GiB() {
+    using var simg = new MemoryStream([.. Header(0xC0001, 2), .. Chunk(Raw, 1, Block), .. Data(5), .. Chunk(DontCare, 0xC0000, 0)]);
+    Descriptor.Extract(simg, this._dir, null, null);
+    using var image = File.OpenRead(Path.Combine(this._dir, "image.raw"));
+    var first = new byte[Block];
+    image.ReadExactly(first);
+    Assert.Multiple(() => {
+      Assert.That(image.Length, Is.EqualTo(0xC0001L * Block));
+      Assert.That(first, Is.EqualTo(Data(5)));
+    });
+  }
+
+  // ── damage ───────────────────────────────────────────────────────────
+
+  private static IEnumerable<TestCaseData> Damaged() {
+    byte[] good = [.. Header(4, 2), .. Chunk(Raw, 1, Block), .. Data(0)];
+    yield return new TestCaseData((byte[])[.. good, .. Chunk(Raw, 3, 3 * Block), .. Data(1), .. "cut"u8], 2 * Block + 3).SetArgDisplayNames("data cut short");
+    yield return new TestCaseData((byte[])[.. good, .. Chunk(Raw, 3, 3 * Block)[..7]], Block).SetArgDisplayNames("chunk header cut short");
+    yield return new TestCaseData((byte[])[.. good, .. Chunk(Fill, 3, 4), 1, 2], Block).SetArgDisplayNames("fill value cut short");
+    yield return new TestCaseData((byte[])[.. good, .. Chunk(Fill, uint.MaxValue, 4), 1, 2, 3, 4], Block).SetArgDisplayNames("more blocks than the image");
+    yield return new TestCaseData((byte[])[.. good, .. Chunk(Raw, 3, Block), .. Data(1)], Block).SetArgDisplayNames("sizes that disagree");
+    yield return new TestCaseData((byte[])[.. good, .. Chunk(DontCare, 2, 0)], 3 * Block).SetArgDisplayNames("fewer blocks than the image");
+  }
+
+  /// <summary>A damaged image gives what lies before the damage, and says so.</summary>
+  [TestCaseSource(nameof(Damaged))]
+  public void Damaged_GivesWhatLiesBeforeTheDamage(byte[] bytes, int length) {
+    using var simg = new MemoryStream(bytes);
+    Descriptor.Extract(simg, this._dir, null, null);
+    var image = File.ReadAllBytes(Path.Combine(this._dir, "image.raw"));
+    Assert.Multiple(() => {
+      Assert.That(image, Has.Length.EqualTo(length));
+      Assert.That(image[..Block], Is.EqualTo(Data(0)));
+      Assert.That(Metadata(simg), Does.Contain("valid=1\n").And.Contain("parse_status=partial\n"));
+      Assert.That(Descriptor.List(simg, null)[1].OriginalSize, Is.EqualTo(length));
+    });
+  }
+
+  private static IEnumerable<TestCaseData> Unreadable() {
+    yield return new TestCaseData(Enumerable.Repeat((byte)0x44, 64).ToArray()).SetArgDisplayNames("not a sparse image");
+    yield return new TestCaseData(Header(1, 1)[..20]).SetArgDisplayNames("header cut short");
+    yield return new TestCaseData((byte[])[.. Header(1, 1, major: 2), .. Chunk(DontCare, 1, 0)]).SetArgDisplayNames("a later major version");
+  }
+
+  [TestCaseSource(nameof(Unreadable))]
+  public void Unreadable_ListsOnlyMetadata(byte[] bytes) {
+    using var simg = new MemoryStream(bytes);
+    Descriptor.Extract(simg, this._dir, null, null);
+    Assert.Multiple(() => {
+      Assert.That(Directory.GetFiles(this._dir).Select(Path.GetFileName), Is.EqualTo(new[] { "metadata.ini" }));
+      Assert.That(File.ReadAllText(Path.Combine(this._dir, "metadata.ini")), Does.Contain("valid=0\n").And.Contain("parse_status=partial\n"));
+      Assert.That(Descriptor.List(simg, null).Select(e => e.Name), Is.EqualTo(new[] { "metadata.ini" }));
+    });
+  }
+
+  // ── AOSP's tools, where they are installed ───────────────────────────
+
+  [Test, Category("ExternalInterop")]
+  public void HostTools_AgreeWithUs() {
+    foreach (var tool in new[] { "img2simg", "simg2img" })
+      if (!FsInteropToolbox.HostPathHasTool(tool))
+        Assert.Ignore($"{tool} not installed (android-tools, or android-sdk-libsparse-utils on Debian and Ubuntu).");
+    string raw = Path.Combine(this._dir, "in.raw"), theirs = Path.Combine(this._dir, "theirs.simg"),
+      ours = Path.Combine(this._dir, "ours.simg"), back = Path.Combine(this._dir, "back.raw");
+    var data = Bytes(Small());
+    File.WriteAllBytes(raw, data);
+    File.WriteAllBytes(ours, Create(("in.raw", data)));
+
+    var packed = FsInteropToolbox.RunPath("img2simg", $"\"{raw}\" \"{theirs}\"");
+    var unpacked = FsInteropToolbox.RunPath("simg2img", $"\"{ours}\" \"{back}\"");
+    Assert.Multiple(() => {
+      Assert.That(packed.ExitCode, Is.Zero, packed.StdErr);
+      Assert.That(unpacked.ExitCode, Is.Zero, unpacked.StdErr);
+    });
+    Assert.Multiple(() => {
+      Assert.That(File.ReadAllBytes(ours), Is.EqualTo(File.ReadAllBytes(theirs)));
+      Assert.That(File.ReadAllBytes(back).AsSpan(0, data.Length).SequenceEqual(data));
+    });
+  }
+
+  // ── streams that are larger than memory ──────────────────────────────
+
+  private abstract class VirtualStream(long length) : Stream {
+    public override bool CanRead => true;
+    public override bool CanSeek => true;
+    public override bool CanWrite => false;
+    public override long Length => length;
+    public override long Position { get; set; }
+    public override long Seek(long offset, SeekOrigin origin) => this.Position = offset + origin switch {
+      SeekOrigin.Begin => 0, SeekOrigin.Current => this.Position, _ => length,
+    };
+    public override int Read(byte[] buffer, int offset, int count) => this.Read(buffer.AsSpan(offset, count));
+    public override int Read(Span<byte> buffer) {
+      buffer = buffer[..(int)Math.Clamp(length - this.Position, 0, buffer.Length)];
+      this.Fill(this.Position, buffer);
+      this.Position += buffer.Length;
+      return buffer.Length;
+    }
+    protected abstract void Fill(long position, Span<byte> buffer);
+    public override void Flush() { }
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+  }
+
+  private sealed class BlockStream(long length, Func<long, byte[]> block) : VirtualStream(length) {
+    protected override void Fill(long position, Span<byte> buffer) {
+      while (buffer.Length > 0) {
+        var part = block(position / Block).AsSpan((int)(position % Block));
+        part = part[..Math.Min(part.Length, buffer.Length)];
+        part.CopyTo(buffer);
+        buffer = buffer[part.Length..];
+        position += part.Length;
+      }
     }
   }
 
-  [Test, Category("Exceptional")]
-  public void Malformed_DoesNotThrow() {
-    var garbage = new byte[64];
-    Array.Fill(garbage, (byte)0x44);
-    var d = new AndroidSparseFormatDescriptor();
-    var dir = FreshDir("asparse_bad");
-    try {
-      using var ms = new MemoryStream(garbage);
-      Assert.DoesNotThrow(() => d.Extract(ms, dir, null, null));
-      var meta = File.ReadAllText(Path.Combine(dir, "metadata.ini"));
-      Assert.That(meta, Does.Contain("parse_status=partial"));
-    } finally {
-      Directory.Delete(dir, true);
+  /// <summary>Zeros with a few byte runs in them.</summary>
+  private sealed class PatchedStream(long length, params (long At, byte[] Bytes)[] patches) : VirtualStream(length) {
+    protected override void Fill(long position, Span<byte> buffer) {
+      buffer.Clear();
+      foreach (var (at, bytes) in patches) {
+        long from = Math.Max(at, position), to = Math.Min(at + bytes.Length, position + buffer.Length);
+        if (from < to) bytes.AsSpan((int)(from - at), (int)(to - from)).CopyTo(buffer[(int)(from - position)..]);
+      }
     }
-  }
-
-  // ── WSL-gated interop: proves our reader/writer agree with libsparse ──────────
-
-  [Test, Category("ExternalTool")]
-  public void Wsl_Simg2Img_ReproducesRaw() {
-    RequireSparseTools();
-    var raw = BuildRawImage();
-    var d = new AndroidSparseFormatDescriptor();
-
-    var dir = FreshDir("asparse_wsl_w");
-    try {
-      var simgPath = Path.Combine(dir, "ours.simg");
-      var outRaw = Path.Combine(dir, "out.raw");
-      using (var fs = File.Create(simgPath))
-        d.Create(fs, [Compression.Registry.ArchiveInputInfo.InMemory("image.raw", raw)],
-          new Compression.Registry.FormatCreateOptions());
-
-      var res = FsInteropToolbox.RunWsl(
-        $"simg2img {FsInteropToolbox.WinToWsl(simgPath)} {FsInteropToolbox.WinToWsl(outRaw)}");
-      Assert.That(res.ExitCode, Is.EqualTo(0), $"simg2img failed: {res.StdErr}");
-      Assert.That(File.ReadAllBytes(outRaw), Is.EqualTo(raw),
-        "simg2img did not reproduce the raw image from our sparse output.");
-    } finally {
-      Directory.Delete(dir, true);
-    }
-  }
-
-  [Test, Category("ExternalTool")]
-  public void Wsl_Img2Simg_ReadsBackViaOurReader() {
-    RequireSparseTools();
-    var raw = BuildRawImage();
-
-    var dir = FreshDir("asparse_wsl_r");
-    try {
-      var rawPath = Path.Combine(dir, "in.raw");
-      var simgPath = Path.Combine(dir, "ref.simg");
-      File.WriteAllBytes(rawPath, raw);
-
-      var res = FsInteropToolbox.RunWsl(
-        $"img2simg {FsInteropToolbox.WinToWsl(rawPath)} {FsInteropToolbox.WinToWsl(simgPath)} {BlockSize}");
-      Assert.That(res.ExitCode, Is.EqualTo(0), $"img2simg failed: {res.StdErr}");
-
-      var sparse = File.ReadAllBytes(simgPath);
-      var expanded = AndroidSparseCodec.Expand(sparse);
-      Assert.That(expanded, Is.EqualTo(raw),
-        "Our reader did not reproduce the raw image from img2simg's sparse output.");
-    } finally {
-      Directory.Delete(dir, true);
-    }
-  }
-
-  private static void RequireSparseTools() {
-    if (!FsInteropToolbox.WslAvailable)
-      Assert.Ignore("WSL not installed. Run `wsl --install` in Admin PowerShell and reboot.");
-    if (!FsInteropToolbox.WslHasTool("simg2img") || !FsInteropToolbox.WslHasTool("img2simg")) {
-      // Attempt an unattended install (sudo password 1234, per project convention).
-      FsInteropToolbox.RunWsl("echo 1234 | sudo -S apt-get install -y android-sdk-libsparse-utils");
-      // WslHasTool caches per name, so re-probe directly after the install attempt.
-      var probe = FsInteropToolbox.RunWsl("command -v simg2img && command -v img2simg");
-      if (probe.ExitCode != 0)
-        Assert.Ignore("simg2img/img2simg not installed. Install via " +
-                      "`sudo apt-get install -y android-sdk-libsparse-utils` inside WSL.");
-    }
-  }
-
-  private static string FreshDir(string prefix) {
-    var dir = Path.Combine(Path.GetTempPath(), prefix + "_" + Guid.NewGuid().ToString("N"));
-    Directory.CreateDirectory(dir);
-    return dir;
   }
 }

@@ -89,4 +89,39 @@ partition differently from slot 0, that version is listed as `slot<N>/<name>.img
 - The devices of a split set are looked for beside the image, as `super_<name>.img` or `<name>.img`, with the
   size the metadata states. Such sets are read only.
 - Slot-suffixed names are read from the definition; `lpmake` no longer writes them, so no image made by it proves that part.
-- Android sparse images (`simg`) are a container of their own; `lpmake -S` output opens through `AndroidSparse`.
+- Android sparse images (`simg`) are a container of their own, described below; `lpmake -S` output opens through `AndroidSparse`.
+
+## Android sparse images
+
+The form `fastboot` flashes and factory images ship large partitions in (`AndroidSparse`). Our code is converted from
+AOSP `libsparse` (Apache-2.0; attribution in
+`Compression.Lib/FileFormats/FileFormat.AndroidSparse/THIRD-PARTY-NOTICE.libsparse.txt`), whose `sparse_format.h` is the
+normative text. `img2simg`, `simg2img` and `ext2simg` (android-tools 37.0.1) are the oracles. All integers are
+little-endian.
+
+| Offset | Size | Header field |
+| --- | --- | --- |
+| 0 | 4 | magic `0xED26FF3A` |
+| 4 | 2 + 2 | major version, 1; minor version, 0. Another major version is refused, another minor one is not |
+| 8 | 2 + 2 | size of this header, 28 or more; size of a chunk header, 12 or more |
+| 12 | 4 | block size, a multiple of 4 |
+| 16 | 4 | blocks of the expanded image |
+| 20 | 4 | number of chunks |
+| 24 | 4 | CRC-32 of the image; libsparse writes 0 and does not read it |
+
+Each chunk has a type (2 bytes), 2 reserved bytes, the blocks it expands to (4) and its size in the file with its
+header (4). The blocks of all chunks add up to the header's.
+
+| Type | Data | Expands to |
+| --- | --- | --- |
+| `0xCAC1` RAW | blocks × block size | the data |
+| `0xCAC2` FILL | 4 bytes | the 4 bytes repeated |
+| `0xCAC3` DONT_CARE | none | zeros in a file; flashing leaves what the partition held |
+| `0xCAC4` CRC32 | 4 bytes | nothing; the CRC-32 of the image so far |
+
+- The size field allows a RAW chunk of almost 4 GiB. Current libsparse splits data and fills at 64 MiB; earlier
+  versions did not.
+- `img2simg` writes a block that repeats one 32-bit word as FILL, zeros too, and everything else as RAW. A partial last
+  block is always RAW and padded with zeros, so the expanded image is a multiple of the block size.
+- `simg2img` stops at a damaged chunk with an error. Ours gives what lies before it and `parse_status=partial`.
+- Ours does not check CRC32 chunks; neither does `simg2img`.
