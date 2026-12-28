@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using Compression.Core.Checksums;
 
 namespace FileFormat.AndroidSparse;
 
@@ -14,12 +15,16 @@ namespace FileFormat.AndroidSparse;
 internal sealed class AndroidSparseImage {
 
   /// <summary>A run of the expanded image: data at <paramref name="Source"/> in the file, or <paramref name="Fill"/> repeated when that is negative.</summary>
-  internal readonly record struct Extent(long Start, long Length, long Source, uint Fill) {
+  /// <param name="IsHole">Whether the image leaves the contents open (DONT_CARE); they read as zeros.</param>
+  internal readonly record struct Extent(long Start, long Length, long Source, uint Fill, bool IsHole) {
     public bool IsZero => this.Source < 0 && this.Fill == 0;
   }
 
   private readonly Stream _file;
   private readonly List<Extent> _extents = [];
+
+  /// <summary>The CRC32 chunks: the CRC-32 stated for the first <c>Extents</c> extents.</summary>
+  private readonly List<(int Extents, uint Crc)> _checksums = [];
 
   /// <summary>The file header.</summary>
   public AndroidSparseHeader Header { get; }
@@ -78,9 +83,14 @@ internal sealed class AndroidSparseImage {
         case AndroidSparseConstants.ChunkTypeDontCare:
           if (payload != 0)
             return false;
-          this.Append(length, -1, 0);
+          this.Append(length, -1, 0, isHole: true);
           break;
-        // A CRC32 chunk, or one of an unknown type, has no blocks.
+        case AndroidSparseConstants.ChunkTypeCrc32:
+          if (payload != sizeof(uint) || !TryRead(position, buffer[..sizeof(uint)]))
+            return false;
+          this._checksums.Add((this._extents.Count, BinaryPrimitives.ReadUInt32LittleEndian(buffer)));
+          break;
+        // A chunk of an unknown type has no blocks.
       }
       position += payload;
     }
@@ -95,10 +105,10 @@ internal sealed class AndroidSparseImage {
     }
   }
 
-  private void Append(long length, long source, uint fill) {
+  private void Append(long length, long source, uint fill, bool isHole = false) {
     if (length == 0)
       return;
-    this._extents.Add(new(this.Length, length, source, fill));
+    this._extents.Add(new(this.Length, length, source, fill, isHole));
     this.Length += length;
   }
 
@@ -106,21 +116,55 @@ internal sealed class AndroidSparseImage {
   public Stream OpenImage() => new AndroidSparseStream(this);
 
   /// <summary>Writes the expanded image to an empty seekable stream, leaving out runs of zeros so that a file system that can keeps them as holes.</summary>
-  public void CopyTo(Stream target) {
+  /// <returns>Whether the contents agree with every CRC32 chunk before the end or the damage; the image is written whole in any case.</returns>
+  /// <remarks>
+  /// libsparse has two rules. Its reader follows <c>sparse_format.h</c>: the CRC is that of the expanded image, holes
+  /// as zeros. Its writer leaves holes out and counts one block of each FILL chunk. Either is right.
+  /// </remarks>
+  public bool CopyTo(Stream target) {
     using var image = this.OpenImage();
     var buffer = new byte[1 << 20];
-    foreach (var extent in this._extents) {
-      if (extent.IsZero)
+    var crc = this._checksums.Count > 0 ? new Crc32() : null;
+    CrcPart expanded = CrcPart.Empty, written = CrcPart.Empty;
+    Span<byte> bytes = stackalloc byte[sizeof(uint)];
+    var sound = true;
+    var next = 0;
+    for (var index = 0; ; ++index) {
+      for (; next < this._checksums.Count && this._checksums[next].Extents == index; ++next)
+        sound &= this._checksums[next].Crc == expanded.Crc || this._checksums[next].Crc == written.Crc;
+      if (index == this._extents.Count)
+        break;
+
+      var extent = this._extents[index];
+      crc?.Reset();
+      if (!extent.IsZero) {
+        image.Position = target.Position = extent.Start;
+        for (var left = extent.Length; left > 0;) {
+          var count = (int)Math.Min(left, buffer.Length);
+          image.ReadExactly(buffer, 0, count);
+          target.Write(buffer, 0, count);
+          if (extent.Source >= 0)
+            crc?.Update(buffer.AsSpan(0, count));
+          left -= count;
+        }
+      }
+      if (crc is null)
         continue;
-      image.Position = target.Position = extent.Start;
-      for (var left = extent.Length; left > 0;) {
-        var count = (int)Math.Min(left, buffer.Length);
-        image.ReadExactly(buffer, 0, count);
-        target.Write(buffer, 0, count);
-        left -= count;
+
+      if (extent.Source >= 0) {
+        var data = CrcPart.Of(crc.Value, extent.Length);
+        expanded += data;
+        written += data;
+      } else {
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, extent.Fill);
+        var word = CrcPart.Of(Crc32.Compute(bytes), bytes.Length);
+        expanded += word.Repeat(extent.Length / bytes.Length);
+        if (!extent.IsHole)
+          written += word.Repeat(this.Header.BlockSize / bytes.Length);
       }
     }
     target.SetLength(this.Length);
+    return sound;
   }
 
   /// <summary>Reads at <paramref name="position"/>, at most to the end of the chunk there; 0 at the end of the image.</summary>

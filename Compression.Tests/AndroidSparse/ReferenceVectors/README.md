@@ -7,5 +7,20 @@ cannot build is stored here.
 | File | What it shows |
 | --- | --- |
 | `ext4.simg.gz` | `ext2simg -c` on an ext4 volume: RAW and DONT_CARE chunks and a CRC32 chunk; the test holds the hash of `simg2img`'s output |
+| `fills.simg.gz` | RAW, FILL and DONT_CARE chunks and a CRC32 chunk, written with `fills.cpp` by libsparse's own writer (`main` as of 2026-12-28) |
 
 `mkfs.ext4` stores the time, so a rebuilt `ext4.simg` has other hashes than the one here.
+
+`fills.cpp` was built with two small stand-ins for the libbase headers libsparse includes (string formatting, mapping a
+file); the code that writes the image and its CRC is unchanged.
+
+`lpmake -i` reads its input with libsparse's CRC check on, `simg2img` with it off. What `lpmake` said about `fills.simg`:
+
+| CRC in the file | Rule | `lpmake` |
+| --- | --- | --- |
+| `af2d5aa3` | as written: one block per FILL chunk, holes left out | refused |
+| `7f318035` | whole fills, holes left out | refused |
+| `885f6181` | whole fills, holes as zeros | accepted |
+| `885f6180` | a wrong value | refused |
+
+It refuses the undamaged `ext4.simg` too.

@@ -6,9 +6,9 @@ Revision: main as of 2026-12-27
 Licence:  Apache-2.0
 
 AndroidSparseHeader, AndroidSparseImage and AndroidSparseWriter are a conversion into this codebase of
-the checks of sparse_read.cpp and the packing rules of img2simg, not a verbatim copy. Magic numbers,
-field offsets and limits are copied exactly, as the format requires. img2simg, simg2img and ext2simg are
-also run as black-box oracles.
+the checks of sparse_read.cpp, the CRC rules of sparse_read.cpp and output_file.cpp, and the packing
+rules of img2simg, not a verbatim copy. Magic numbers, field offsets and limits are copied exactly, as
+the format requires. img2simg, simg2img, ext2simg and lpmake are also run as black-box oracles.
 
 Copyright (C) 2010-2013 The Android Open Source Project
 
