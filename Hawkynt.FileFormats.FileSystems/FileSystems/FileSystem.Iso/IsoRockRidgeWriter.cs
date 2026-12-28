@@ -13,7 +13,7 @@ namespace FileSystem.Iso;
 internal sealed record RockRidgeRecord(
   char Kind,                 // 'd' directory, 'f' file, 'l' symbolic link
   int? Mode,
-  DateTime? Modified,
+  DateTime Modified,
   string? Name,
   string? SymlinkTarget = null,
   bool Relocated = false,    // RE: this directory was moved here from too deep a place
@@ -68,7 +68,7 @@ internal static class IsoRockRidgeWriter {
     AddBoth(su, links);
     AddBoth(su, 0);
     AddBoth(su, 0);
-    var t = (r.Modified ?? DateTime.UtcNow).ToUniversalTime();
+    var t = r.Modified.ToUniversalTime();
     su.AddRange([(byte)'T', (byte)'F', 12, 1, 0x02, (byte)(t.Year - 1900), (byte)t.Month, (byte)t.Day, (byte)t.Hour, (byte)t.Minute, (byte)t.Second, 0]);
     if (r.Relocated) su.AddRange([(byte)'R', (byte)'E', 4, 1]);
     if (r.ChildLink is { } child) {

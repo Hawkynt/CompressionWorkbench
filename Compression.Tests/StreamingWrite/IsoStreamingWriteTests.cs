@@ -12,15 +12,15 @@ namespace Compression.Tests.StreamingWrite;
 /// and produces output byte-identical to the classic <c>Create</c>.
 /// </summary>
 /// <remarks>
-/// ECMA-119 stamps the volume descriptors and every directory record with the
-/// wall-clock time at <c>Build</c>, so two independent <c>Create</c>/
-/// <c>CreateFromStreams</c> calls only diverge if a one-second boundary falls
-/// between them. The equality test rebuilds both within a retry window so the
-/// timestamps coincide, isolating the assertion to the file-data placement.
+/// The volume descriptors and every directory record carry a time (ECMA-119). The option
+/// <c>Timestamp</c> sets it, so both routes write the same one and the images are compared
+/// whole, however long a build takes.
 /// </remarks>
 [TestFixture]
 public class IsoStreamingWriteTests {
-  private static readonly FormatCreateOptions Options = new();
+  private static readonly FormatCreateOptions Options = new() {
+    FormatSpecific = new(StringComparer.OrdinalIgnoreCase) { ["Timestamp"] = "2001-02-03T04:05:06Z" },
+  };
 
   private static byte[] CreateFromStreams(params StreamingArchiveInput[] inputs) {
     var d = new IsoFormatDescriptor();
@@ -82,15 +82,9 @@ public class IsoStreamingWriteTests {
     var a = Pattern(777, 1);
     var b = Pattern(3 * 1024 * 1024, 2);
 
-    // Rebuild both routes inside a tight retry window so the ECMA-119
-    // wall-clock timestamps coincide; only the file-data placement is asserted.
-    byte[] streamed = [], classic = [];
-    var matched = false;
-    for (var attempt = 0; attempt < 5 && !matched; attempt++) {
-      streamed = CreateFromStreams(File("a.bin", a), File("b.bin", b));
-      classic = CreateClassic(("a.bin", a), ("b.bin", b));
-      matched = streamed.AsSpan().SequenceEqual(classic);
-    }
+    var streamed = CreateFromStreams(File("a.bin", a), File("b.bin", b));
+    var classic = CreateClassic(("a.bin", a), ("b.bin", b));
+
     Assert.That(streamed, Is.EqualTo(classic));
   }
 }
