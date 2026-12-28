@@ -70,7 +70,8 @@ internal static class AndroidSparseWriter {
     }
   }
 
-  private static FileStream Spool(Stream source) {
+  /// <summary>Copies a stream that cannot seek to a temporary file, which goes when it is closed.</summary>
+  internal static FileStream Spool(Stream source) {
     var result = new FileStream(Path.Combine(Path.GetTempPath(), $"cwb-simg-{Guid.NewGuid():N}.tmp"),
       FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16, FileOptions.DeleteOnClose);
     try {

@@ -3,7 +3,9 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Compression.Registry;
+using Compression.Registry.Streaming;
 using Compression.Tests.Support;
+using FileFormat.AndroidSparse;
 using FileFormat.AndroidSuper;
 using F = Compression.Lib.FormatDetector;
 
@@ -29,8 +31,10 @@ public sealed class AndroidSuperTests {
   [TearDown]
   public void TearDown() => Directory.Delete(this._dir, true);
 
-  private static byte[] Vector(string name) {
-    using var file = typeof(AndroidSuperTests).Assembly.GetManifestResourceStream($"AndroidSuperVectors.{name}.img.gz")
+  private static byte[] Vector(string name) => Resource($"AndroidSuperVectors.{name}.img.gz");
+
+  private static byte[] Resource(string name) {
+    using var file = typeof(AndroidSuperTests).Assembly.GetManifestResourceStream(name)
       ?? throw new FileNotFoundException(name);
     using var gzip = new GZipStream(file, CompressionMode.Decompress);
     using var result = new MemoryStream();
@@ -205,26 +209,28 @@ public sealed class AndroidSuperTests {
 
   // ── writing ──────────────────────────────────────────────────────────
 
+  /// <summary>The parameters make.sh gives <c>basic</c>.</summary>
+  private const string BasicIni = """
+    [group.main_a]
+    maximum_size = 3145728
+    [group.main_b]
+    maximum_size = 0
+    [partition.system_a]
+    group = main_a
+    attributes = readonly
+    [partition.vendor_a]
+    group = main_a
+    attributes = none
+    [partition.product_b]
+    group = main_b
+    attributes = readonly
+    [partition.odm_a]
+    attributes = readonly
+    """;
+
   [Test]
   public void Create_EqualsLpmake() {
-    const string ini = """
-      [group.main_a]
-      maximum_size = 3145728
-      [group.main_b]
-      maximum_size = 0
-      [partition.system_a]
-      group = main_a
-      attributes = readonly
-      [partition.vendor_a]
-      group = main_a
-      attributes = none
-      [partition.product_b]
-      group = main_b
-      attributes = readonly
-      [partition.odm_a]
-      attributes = readonly
-      """;
-    var ours = Create(ini, ("odm_a.img", Part("odm_a", 3)), ("product_b.img", []), ("vendor_a.img", Part("vendor_a", 40)), ("system_a.img", Part("system_a", 300)));
+    var ours = Create(BasicIni, ("odm_a.img", Part("odm_a", 3)), ("product_b.img", []), ("vendor_a.img", Part("vendor_a", 40)), ("system_a.img", Part("system_a", 300)));
     Assert.That(ours.AsSpan().SequenceEqual(Vector("basic")), Is.True);
   }
 
@@ -253,7 +259,6 @@ public sealed class AndroidSuperTests {
       Assert.Throws<ArgumentException>(() => Create("[group.g]\nmaximum_size = 4096\n[partition.a]\ngroup = g\n", ("a.img", new byte[8192])));
       Assert.Throws<ArgumentException>(() => Create("[partition.a]\ngroup = nowhere\n", ("a.img", [1])));
       Assert.Throws<ArgumentException>(() => Create("[device.super]\nsize = 2097152\n", ("a.img", new byte[2097152])));
-      Assert.Throws<ArgumentException>(() => Create(null, ("a.img", [0x3A, 0xFF, 0x26, 0xED, 1, 0, 0, 0])), "a sparse image is not what a partition holds");
     });
   }
 
@@ -270,6 +275,110 @@ public sealed class AndroidSuperTests {
     using var image = Editable(Vector("room"));
     Descriptor.Add(image, [ArchiveInputInfo.InMemory("vendor_a.img", Part("big", 400))]);
     Assert.That(image.ToArray().AsSpan().SequenceEqual(Vector("replaced")), Is.True);
+  }
+
+  // ── Android sparse images as inputs ──────────────────────────────────
+
+  /// <summary>The sparse image img2simg makes; <c>AndroidSparseTests</c> compares ours with it.</summary>
+  private static byte[] Sparse(byte[] raw) {
+    using var output = new MemoryStream();
+    new AndroidSparseFormatDescriptor().Create(output, [ArchiveInputInfo.InMemory("raw.img", raw)], new());
+    return output.ToArray();
+  }
+
+  private static byte[] SparseVector(string name) => Resource($"AndroidSparseVectors.{name}.simg.gz");
+
+  [TestCase(".img")]
+  [TestCase(".simg")]
+  public void Create_FromSparseImages_EqualsLpmake(string extension) {
+    var ours = Create(BasicIni, ("product_b.img", []), ("system_a" + extension, Sparse(Part("system_a", 300))),
+      ("vendor_a" + extension, Sparse(Part("vendor_a", 40))), ("odm_a.img", Part("odm_a", 3)));
+    Assert.That(ours.AsSpan().SequenceEqual(Vector("basic")), Is.True);
+  }
+
+  [Test]
+  public void Add_OfASparseImage_EqualsLpadd() {
+    using var image = Editable(Vector("room"));
+    Descriptor.Add(image, [ArchiveInputInfo.InMemory("extra.img", Sparse(Part("vendor_a", 40)))]);
+    Assert.That(image.ToArray().AsSpan().SequenceEqual(Vector("added")), Is.True);
+  }
+
+  [Test]
+  public void Replace_ByASparseImage_EqualsLpadd() {
+    using var image = Editable(Vector("room"));
+    Descriptor.Add(image, [ArchiveInputInfo.InMemory("vendor_a.img", Sparse(Part("big", 400)))]);
+    Assert.That(image.ToArray().AsSpan().SequenceEqual(Vector("replaced")), Is.True);
+  }
+
+  /// <summary>Holes, fills and a CRC32 chunk: the image <c>lpadd room.img NAME default NAME.simg</c> leaves.</summary>
+  [TestCase("ext4", "07e2a2bf062768f47f3012c24ed4b1acaea3c4669d1886332066f36785915c27")]
+  [TestCase("fills", "b4575f2a605900ee895937d3ef129b87e9b561c306fd134d67d04ded7716eecc")]
+  public void Add_OfASparseImageWithHoles_EqualsLpadd(string name, string hash) {
+    using var image = Editable(Vector("room"));
+    Descriptor.Add(image, [ArchiveInputInfo.InMemory(name + ".simg", SparseVector(name))]);
+    Assert.That(Convert.ToHexStringLower(SHA256.HashData(image.ToArray())), Is.EqualTo(hash));
+  }
+
+  [Test]
+  public void CreateFromStreams_ThatCannotSeek_ExpandsSparseImages() {
+    var sparse = Sparse(Part("vendor_a", 40));
+    using var output = new MemoryStream();
+    Descriptor.CreateFromStreams(output, [new("vendor_a.img", sparse.Length, false, () => new GZipStream(new MemoryStream(Zipped(sparse)), CompressionMode.Decompress))], new());
+    Assert.That(Read(output, "vendor_a.img"), Is.EqualTo(Part("vendor_a", 40)));
+
+    static byte[] Zipped(byte[] data) {
+      using var result = new MemoryStream();
+      using (var gzip = new GZipStream(result, CompressionLevel.Fastest)) gzip.Write(data);
+      return result.ToArray();
+    }
+  }
+
+  [Test]
+  public void SparseImage_FromAFile_IsClosedAgain() {
+    var path = Path.Combine(this._dir, "vendor_a.simg");
+    File.WriteAllBytes(path, Sparse(Part("vendor_a", 40)));
+    using var output = new MemoryStream();
+    Descriptor.Create(output, [new(path, "vendor_a.simg", false)], new());
+    Assert.That(Read(output, "vendor_a.img"), Is.EqualTo(Part("vendor_a", 40)));
+    Assert.DoesNotThrow(() => File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
+  }
+
+  private static IEnumerable<TestCaseData> UnusableSparseImages() {
+    var good = SparseVector("fills");
+    yield return new TestCaseData(good[..8]).SetArgDisplayNames("header cut short");
+    yield return new TestCaseData(good[..5000]).SetArgDisplayNames("cut short");
+    yield return new TestCaseData(Changed(16)).SetArgDisplayNames("other block count");
+    yield return new TestCaseData(Changed(good.Length - 1)).SetArgDisplayNames("other CRC");
+    yield return new TestCaseData(Changed(4)).SetArgDisplayNames("later major version");
+
+    byte[] Changed(int at) {
+      var result = (byte[])good.Clone();
+      ++result[at];
+      return result;
+    }
+  }
+
+  [TestCaseSource(nameof(UnusableSparseImages))]
+  public void UnusableSparseImage_IsRefused_AndChangesNothing(byte[] sparse) {
+    var before = Vector("room");
+    using var image = Editable(before);
+    var error = Assert.Throws<ArgumentException>(() => Descriptor.Add(image, [ArchiveInputInfo.InMemory("good.img", Part("odm_a", 3)), ArchiveInputInfo.InMemory("bad.img", sparse)]));
+    Assert.Multiple(() => {
+      Assert.That(error!.Message, Does.Contain("'bad.img'").And.Contain("Android sparse:"));
+      Assert.That(image.ToArray().AsSpan().SequenceEqual(before), Is.True);
+      Assert.Throws<ArgumentException>(() => Create(null, ("bad.img", sparse)));
+    });
+  }
+
+  [Test]
+  public void SparseAndRawImageOfOnePartition_AreRefused()
+    => Assert.Throws<ArgumentException>(() => Create(null, ("a.img", Part("a", 1)), ("a.simg", Sparse(Part("a", 1)))));
+
+  /// <summary>Only a sparse image gives up the extension: any other file keeps the name it came with.</summary>
+  [Test]
+  public void RawImageNamedSimg_KeepsItsName() {
+    using var image = new MemoryStream(Create(null, ("a.simg", Part("a", 1))));
+    Assert.That(Names(image)[^1], Is.EqualTo("a.simg.img"));
   }
 
   [Test]

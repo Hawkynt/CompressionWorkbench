@@ -1,7 +1,9 @@
 namespace FileFormat.AndroidSparse;
 
-/// <summary>Read-only seekable view of the image a sparse image expands to. It does not own the file.</summary>
-internal sealed class AndroidSparseStream(AndroidSparseImage image) : Stream {
+/// <summary>Read-only seekable view of the image a sparse image expands to.</summary>
+/// <param name="image">The image.</param>
+/// <param name="owned">What to close with the view; null leaves the file open.</param>
+internal sealed class AndroidSparseStream(AndroidSparseImage image, IDisposable? owned = null) : Stream {
   private long _position;
 
   public override bool CanRead => true;
@@ -38,6 +40,12 @@ internal sealed class AndroidSparseStream(AndroidSparseImage image) : Stream {
     if (target < 0)
       throw new IOException("Seek before the beginning of the image.");
     return this._position = target;
+  }
+
+  protected override void Dispose(bool disposing) {
+    if (disposing)
+      owned?.Dispose();
+    base.Dispose(disposing);
   }
 
   public override void Flush() { }

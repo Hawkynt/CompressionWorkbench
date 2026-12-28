@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using Compression.Core.Checksums;
+using Compression.Core.DiskImage;
 
 namespace FileFormat.AndroidSparse;
 
@@ -124,6 +125,46 @@ internal sealed class AndroidSparseImage {
 
   /// <summary>A seekable view of the expanded image.</summary>
   public Stream OpenImage() => new AndroidSparseStream(this);
+
+  /// <summary>The expanded image of a file that is a sparse image, read in place; null when the file is not one.</summary>
+  /// <exception cref="InvalidDataException">The sparse image is damaged, or a CRC32 chunk contradicts its contents.</exception>
+  /// <exception cref="NotSupportedException">The sparse image is of a major version we do not know.</exception>
+  public static FilePayload? TryExpand(FilePayload file) {
+    if (!IsSparse(file))
+      return null;
+    using var stream = OpenSeekable(file);
+    var image = new AndroidSparseImage(stream);
+    if (image.Damage is { } damage)
+      throw new InvalidDataException($"Android sparse: the image is damaged: {damage}.");
+    if (image._checksums.Count > 0 && !image.CopyTo(Stream.Null))
+      throw new InvalidDataException("Android sparse: the contents do not match the image's CRC-32.");
+    return FilePayload.FromStream(image.Length, () => {
+      var source = OpenSeekable(file);
+      try {
+        return new AndroidSparseStream(new(source), source);
+      } catch {
+        source.Dispose();
+        throw;
+      }
+    });
+  }
+
+  private static bool IsSparse(FilePayload file) {
+    Span<byte> magic = stackalloc byte[sizeof(uint)];
+    if (file.Size < magic.Length)
+      return false;
+    using var stream = file.Open();
+    stream.ReadExactly(magic);
+    return BinaryPrimitives.ReadUInt32LittleEndian(magic) == AndroidSparseConstants.Magic;
+  }
+
+  private static Stream OpenSeekable(FilePayload file) {
+    var stream = file.Open();
+    if (stream.CanSeek)
+      return stream;
+    using (stream)
+      return AndroidSparseWriter.Spool(stream);
+  }
 
   /// <summary>Writes the expanded image to an empty seekable stream, leaving out runs of zeros so that a file system that can keeps them as holes.</summary>
   /// <returns>Whether the contents agree with every CRC32 chunk before the end or the damage; the image is written whole in any case.</returns>

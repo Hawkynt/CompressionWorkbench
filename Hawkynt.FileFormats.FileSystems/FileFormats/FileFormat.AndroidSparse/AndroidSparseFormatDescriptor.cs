@@ -20,7 +20,7 @@ namespace FileFormat.AndroidSparse;
 ///
 /// <para><see cref="List"/> / <see cref="Extract"/> expand the container to a single
 /// <c>image.raw</c> plus a <c>metadata.ini</c> describing the geometry.
-/// <see cref="Create"/> equals <c>img2simg</c> byte for byte. Contents are streamed, so
+/// <see cref="Create(Stream, IReadOnlyList{ArchiveInputInfo}, FormatCreateOptions)"/> equals <c>img2simg</c> byte for byte. Contents are streamed, so
 /// neither side is limited by memory. A damaged image gives what lies before the damage
 /// and <c>parse_status=partial</c>, contents that a CRC32 chunk contradicts are extracted whole;
 /// either is then reported.</para>

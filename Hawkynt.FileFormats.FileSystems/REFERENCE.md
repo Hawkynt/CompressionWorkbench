@@ -2938,6 +2938,37 @@ One fragment of a vendor_boot ramdisk table (header v4) or the single vendor ram
 | `Name` | `byte[] Name { get; set; }` | The 32-byte NUL-padded name field, kept raw. |
 | `Type` | `uint Type { get; set; }` |  |
 
+### Namespace `FileFormat.AndroidSparse`
+
+[`AndroidSparseFormatDescriptor`](#androidsparseformatdescriptor)
+
+#### `AndroidSparseFormatDescriptor`
+
+Android sparse image (`.simg` / `.img`), the on-disk form emitted by `img2simg` and consumed by `simg2img` / `fastboot`. A 28-byte file header (magic `0x3AFF26ED`, versions, header/chunk-header sizes, block size, block/chunk counts, image checksum) precedes `total_chunks` chunk records; each record's 12-byte header (`chunk_type`, reserved, `chunk_sz` in blocks, `total_sz` in bytes) is followed by RAW literal data, a 4-byte FILL pattern, or nothing for DONT_CARE / CRC32. `List` / `Extract` expand the container to a single `image.raw` plus a `metadata.ini` describing the geometry. `Create` equals `img2simg` byte for byte. Contents are streamed, so neither side is limited by memory. A damaged image gives what lies before the damage and `parse_status=partial`, contents that a CRC32 chunk contradicts are extracted whole; either is then reported.Specification: `docs/ANDROID-SUPER-ON-DISK.md`, "Android sparse images". References: `https://android.googlesource.com/platform/system/core/+/refs/heads/main/libsparse/` — AOSP libsparse, the reference implementation (img2simg/simg2img)`sparse_format.h` in that directory — the defining header for the 28-byte file header and chunk records
+
+Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IFormatDescriptor`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `AndroidSparseFormatDescriptor` | `AndroidSparseFormatDescriptor()` |  |
+| `Capabilities` | `FormatCapabilities Capabilities { get; }` | Gets the capabilities. |
+| `Category` | `FormatCategory Category { get; }` | Gets the category. |
+| `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` | Gets the compound extensions. |
+| `DefaultExtension` | `string DefaultExtension { get; }` | Gets the default extension. |
+| `Description` | `string Description { get; }` | Gets the description. |
+| `DisplayName` | `string DisplayName { get; }` | Gets the display name. |
+| `Extensions` | `IReadOnlyList<string> Extensions { get; }` | Gets the extensions. |
+| `Family` | `AlgorithmFamily Family { get; }` | Gets the family. |
+| `Id` | `string Id { get; }` | Gets the id. |
+| `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures. |
+| `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
+| `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
+| `CreateFromStreams` | `void CreateFromStreams(Stream target, IEnumerable<StreamingArchiveInput> inputs, FormatCreateOptions options)` | Packs an image of any size without holding it in memory. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Packs the first file as the raw image; a sparse image holds exactly one. The block size comes from a `metadata.ini` as extracted, else it is 4096. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Expands the image. |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens an entry in place; the expanded image is a seekable view of the container. Damage is not reported and CRC32 chunks are not checked. |
+
 ### Namespace `FileFormat.AndroidSuper`
 
 [`AndroidSuperFormatDescriptor`](#androidsuperformatdescriptor)
@@ -2964,9 +2995,9 @@ Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveModifiable`
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
 | `SyntheticEntryNames` | `IReadOnlySet<string> SyntheticEntryNames { get; }` |  |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds partitions, or replaces those of the same name keeping their group and attributes. A `metadata.ini` among the inputs sets group and attributes of the partitions added with it. Nothing is written unless everything fits. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds partitions, or replaces those of the same name keeping their group and attributes. A `metadata.ini` among the inputs sets group and attributes of the partitions added with it. Android sparse images are expanded. Nothing is written unless everything fits and is sound. |
 | `CreateFromStreams` | `void CreateFromStreams(Stream target, IEnumerable<StreamingArchiveInput> inputs, FormatCreateOptions options)` |  |
-| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Builds an image from partition images named `name.img` and, optionally, a `metadata.ini` as extracted; without one, `lpmake`'s usual parameters and a device of the size its `--device-size auto` gives. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Builds an image from partition images named `name.img` and, optionally, a `metadata.ini` as extracted; without one, `lpmake`'s usual parameters and a device of the size its `--device-size auto` gives. Android sparse images are expanded, and may be named `name.simg`. |
 | `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Extracts the partitions. One that cannot be read does not keep the others back; it is reported at the end. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
 | `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a partition in place. |

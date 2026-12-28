@@ -2,6 +2,7 @@
 using Compression.Core.DiskImage;
 using Compression.Registry;
 using Compression.Registry.Streaming;
+using FileFormat.AndroidSparse;
 
 namespace FileFormat.AndroidSuper;
 
@@ -19,6 +20,8 @@ namespace FileFormat.AndroidSuper;
 /// </remarks>
 public sealed class AndroidSuperFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable,
     IArchiveModifiable, ISyntheticEntryNames {
+
+  private const string SparseExtension = ".simg";
 
   private static readonly IReadOnlySet<string> Synthetic = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SuperIni.FileName };
 
@@ -94,7 +97,7 @@ public sealed class AndroidSuperFormatDescriptor : IFormatDescriptor, IArchiveFo
   /// <summary>
   /// Builds an image from partition images named <c>name.img</c> and, optionally, a
   /// <c>metadata.ini</c> as extracted; without one, <c>lpmake</c>'s usual parameters and a device of
-  /// the size its <c>--device-size auto</c> gives.
+  /// the size its <c>--device-size auto</c> gives. Android sparse images are expanded, and may be named <c>name.simg</c>.
   /// </summary>
   public void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options) => Create(output, Sources(inputs));
 
@@ -150,7 +153,7 @@ public sealed class AndroidSuperFormatDescriptor : IFormatDescriptor, IArchiveFo
   /// <summary>
   /// Adds partitions, or replaces those of the same name keeping their group and attributes. A
   /// <c>metadata.ini</c> among the inputs sets group and attributes of the partitions added with it.
-  /// Nothing is written unless everything fits.
+  /// Android sparse images are expanded. Nothing is written unless everything fits and is sound.
   /// </summary>
   public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
     var (image, metadata) = OpenForEdit(archive);
@@ -258,21 +261,29 @@ public sealed class AndroidSuperFormatDescriptor : IFormatDescriptor, IArchiveFo
     return SuperIni.Parse(data);
   }
 
-  private static string PartitionName(string entryName)
-    => entryName.EndsWith(SuperImage.Extension, StringComparison.OrdinalIgnoreCase) ? entryName[..^SuperImage.Extension.Length] : entryName;
+  private static string PartitionName(string entryName) => PartitionName(entryName, SuperImage.Extension);
 
+  private static string PartitionName(string entryName, string otherExtension)
+    => new[] { SuperImage.Extension, otherExtension }.FirstOrDefault(e => entryName.EndsWith(e, StringComparison.OrdinalIgnoreCase)) is { } extension
+      ? entryName[..^extension.Length]
+      : entryName;
+
+  /// <summary>The partitions the inputs make. A sparse image counts as the image it expands to, as for <c>lpmake</c> and <c>lpadd</c>.</summary>
   private static List<(string Name, FilePayload Data)> NamedParts(List<(string Name, FilePayload Data)> sources) {
-    var parts = sources.ConvertAll(s => (Name: SuperIni.CheckedName(PartitionName(s.Name)), s.Data));
-    if (parts.GroupBy(p => p.Name).FirstOrDefault(g => g.Count() > 1) is { } twice)
-      throw new ArgumentException($"Android super: there are two inputs for partition '{twice.Key}'.");
-    var magic = new byte[4];
-    foreach (var (name, data) in parts.Where(p => p.Data.Size >= magic.Length)) {
-      using var stream = data.Open();
-      stream.ReadExactly(magic);
-      if (magic is [0x3A, 0xFF, 0x26, 0xED])
-        throw new ArgumentException($"Android super: '{name}' is an Android sparse image; a partition holds the expanded one (image.raw of the AndroidSparse format, or simg2img).");
+    var parts = sources.ConvertAll(source => Expanded(source) is { } image
+      ? (Name: SuperIni.CheckedName(PartitionName(source.Name, SparseExtension)), Data: image)
+      : (Name: SuperIni.CheckedName(PartitionName(source.Name)), source.Data));
+    return parts.GroupBy(p => p.Name).FirstOrDefault(g => g.Count() > 1) is { } twice
+      ? throw new ArgumentException($"Android super: there are two inputs for partition '{twice.Key}'.")
+      : parts;
+  }
+
+  private static FilePayload? Expanded((string Name, FilePayload Data) source) {
+    try {
+      return AndroidSparseImage.TryExpand(source.Data);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+      throw new ArgumentException($"Android super: '{source.Name}' cannot be used. {e.Message}", e);
     }
-    return parts;
   }
 
   /// <summary>Copies <paramref name="length"/> bytes; zeros follow where the source ends.</summary>
