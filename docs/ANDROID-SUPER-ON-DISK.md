@@ -90,12 +90,18 @@ partition differently from slot 0, that version is listed as `slot<N>/<name>.img
   size the metadata states. Such sets are read only.
 - Slot-suffixed names are read from the definition; `lpmake` no longer writes them, so no image made by it proves that part.
 - Android sparse images (`simg`) are a container of their own, described below; `lpmake -S` output opens through `AndroidSparse`.
+- A partition image may be a sparse image, told by its content; the partition gets the image it expands to, holes as
+  zeros, and its size. `lpmake -i` and `lpadd` do the same, and the results are equal. `name.simg` then names the
+  partition `name`, like `name.img`.
+- A damaged sparse image, or one of another major version, is refused before anything is written. `lpmake` refuses a cut
+  one too; `lpadd` puts the cut sparse file itself into the partition. The CRC may follow either rule given below, so
+  `ext2simg -c` images are taken, which `lpmake` refuses.
 
 ## Android sparse images
 
 The form `fastboot` flashes and factory images ship large partitions in (`AndroidSparse`). Our code is converted from
 AOSP `libsparse` (Apache-2.0; attribution in
-`Compression.Lib/FileFormats/FileFormat.AndroidSparse/THIRD-PARTY-NOTICE.libsparse.txt`), whose `sparse_format.h` is the
+`Hawkynt.FileFormats.FileSystems/FileFormats/FileFormat.AndroidSparse/THIRD-PARTY-NOTICE.libsparse.txt`), whose `sparse_format.h` is the
 normative text. `img2simg`, `simg2img` and `ext2simg` (android-tools 37.0.1) are the oracles. All integers are
 little-endian.
 
