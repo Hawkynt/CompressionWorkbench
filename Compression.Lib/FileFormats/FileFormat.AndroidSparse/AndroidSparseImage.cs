@@ -10,7 +10,7 @@ namespace FileFormat.AndroidSparse;
 /// </summary>
 /// <remarks>
 /// The checks are those of libsparse's <c>sparse_read.cpp</c>. Where libsparse gives up on a damaged chunk, the
-/// chunks before it stay readable and <see cref="IsComplete"/> is false.
+/// chunks before it stay readable and <see cref="Damage"/> says what is wrong.
 /// </remarks>
 internal sealed class AndroidSparseImage {
 
@@ -32,69 +32,79 @@ internal sealed class AndroidSparseImage {
   /// <summary>Length of the expanded image, as far as it can be read.</summary>
   public long Length { get; private set; }
 
-  /// <summary>Whether every chunk was sound and together they make the size the header states.</summary>
-  public bool IsComplete { get; }
+  /// <summary>What is wrong, or null when every chunk is sound and together they make the size the header states.</summary>
+  public string? Damage { get; }
 
   /// <summary>Reads the chunk map of <paramref name="file"/>, which has to stay open while the image is used.</summary>
-  /// <exception cref="InvalidDataException">The header is not one of a sparse image we know.</exception>
+  /// <exception cref="InvalidDataException">The header is not one of a sparse image.</exception>
+  /// <exception cref="NotSupportedException">The image is of a major version we do not know.</exception>
   public AndroidSparseImage(Stream file) {
     ArgumentNullException.ThrowIfNull(file);
     this._file = file;
     Span<byte> buffer = stackalloc byte[AndroidSparseConstants.FileHeaderSize];
     file.Position = 0;
     this.Header = AndroidSparseHeader.Parse(buffer[..file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false)]);
-    this.IsComplete = this.ReadChunks() && this.Length == this.Header.ExpandedLength;
+    this.Damage = this.ReadChunks()
+      ?? (this.Length == this.Header.ExpandedLength ? null : $"its chunks make {this.Length} bytes, its header states {this.Header.ExpandedLength}");
   }
 
-  private bool ReadChunks() {
+  /// <summary>Reads chunks up to the first damaged one, and says what is wrong with that.</summary>
+  private string? ReadChunks() {
     Span<byte> buffer = stackalloc byte[AndroidSparseConstants.ChunkHeaderSize];
     var blocksLeft = this.Header.TotalBlocks;
     long position = this.Header.FileHeaderSize;
     for (var chunk = 0u; chunk < this.Header.TotalChunks; ++chunk) {
       if (!TryRead(position, buffer))
-        return false;
+        return CutShort(chunk);
       var type = BinaryPrimitives.ReadUInt16LittleEndian(buffer);
       var blocks = BinaryPrimitives.ReadUInt32LittleEndian(buffer[4..]);
       var payload = BinaryPrimitives.ReadUInt32LittleEndian(buffer[8..]) - (long)this.Header.ChunkHeaderSize;
       position += this.Header.ChunkHeaderSize;
       if (payload < 0)
-        return false;
+        return WrongSize(chunk);
 
       if (type is AndroidSparseConstants.ChunkTypeRaw or AndroidSparseConstants.ChunkTypeFill or AndroidSparseConstants.ChunkTypeDontCare) {
         if (blocks > blocksLeft)
-          return false;
+          return $"chunk {chunk} goes beyond the size the header states";
         blocksLeft -= blocks;
       }
       var length = blocks * (long)this.Header.BlockSize;
       switch (type) {
         case AndroidSparseConstants.ChunkTypeRaw:
           if (payload != length)
-            return false;
+            return WrongSize(chunk);
           var available = Math.Clamp(this._file.Length - position, 0, length);
           this.Append(available, position, 0);
           if (available < length)
-            return false;
+            return CutShort(chunk);
           break;
         case AndroidSparseConstants.ChunkTypeFill:
-          if (payload != sizeof(uint) || !TryRead(position, buffer[..sizeof(uint)]))
-            return false;
+          if (payload != sizeof(uint))
+            return WrongSize(chunk);
+          if (!TryRead(position, buffer[..sizeof(uint)]))
+            return CutShort(chunk);
           this.Append(length, -1, BinaryPrimitives.ReadUInt32LittleEndian(buffer));
           break;
         case AndroidSparseConstants.ChunkTypeDontCare:
           if (payload != 0)
-            return false;
+            return WrongSize(chunk);
           this.Append(length, -1, 0, isHole: true);
           break;
         case AndroidSparseConstants.ChunkTypeCrc32:
-          if (payload != sizeof(uint) || !TryRead(position, buffer[..sizeof(uint)]))
-            return false;
+          if (payload != sizeof(uint))
+            return WrongSize(chunk);
+          if (!TryRead(position, buffer[..sizeof(uint)]))
+            return CutShort(chunk);
           this._checksums.Add((this._extents.Count, BinaryPrimitives.ReadUInt32LittleEndian(buffer)));
           break;
         // A chunk of an unknown type has no blocks.
       }
       position += payload;
     }
-    return true;
+    return null;
+
+    static string CutShort(uint chunk) => $"the file ends in chunk {chunk}";
+    static string WrongSize(uint chunk) => $"chunk {chunk} has an impossible size";
 
     bool TryRead(long at, Span<byte> target) {
       if (at > this._file.Length - target.Length)

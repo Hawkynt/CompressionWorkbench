@@ -268,19 +268,73 @@ public sealed class AndroidSparseTests {
     yield return new TestCaseData((byte[])[.. good, .. Chunk(DontCare, 2, 0)], 3 * Block).SetArgDisplayNames("fewer blocks than the image");
   }
 
-  /// <summary>A damaged image gives what lies before the damage, and says so.</summary>
+  /// <summary>A damaged image gives what lies before the damage, and is reported.</summary>
   [TestCaseSource(nameof(Damaged))]
   public void Damaged_GivesWhatLiesBeforeTheDamage(byte[] bytes, int length) {
     using var simg = new MemoryStream(bytes);
-    Descriptor.Extract(simg, this._dir, null, null);
+    var error = Assert.Throws<InvalidDataException>(() => Descriptor.Extract(simg, this._dir, null, null));
     var image = File.ReadAllBytes(Path.Combine(this._dir, "image.raw"));
     Assert.Multiple(() => {
+      Assert.That(error!.Message, Does.Contain("image.raw"));
       Assert.That(image, Has.Length.EqualTo(length));
       Assert.That(image[..Block], Is.EqualTo(Data(0)));
       Assert.That(Metadata(simg), Does.Contain("valid=1\n").And.Contain("parse_status=partial\n"));
       Assert.That(Descriptor.List(simg, null)[1].OriginalSize, Is.EqualTo(length));
     });
   }
+
+  /// <summary>metadata.ini is sound whatever the image is, and says what is wrong.</summary>
+  [Test]
+  public void Damaged_MetadataAlone_IsNoError() {
+    using var simg = new MemoryStream(Vector("fills")[..5000]);
+    Assert.DoesNotThrow(() => Descriptor.Extract(simg, this._dir, null, ["metadata.ini"]));
+    Assert.That(File.ReadAllText(Path.Combine(this._dir, "metadata.ini")), Does.Contain("parse_status=partial\n"));
+  }
+
+  private Compression.Lib.ArchiveTestResult Test(byte[] image) {
+    var path = Path.Combine(this._dir, "tested.simg");
+    File.WriteAllBytes(path, image);
+    return Compression.Lib.ArchiveOperations.TestDetailed(path, null);
+  }
+
+  /// <summary>The verdicts of simg2img, see ReferenceVectors/README.md.</summary>
+  [TestCase("ext4", 10)]
+  [TestCase("ext4", 28)]
+  [TestCase("ext4", 34)]
+  [TestCase("ext4", 5000)]
+  [TestCase("ext4", -16)]
+  [TestCase("ext4", -4)]
+  [TestCase("ext4", -1)]
+  [TestCase("fills", 10)]
+  [TestCase("fills", 28)]
+  [TestCase("fills", 34)]
+  [TestCase("fills", 5000)]
+  [TestCase("fills", -16)]
+  [TestCase("fills", -4)]
+  [TestCase("fills", -1)]
+  public void ArchiveTest_CutShort_IsCorrupt(string vector, int length) {
+    var bytes = Vector(vector);
+    Assert.That(this.Test(bytes[..(length < 0 ? bytes.Length + length : length)]), Is.EqualTo(Compression.Lib.ArchiveTestResult.Corrupt));
+  }
+
+  [TestCase(16, 2, Compression.Lib.ArchiveTestResult.Corrupt, TestName = "ArchiveTest_FewerBlocksThanStated_IsCorrupt")]
+  [TestCase(16, -1, Compression.Lib.ArchiveTestResult.Corrupt, TestName = "ArchiveTest_MoreBlocksThanStated_IsCorrupt")]
+  [TestCase(20, -1, Compression.Lib.ArchiveTestResult.Ok, TestName = "ArchiveTest_WithoutItsCrcChunk_IsOk")]
+  [TestCase(4, 1, Compression.Lib.ArchiveTestResult.NotTestable, TestName = "ArchiveTest_LaterMajorVersion_IsNotTestable")]
+  public void ArchiveTest_ChangedHeader(int at, int change, Compression.Lib.ArchiveTestResult expected) {
+    var bytes = Vector("fills");
+    bytes[at] = (byte)(bytes[at] + change);
+    Assert.That(this.Test(bytes), Is.EqualTo(expected));
+  }
+
+  [Test]
+  public void ArchiveTest_BytesAfterTheEnd_AreOk()
+    => Assert.That(this.Test([.. Vector("fills"), .. "extra"u8]), Is.EqualTo(Compression.Lib.ArchiveTestResult.Ok));
+
+  /// <summary>img2simg makes one of an empty file.</summary>
+  [Test]
+  public void ArchiveTest_NoBlocks_IsOk()
+    => Assert.That(this.Test(Create(("empty.raw", []))), Is.EqualTo(Compression.Lib.ArchiveTestResult.Ok));
 
   // ── CRC32 chunks ─────────────────────────────────────────────────────
 
@@ -354,9 +408,9 @@ public sealed class AndroidSparseTests {
   }
 
   [TestCaseSource(nameof(Unreadable))]
-  public void Unreadable_ListsOnlyMetadata(byte[] bytes) {
+  public void Unreadable_GivesOnlyMetadata(byte[] bytes) {
     using var simg = new MemoryStream(bytes);
-    Descriptor.Extract(simg, this._dir, null, null);
+    Assert.That(() => Descriptor.Extract(simg, this._dir, null, null), Throws.InstanceOf<InvalidDataException>().Or.InstanceOf<NotSupportedException>());
     Assert.Multiple(() => {
       Assert.That(Directory.GetFiles(this._dir).Select(Path.GetFileName), Is.EqualTo(new[] { "metadata.ini" }));
       Assert.That(File.ReadAllText(Path.Combine(this._dir, "metadata.ini")), Does.Contain("valid=0\n").And.Contain("parse_status=partial\n"));
