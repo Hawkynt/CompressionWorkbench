@@ -65,14 +65,14 @@ public sealed class GenericSuffixDetectionTests {
   }
 
   [Test, Category("EdgeCase")]
-  public void GivenNoiseBehindBin_WhenDetected_ThenTheSuffixClaimantStays() {
+  public void GivenNoiseBehindBin_WhenDetected_ThenNoFormatClaimsIt() {
     var path = Path.Combine(this._dir, "noise.bin");
     var noise = new byte[4096];
     new Random(7).NextBytes(noise);
     noise[0] = 0x00; // no accidental signature at the very start
     File.WriteAllBytes(path, noise);
 
-    Assert.That(Det.Detect(path), Is.EqualTo(Det.DetectByExtension(path)));
+    Assert.That(Det.Detect(path), Is.EqualTo(Det.Format.Unknown));
   }
 
   [Test, Category("EdgeCase")]

@@ -341,10 +341,27 @@ public static partial class FormatDetector {
       if (chosen != Format.Unknown) return chosen;
     }
 
+    // ".bin" names any binary file. BIN/CUE is its first claimant and has no signature, so without
+    // this check every unrecognised ".bin" was listed as an empty disc. A path without content yet
+    // (a Create target) still resolves to BIN/CUE below.
+    if (singleExt == ".bin" && File.Exists(path) && new FileInfo(path).Length > 0)
+      return IsCdImage(path) ? Format.BinCue : Format.Unknown;
+
     if (!string.IsNullOrEmpty(singleExt) && FormatDetector._extToFormat!.TryGetValue(singleExt, out var format))
       return format;
 
     return Format.Unknown;
+  }
+
+  private static bool IsCdImage(string path) {
+    try {
+      using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+      return FileFormat.BinCue.BinCueReader.IsCdImage(fs);
+    } catch (IOException) {
+      return false;
+    } catch (UnauthorizedAccessException) {
+      return false;
+    }
   }
 
   private static Format DetectArOrDeb(string lower)
@@ -796,6 +813,13 @@ public static partial class FormatDetector {
     var byExt = DetectByExtension(path);
     if (byExt != Format.Unknown)
       return GenericSuffixes.Contains(Path.GetExtension(path)) ? ClearSignatureBehindGenericSuffix(path, byExt) : byExt;
+
+    // The ".bin" is no CD image and matched no signature of a claimant. The scan below also takes
+    // one-byte hints, which arbitrary data meets by chance, so only a clear signature counts here.
+    if (Path.GetExtension(path).Equals(".bin", StringComparison.OrdinalIgnoreCase)) {
+      var (byContent, confidence) = BestMagic(ReadHeader(path));
+      return confidence >= ContentOverridesGenericSuffix ? byContent : Format.Unknown;
+    }
 
     // No extension, or one nobody claims: a disk image named "sda", "disk" or "backup.001" is
     // still recognisable by its partition table or its optical volume descriptors. Superblock
