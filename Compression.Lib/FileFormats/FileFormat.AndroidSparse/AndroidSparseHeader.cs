@@ -27,7 +27,8 @@ internal readonly record struct AndroidSparseHeader(
   public long ExpandedLength => (long)this.TotalBlocks * this.BlockSize;
 
   /// <summary>Reads a header and refuses what libsparse refuses, except an image of no blocks, which <c>img2simg</c> writes for an empty file.</summary>
-  /// <exception cref="InvalidDataException">The header is short, or not one of a sparse image of major version 1.</exception>
+  /// <exception cref="InvalidDataException">The header is short, or not one of a sparse image.</exception>
+  /// <exception cref="NotSupportedException">The major version is not 1.</exception>
   public static AndroidSparseHeader Parse(ReadOnlySpan<byte> data) {
     if (data.Length < AndroidSparseConstants.FileHeaderSize)
       throw new InvalidDataException("Android sparse: the header is cut short.");
@@ -44,7 +45,7 @@ internal readonly record struct AndroidSparseHeader(
     if (header.Magic != AndroidSparseConstants.Magic)
       throw new InvalidDataException("Android sparse: the magic number is missing.");
     if (header.MajorVersion != AndroidSparseConstants.MajorVersion)
-      throw new InvalidDataException($"Android sparse: major version {header.MajorVersion} is unknown.");
+      throw new NotSupportedException($"Android sparse: major version {header.MajorVersion} is unknown.");
     if (header.FileHeaderSize < AndroidSparseConstants.FileHeaderSize || header.ChunkHeaderSize < AndroidSparseConstants.ChunkHeaderSize)
       throw new InvalidDataException("Android sparse: a header size is too small.");
     if (header.BlockSize == 0 || header.BlockSize % 4 != 0 || (ulong)header.TotalBlocks * header.BlockSize > long.MaxValue)

@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using Compression.Core.DiskImage;
 using Compression.Registry;
@@ -21,8 +22,8 @@ namespace FileFormat.AndroidSparse;
 /// <c>image.raw</c> plus a <c>metadata.ini</c> describing the geometry.
 /// <see cref="Create"/> equals <c>img2simg</c> byte for byte. Contents are streamed, so
 /// neither side is limited by memory. A damaged image gives what lies before the damage
-/// and <c>parse_status=partial</c>; contents that a CRC32 chunk contradicts are extracted and then
-/// reported.</para>
+/// and <c>parse_status=partial</c>, contents that a CRC32 chunk contradicts are extracted whole;
+/// either is then reported.</para>
 ///
 /// <para>Specification: <c>docs/ANDROID-SUPER-ON-DISK.md</c>, "Android sparse images".</para>
 ///
@@ -104,19 +105,27 @@ public sealed class AndroidSparseFormatDescriptor : IFormatDescriptor, IArchiveF
   /// <summary>
   /// Expands the image.
   /// </summary>
-  /// <exception cref="InvalidDataException">A CRC32 chunk does not match; everything is written all the same.</exception>
+  /// <exception cref="InvalidDataException">The image is damaged or a CRC32 chunk does not match; what can be read is written all the same.</exception>
+  /// <exception cref="NotSupportedException">The image is of a major version we do not know; only <c>metadata.ini</c> is written.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    var image = TryOpen(stream);
+    var image = TryOpen(stream, out var error);
     if (Wants(files, MetadataName))
       WriteFile(outputDir, MetadataName, RenderMetadata(image));
-    if (image is null || !Wants(files, ImageName))
+    if (!Wants(files, ImageName))
       return;
+    if (image is null) {
+      ExceptionDispatchInfo.Throw(error!);
+      return;
+    }
     using var target = CreateEntryFile(outputDir, ImageName);
-    if (!image.CopyTo(target))
+    var sound = image.CopyTo(target);
+    if (image.Damage is { } damage)
+      throw new InvalidDataException($"Android sparse: {ImageName} is written as far as it can be read; the image is damaged: {damage}.");
+    if (!sound)
       throw new InvalidDataException($"Android sparse: {ImageName} is written, but its contents do not match the image's CRC-32; a part of them is damaged.");
   }
 
-  /// <summary>Opens an entry in place; the expanded image is a seekable view of the container. CRC32 chunks are not checked.</summary>
+  /// <summary>Opens an entry in place; the expanded image is a seekable view of the container. Damage is not reported and CRC32 chunks are not checked.</summary>
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentException.ThrowIfNullOrWhiteSpace(entryName);
     var image = TryOpen(archive);
@@ -165,10 +174,14 @@ public sealed class AndroidSparseFormatDescriptor : IFormatDescriptor, IArchiveF
     return null;
   }
 
-  private static AndroidSparseImage? TryOpen(Stream stream) {
+  private static AndroidSparseImage? TryOpen(Stream stream) => TryOpen(stream, out _);
+
+  private static AndroidSparseImage? TryOpen(Stream stream, out Exception? error) {
+    error = null;
     try {
       return new(stream);
-    } catch (InvalidDataException) {
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+      error = e;
       return null;
     }
   }
@@ -187,7 +200,7 @@ public sealed class AndroidSparseFormatDescriptor : IFormatDescriptor, IArchiveF
       total_chunks={h.TotalChunks}
       image_checksum={h.ImageChecksum}
       expanded_length={image.Length}
-      parse_status={(image.IsComplete ? "ok" : "partial")}
+      parse_status={(image.Damage is null ? "ok" : "partial")}
 
       """).ReplaceLineEndings("\n"));
   }

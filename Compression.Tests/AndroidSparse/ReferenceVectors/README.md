@@ -24,3 +24,12 @@ file); the code that writes the image and its CRC is unchanged.
 | `885f6180` | a wrong value | refused |
 
 It refuses the undamaged `ext4.simg` too.
+
+What `simg2img` said about damaged copies (exit code 0 or 1):
+
+| Image | `simg2img` |
+| --- | --- |
+| `ext4.simg`, `fills.simg` cut to 10, 28, 34 or 5000 bytes, or by 16, 4 or 1 bytes at the end | refused |
+| `fills.simg` with 2 blocks more or 1 block fewer in its header | refused |
+| `fills.simg` with major version 2 | refused |
+| `fills.simg` with one chunk fewer in its header (leaves out the CRC32 chunk), or with bytes after its end | accepted |
