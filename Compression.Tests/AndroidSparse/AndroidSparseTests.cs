@@ -98,6 +98,13 @@ public sealed class AndroidSparseTests {
     return result;
   }
 
+  private static byte[] Vector(string name) {
+    using var file = typeof(AndroidSparseTests).Assembly.GetManifestResourceStream($"AndroidSparseVectors.{name}.simg.gz")
+      ?? throw new FileNotFoundException(name);
+    using var gzip = new GZipStream(file, CompressionMode.Decompress);
+    return Bytes(gzip);
+  }
+
   private static Stream Open(Stream image, string name) => ((IArchiveFormatOperations)Descriptor).OpenEntry(image, name, null);
   private static string Metadata(Stream image) => Encoding.UTF8.GetString(Bytes(Open(image, "metadata.ini")));
 
@@ -200,8 +207,7 @@ public sealed class AndroidSparseTests {
   /// <summary>ext2simg's image: data, skipped blocks and a CRC32 chunk.</summary>
   [Test]
   public void Extract_Ext2SimgImage_EqualsSimg2Img() {
-    using var file = typeof(AndroidSparseTests).Assembly.GetManifestResourceStream("AndroidSparseVectors.ext4.simg.gz")!;
-    using var simg = new MemoryStream(Bytes(new GZipStream(file, CompressionMode.Decompress)));
+    using var simg = new MemoryStream(Vector("ext4"));
     Descriptor.Extract(simg, this._dir, null, null);
     using var image = File.OpenRead(Path.Combine(this._dir, "image.raw"));
     Assert.Multiple(() => {
@@ -258,6 +264,7 @@ public sealed class AndroidSparseTests {
     yield return new TestCaseData((byte[])[.. good, .. Chunk(Fill, 3, 4), 1, 2], Block).SetArgDisplayNames("fill value cut short");
     yield return new TestCaseData((byte[])[.. good, .. Chunk(Fill, uint.MaxValue, 4), 1, 2, 3, 4], Block).SetArgDisplayNames("more blocks than the image");
     yield return new TestCaseData((byte[])[.. good, .. Chunk(Raw, 3, Block), .. Data(1)], Block).SetArgDisplayNames("sizes that disagree");
+    yield return new TestCaseData((byte[])[.. Header(1, 2), .. good[28..], .. Chunk(0xCAC4, 0, 8), .. new byte[8]], Block).SetArgDisplayNames("a CRC of the wrong size");
     yield return new TestCaseData((byte[])[.. good, .. Chunk(DontCare, 2, 0)], 3 * Block).SetArgDisplayNames("fewer blocks than the image");
   }
 
@@ -272,6 +279,71 @@ public sealed class AndroidSparseTests {
       Assert.That(image[..Block], Is.EqualTo(Data(0)));
       Assert.That(Metadata(simg), Does.Contain("valid=1\n").And.Contain("parse_status=partial\n"));
       Assert.That(Descriptor.List(simg, null)[1].OriginalSize, Is.EqualTo(length));
+    });
+  }
+
+  // ── CRC32 chunks ─────────────────────────────────────────────────────
+
+  /// <summary>A CRC32 chunk; libsparse puts one at the end.</summary>
+  private static byte[] Crc(uint value) => [.. Chunk(0xCAC4, 0, 4), .. BitConverter.GetBytes(value)];
+
+  /// <summary>libsparse's fills.simg with another CRC in its last four bytes.</summary>
+  private static byte[] Fills(uint crc) => [.. Vector("fills")[..^4], .. BitConverter.GetBytes(crc)];
+
+  /// <summary>The CRC libsparse's writer leaves, and the one its reader asks for (what lpmake accepts): they count fills and holes differently.</summary>
+  [TestCase(0xAF2D5AA3u, TestName = "Crc_AsLibsparseWritesIt_IsRight")]
+  [TestCase(0x885F6181u, TestName = "Crc_AsLibsparseReadsIt_IsRight")]
+  public void Crc_OfEitherRule_IsRight(uint crc) {
+    using var simg = new MemoryStream(Fills(crc));
+    Assert.DoesNotThrow(() => Descriptor.Extract(simg, this._dir, null, null));
+    byte[] text = [.. Enumerable.Range(0, Block).Select(i => (byte)"libsparse "[i % 10])];
+    Assert.That(File.ReadAllBytes(Path.Combine(this._dir, "image.raw")).AsSpan().SequenceEqual(
+      (byte[])[.. text, .. Enumerable.Repeat((byte)0xA5, 3 * Block), .. new byte[4 * Block], .. text]), Is.True);
+  }
+
+  [Test]
+  public void Crc_VectorHoldsWhatTheWriterLeft() => Assert.That(Fills(0xAF2D5AA3), Is.EqualTo(Vector("fills")));
+
+  /// <summary>The image is written all the same: damage in one block leaves the others worth having.</summary>
+  [TestCase("ext4", 5000)]
+  [TestCase("fills", 100)]
+  [TestCase("fills", 28 + 12 + Block + 12, TestName = "Crc_DamagedFillWord_IsReported")]
+  public void Crc_DamagedContents_AreReported(string vector, int at) {
+    var bytes = Vector(vector);
+    bytes[at] ^= 1;
+    using var simg = new MemoryStream(bytes);
+    var error = Assert.Throws<InvalidDataException>(() => Descriptor.Extract(simg, this._dir, null, null));
+    Assert.That(error!.Message, Does.Contain("CRC-32"));
+    Assert.That(new FileInfo(Path.Combine(this._dir, "image.raw")).Length, Is.EqualTo(Descriptor.List(simg, null)[1].OriginalSize));
+  }
+
+  /// <summary>Each CRC32 chunk covers the image so far.</summary>
+  [TestCase(0u, true)]
+  [TestCase(1u, false)]
+  public void Crc_BetweenChunks_CoversWhatPrecedesIt(uint damage, bool sound) {
+    var first = System.IO.Hashing.Crc32.HashToUInt32(Data(0));
+    var both = System.IO.Hashing.Crc32.HashToUInt32([.. Data(0), .. Data(1)]);
+    using var simg = new MemoryStream([.. Header(2, 4), .. Chunk(Raw, 1, Block), .. Data(0), .. Crc(first ^ damage), .. Chunk(Raw, 1, Block), .. Data(1), .. Crc(both)]);
+    Assert.That(() => Descriptor.Extract(simg, this._dir, null, null), sound ? Throws.Nothing : Throws.InstanceOf<InvalidDataException>());
+  }
+
+  /// <summary>The CRC of 15 TiB of hole is worked out, not read.</summary>
+  [Test, CancelAfter(20_000)]
+  public void Crc_OfAHugeHole_TakesNoTime() {
+    using var simg = new MemoryStream([.. Header(0xF0000000, 2), .. Chunk(DontCare, 0xF0000000, 0), .. Crc(1)]);
+    Assert.That(new AndroidSparseImage(simg).CopyTo(Stream.Null), Is.False);
+  }
+
+  [Test]
+  public void ArchiveTest_SeesTheDamage() {
+    string good = Path.Combine(this._dir, "good.simg"), bad = Path.Combine(this._dir, "bad.simg");
+    var bytes = Vector("ext4");
+    File.WriteAllBytes(good, bytes);
+    bytes[5000] ^= 1;
+    File.WriteAllBytes(bad, bytes);
+    Assert.Multiple(() => {
+      Assert.That(Compression.Lib.ArchiveOperations.TestDetailed(good, null), Is.EqualTo(Compression.Lib.ArchiveTestResult.Ok));
+      Assert.That(Compression.Lib.ArchiveOperations.TestDetailed(bad, null), Is.EqualTo(Compression.Lib.ArchiveTestResult.Corrupt));
     });
   }
 

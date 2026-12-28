@@ -21,7 +21,8 @@ namespace FileFormat.AndroidSparse;
 /// <c>image.raw</c> plus a <c>metadata.ini</c> describing the geometry.
 /// <see cref="Create"/> equals <c>img2simg</c> byte for byte. Contents are streamed, so
 /// neither side is limited by memory. A damaged image gives what lies before the damage
-/// and <c>parse_status=partial</c>.</para>
+/// and <c>parse_status=partial</c>; contents that a CRC32 chunk contradicts are extracted and then
+/// reported.</para>
 ///
 /// <para>Specification: <c>docs/ANDROID-SUPER-ON-DISK.md</c>, "Android sparse images".</para>
 ///
@@ -101,8 +102,9 @@ public sealed class AndroidSparseFormatDescriptor : IFormatDescriptor, IArchiveF
   }
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Expands the image.
   /// </summary>
+  /// <exception cref="InvalidDataException">A CRC32 chunk does not match; everything is written all the same.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     var image = TryOpen(stream);
     if (Wants(files, MetadataName))
@@ -110,10 +112,11 @@ public sealed class AndroidSparseFormatDescriptor : IFormatDescriptor, IArchiveF
     if (image is null || !Wants(files, ImageName))
       return;
     using var target = CreateEntryFile(outputDir, ImageName);
-    image.CopyTo(target);
+    if (!image.CopyTo(target))
+      throw new InvalidDataException($"Android sparse: {ImageName} is written, but its contents do not match the image's CRC-32; a part of them is damaged.");
   }
 
-  /// <summary>Opens an entry in place; the expanded image is a seekable view of the container.</summary>
+  /// <summary>Opens an entry in place; the expanded image is a seekable view of the container. CRC32 chunks are not checked.</summary>
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentException.ThrowIfNullOrWhiteSpace(entryName);
     var image = TryOpen(archive);

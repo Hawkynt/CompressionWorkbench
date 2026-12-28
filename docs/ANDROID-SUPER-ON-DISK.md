@@ -117,11 +117,17 @@ header (4). The blocks of all chunks add up to the header's.
 | `0xCAC1` RAW | blocks × block size | the data |
 | `0xCAC2` FILL | 4 bytes | the 4 bytes repeated |
 | `0xCAC3` DONT_CARE | none | zeros in a file; flashing leaves what the partition held |
-| `0xCAC4` CRC32 | 4 bytes | nothing; the CRC-32 of the image so far |
+| `0xCAC4` CRC32 | 4 bytes | nothing; the CRC-32 (IEEE 802.3) of the image so far, see below |
 
 - The size field allows a RAW chunk of almost 4 GiB. Current libsparse splits data and fills at 64 MiB; earlier
   versions did not.
 - `img2simg` writes a block that repeats one 32-bit word as FILL, zeros too, and everything else as RAW. A partial last
   block is always RAW and padded with zeros, so the expanded image is a multiple of the block size.
 - `simg2img` stops at a damaged chunk with an error. Ours gives what lies before it and `parse_status=partial`.
-- Ours does not check CRC32 chunks; neither does `simg2img`.
+- libsparse has two rules for the CRC. Its reader follows `sparse_format.h`: the CRC is that of the expanded image, holes
+  as zeros. Its writer leaves holes out and counts one block of each FILL chunk, however many it covers. So `lpmake -i`,
+  which checks, refuses undamaged images of `ext2simg -c`; `simg2img` does not check
+  (`Compression.Tests/AndroidSparse/ReferenceVectors/README.md` has the measurements).
+- Ours takes a CRC of either rule. With any other one the image is still extracted, then the damage is reported, and
+  testing the archive fails. Listing it, or opening `image.raw` in place, does not check.
+- A CRC32 chunk whose data is not 4 bytes long is damage, as in libsparse.
