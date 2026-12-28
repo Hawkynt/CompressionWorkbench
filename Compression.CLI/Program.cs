@@ -2903,9 +2903,33 @@ var root = new RootCommand("""
   listCmd, extractCmd, createCmd, testCmd, repairCmd, addCmd, removeCmd, replaceCmd, infoCmd, inspectCmd, convertCmd, optimizeCmd, compressCmd, canonicalizeCmd, repackCmd, sortEntriesCmd, maintenanceCmd, bestfitCmd, benchCmd, formatsCmd, analyzeCmd, autoExtractCmd, batchCmd, suggestCmd, toolCmd, reverseCmd, carveCmd, visualizeCmd, defragCmd, scrambleCmd, placeCmd, shrinkCmd, wipeCmd, compactCmd, reconfigureCmd, deployCmd, convertClustersCmd, resizeCmd2, convertArchiveCmd, convertFsCmd, dedupCmd, sparsifyCmd, densifyCmd, partitionCmd
 };
 
-return root.Parse(args).Invoke();
+try {
+  return root.Parse(args).Invoke(new() { EnableDefaultExceptionHandler = false });
+} catch (Exception ex) {
+  return ReportFailure(ex);
+}
 
 // ── Utility functions ────────────────────────────────────────────────
+
+// The one place for whatever a command did not handle itself: one line on standard error, the stack
+// trace only with CWB_STACKTRACE=1. Returns the exit code.
+static int ReportFailure(Exception error) {
+  var cause = error;
+  while (cause is AggregateException { InnerException: { } inner })
+    cause = inner;
+  if (cause is OperationCanceledException)
+    return 1;
+
+  // An exception type that commands throw on purpose carries a message meant for the user; any
+  // other one is a defect or damage no reader checked for, and its type is part of the information.
+  var isExpected = cause is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException;
+  var message = string.Join(' ', cause.Message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+  Console.WriteLine(); // ends the "Extracting x..." line
+  Console.Error.WriteLine($"FAILED: {(isExpected ? "" : cause.GetType().Name + ": ")}{message}");
+  if (Environment.GetEnvironmentVariable("CWB_STACKTRACE") == "1")
+    Console.Error.WriteLine(error);
+  return cause is ArchivePasswordException ? 3 : 1;
+}
 
 static int RunMaintenance(string verb, FileInfo input, FileInfo? output, Func<string, string, MaintenanceResult> run) {
   if (!input.Exists) { Console.Error.WriteLine($"File not found: {input.FullName}"); return 1; }

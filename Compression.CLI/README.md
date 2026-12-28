@@ -94,6 +94,21 @@ are defined once in [`docs/ARCHIVE-MODEL.md`](../docs/ARCHIVE-MODEL.md). Each is
 refuses (exit code 2, file untouched); which formats offer which is recorded in the package
 READMEs and printed by `cwb maintenance <file>`.
 
+## Errors and exit codes
+
+A command that fails names the reason on standard error, without a stack trace, and ends with a
+non-zero exit code (`test` prints its verdict on standard output):
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Done |
+| `1` | Failed: a missing or damaged file, an unsupported format, an I/O error |
+| `2` | Refused or not applicable, file untouched (maintenance operations, `test` without a verifier, `repair` without a recovery record) |
+| `3` | The archive is encrypted and the password is missing or wrong |
+
+With the environment variable `CWB_STACKTRACE=1` an error the command did not expect is followed by
+the full exception and its stack trace, for a bug report.
+
 ## Examples
 
 ```bash
