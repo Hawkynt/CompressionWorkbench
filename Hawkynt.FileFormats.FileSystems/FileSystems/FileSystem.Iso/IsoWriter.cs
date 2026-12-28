@@ -77,6 +77,26 @@ public sealed class IsoWriter {
   public string ApplicationIdentifier { get; set; } = "";
 
   /// <summary>
+  /// The image's time, stored in UTC (an unspecified kind counts as UTC): creation and
+  /// modification of the volume (ECMA-119 8.4.26), and the time of every directory record and
+  /// Rock Ridge TF entry whose object was given none of its own. Null, the default, takes the
+  /// clock once when a build starts. The same inputs with the same time give the same image.
+  /// </summary>
+  /// <exception cref="ArgumentOutOfRangeException">The year is outside 1900 to 2155, which a directory record (ECMA-119 9.1.5) cannot hold.</exception>
+  public DateTime? CreationTime {
+    get;
+    set {
+      var utc = value is { Kind: DateTimeKind.Unspecified } t ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : value?.ToUniversalTime();
+      if (utc is { Year: < 1900 or > 2155 })
+        throw new ArgumentOutOfRangeException(nameof(value), value, "ISO 9660 holds years from 1900 to 2155.");
+      field = utc;
+    }
+  }
+
+  /// <summary>The one time the running build stamps, see <see cref="CreationTime"/>.</summary>
+  private DateTime _buildTime;
+
+  /// <summary>
   /// Adds a file to the image. The name may contain '/' path separators, in
   /// which case the intermediate segments are created as directories.
   /// </summary>
@@ -198,7 +218,7 @@ public sealed class IsoWriter {
     public string RrName = "";              // Rock Ridge name (the real one)
     public string Path = "";
     public int? Mode;
-    public DateTime? Modified;
+    public required DateTime Modified;
     public ContinuationArea? Continuation;  // where an NM too long for the record went
 
     // The primary tree with Rock Ridge relocation: a directory deeper than eight levels lives
@@ -221,7 +241,7 @@ public sealed class IsoWriter {
     public string RrName = "";
     public string Path = "";
     public int? Mode;
-    public DateTime? Modified;
+    public required DateTime Modified;
     public ContinuationArea? Continuation;
     /// <summary>Not written as data: its extent is the boot catalog.</summary>
     public bool IsBootCatalog;
@@ -250,6 +270,7 @@ public sealed class IsoWriter {
   /// Performs the build operation.
   /// </summary>
   public byte[] Build() {
+    this._buildTime = this.CreationTime ?? DateTime.UtcNow;
     var root = BuildTree();
 
     // Enumerate directories in breadth-first order: a node's parent always
@@ -480,8 +501,7 @@ public sealed class IsoWriter {
   /// left zero; pass 2 seeks to each file's extent byte offset and copies its
   /// bytes from the opener in 64 KB chunks. The sector tail past each file's
   /// logical size stays zero, exactly as the in-memory path leaves it. For the
-  /// same inputs (and same wall-clock second for the volatile ECMA-119
-  /// timestamps) the output is byte-for-byte identical to <see cref="Build"/>.
+  /// same inputs and the same <see cref="CreationTime"/> the output is byte-for-byte identical to <see cref="Build"/>.
   /// </summary>
   public void BuildToStreaming(Stream output) {
     ArgumentNullException.ThrowIfNull(output);
@@ -528,8 +548,8 @@ public sealed class IsoWriter {
   }
 
   private DirNode BuildTree() {
-    var root = new DirNode { Name = "" };
-    if (_meta.TryGetValue("", out var rootMeta)) (root.Mode, root.Modified) = rootMeta;
+    var root = new DirNode { Name = "", Modified = this._buildTime };
+    if (_meta.TryGetValue("", out var rootMeta)) (root.Mode, root.Modified) = (rootMeta.Mode, rootMeta.Modified ?? this._buildTime);
 
     DirNode Descend(string[] segments, int count) {
       var dir = root;
@@ -543,8 +563,9 @@ public sealed class IsoWriter {
             RrName = segments[i],
             Path = path,
             Parent = dir,
+            Modified = this._buildTime,
           };
-          if (_meta.TryGetValue(path, out var m)) (child.Mode, child.Modified) = m;
+          if (_meta.TryGetValue(path, out var m)) (child.Mode, child.Modified) = (m.Mode, m.Modified ?? this._buildTime);
           dir.Children.Add(key, child);
         }
         dir = child;
@@ -568,11 +589,12 @@ public sealed class IsoWriter {
         RrName = segments[^1],
         Path = path,
         Data = data,
+        Modified = this._buildTime,
         StreamingSize = streamingSize,
         StreamOpener = opener,
         IsBootCatalog = this.BootCatalogPath != null && Key(this.BootCatalogPath) == path,
       };
-      if (_meta.TryGetValue(path, out var m)) (node.Mode, node.Modified) = m;
+      if (_meta.TryGetValue(path, out var m)) (node.Mode, node.Modified) = (m.Mode, m.Modified ?? this._buildTime);
       dir.Files.Add(node);
     }
 
@@ -590,9 +612,10 @@ public sealed class IsoWriter {
         RrName = segments[^1],
         Path = path,
         Data = [],
+        Modified = this._buildTime,
         SymlinkTarget = target,
       };
-      if (_meta.TryGetValue(path, out var m)) (node.Mode, node.Modified) = m;
+      if (_meta.TryGetValue(path, out var m)) (node.Mode, node.Modified) = (m.Mode, m.Modified ?? this._buildTime);
       dir.Files.Add(node);
     }
 
@@ -649,7 +672,7 @@ public sealed class IsoWriter {
           continue;
         }
         if (moved == null) {
-          moved = new DirNode { Name = "RR_MOVED", RrName = "rr_moved", JolietName = "rr_moved", Path = "rr_moved", Parent = root, PrimaryParent = root };
+          moved = new DirNode { Name = "RR_MOVED", RrName = "rr_moved", JolietName = "rr_moved", Path = "rr_moved", Parent = root, PrimaryParent = root, Modified = this._buildTime };
           var taken = new HashSet<string>(root.PrimaryChildren.Select(c => c.Name).Concat(root.Files.Select(f => f.Identifier[..^2])), StringComparer.Ordinal);
           for (var n = 1; !taken.Add(moved.Name); n++) moved.Name = $"RR_MOVED~{n}";
           root.PrimaryChildren.Add(moved);
@@ -818,7 +841,7 @@ public sealed class IsoWriter {
   /// long for the 255-byte record is written to a continuation area instead, which a CE entry
   /// in the record points to (<paramref name="continuation"/>; zeros while sizing).
   /// </summary>
-  internal static byte[] RockRidgeFields(int? mode, DateTime? modified, bool isDir, string? name, int idLen, ContinuationArea? continuation) {
+  internal static byte[] RockRidgeFields(int? mode, DateTime modified, bool isDir, string? name, int idLen, ContinuationArea? continuation) {
     var su = new List<byte>(96);
     var m = (uint)(mode ?? (isDir ? 0x1ED : 0x1A4)) & 0xFFF; // 0755 / 0644
     m |= isDir ? 0x4000u : 0x8000u;
@@ -829,7 +852,7 @@ public sealed class IsoWriter {
     AddBoth(su, isDir ? 2u : 1u);
     AddBoth(su, 0);
     AddBoth(su, 0);
-    var t = (modified ?? DateTime.UtcNow).ToUniversalTime();
+    var t = modified.ToUniversalTime();
     su.AddRange("TF"u8.ToArray());
     su.Add(12);
     su.Add(1);
@@ -960,15 +983,14 @@ public sealed class IsoWriter {
     BinaryPrimitives.WriteUInt32BigEndian(image.AsSpan(off + 148), (uint)mPathLba);
 
     // Root directory record (offset 156). Single-byte 0x00 identifier.
-    WriteDirectoryRecord(image, off + 156, rootLba, rootSize, 0x02, [0]);
+    WriteDirectoryRecord(image, off + 156, rootLba, rootSize, 0x02, [0], null, this._buildTime);
 
     // ── Volume date-and-time fields (4 × 17 bytes, offsets 813..880) ─────────
     // ECMA-119 8.4.26-8.4.29: 16 ASCII digits (YYYYMMDDHHMMSShh) plus a signed
-    // GMT-offset byte. Creation and modification carry "now"; expiration and
+    // GMT-offset byte. Creation and modification carry the image's time; expiration and
     // effective are "no date specified" = sixteen ASCII '0' digits + offset 0.
-    var now = DateTime.UtcNow;
-    WriteVolumeDateTime(image, off + 813, now);   // Creation
-    WriteVolumeDateTime(image, off + 830, now);   // Modification
+    WriteVolumeDateTime(image, off + 813, this._buildTime); // Creation
+    WriteVolumeDateTime(image, off + 830, this._buildTime); // Modification
     WriteVolumeDateTime(image, off + 847, null);  // Expiration (none)
     WriteVolumeDateTime(image, off + 864, null);  // Effective (none)
 
@@ -996,7 +1018,7 @@ public sealed class IsoWriter {
 
   // ── Directory record / extent writers ─────────────────────────────────────
 
-  internal static void WriteDirectoryRecord(byte[] image, int off, int lba, int size, byte flags, byte[] identifier, byte[]? systemUse = null, DateTime? modified = null) {
+  internal static void WriteDirectoryRecord(byte[] image, int off, int lba, int size, byte flags, byte[] identifier, byte[]? systemUse, DateTime modified) {
     var idLen = identifier.Length;
     var suStart = 33 + idLen + ((idLen & 1) == 0 ? 1 : 0);
     var recLen = RecordLength(idLen, systemUse?.Length ?? 0);
@@ -1008,7 +1030,7 @@ public sealed class IsoWriter {
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(off + 10), (uint)size);
     BinaryPrimitives.WriteUInt32BigEndian(image.AsSpan(off + 14), (uint)size);
 
-    var now = (modified ?? DateTime.UtcNow).ToUniversalTime();
+    var now = modified.ToUniversalTime();
     image[off + 18] = (byte)(now.Year - 1900);
     image[off + 19] = (byte)now.Month;
     image[off + 20] = (byte)now.Day;

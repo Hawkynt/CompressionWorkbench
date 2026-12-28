@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using System.Globalization;
 using Compression.Registry;
 using Compression.Registry.Streaming;
 using static Compression.Registry.FormatHelpers;
@@ -103,6 +104,14 @@ public sealed class IsoFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
       Default: "",
       Description: "Path the boot catalog is visible under (as mkisofs -c); empty keeps it " +
         "in a sector of its own that no directory lists."),
+    new FormatOptionDescriptor(
+      Key: "Timestamp",
+      DisplayName: "Image time",
+      Kind: FormatOptionKind.String,
+      Default: "",
+      Description: "ISO-8601 date/time (e.g. 2001-02-03T04:05:06Z; UTC unless it names a zone; " +
+        "years 1900 to 2155) the volume was created at, also given to every entry without a time " +
+        "of its own, so that the same input gives the same image. Blank takes the current time."),
   ];
 
   /// <summary>
@@ -285,6 +294,7 @@ public sealed class IsoFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
       ApplicationIdentifier = options?.GetOption("Application", "") ?? "",
       EnableJoliet          = options?.GetOptionBool("Joliet", true) ?? true,
       EnableRockRidge       = options?.GetOptionBool("RockRidge", true) ?? true,
+      CreationTime          = ParseTimestamp(options?.GetOption("Timestamp", "")),
     };
     w.EnableZisofs = w.EnableRockRidge && (options?.GetOptionBool("Zisofs", false) ?? false);
     if (EntryPath(options?.GetOption("BootImage", "") ?? "") is { Length: > 0 } bios)
@@ -298,6 +308,25 @@ public sealed class IsoFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     return w;
   }
 
+  /// <summary>The ISO-8601 forms <c>Timestamp</c> takes: each names the whole date, so none is completed from the clock.</summary>
+  private static readonly string[] TimestampForms = [
+    "yyyy-MM-dd",
+    "yyyy-MM-dd'T'HH:mmK", "yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+    "yyyy-MM-dd HH:mmK", "yyyy-MM-dd HH:mm:ssK", "yyyy-MM-dd HH:mm:ss.FFFFFFFK",
+  ];
+
+  /// <summary>
+  /// The option <c>Timestamp</c>: null when blank. Anything unusable is refused, since falling
+  /// back to the clock would quietly make an image that cannot be reproduced.
+  /// </summary>
+  private static DateTime? ParseTimestamp(string? text) {
+    if (string.IsNullOrWhiteSpace(text)) return null;
+    if (DateTime.TryParseExact(text.Trim(), TimestampForms, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var time)
+        && time.Year is >= 1900 and <= 2155)
+      return time;
+    throw new ArgumentException($"ISO 9660: the option Timestamp needs an ISO-8601 date or date/time (2001-02-03T04:05:06Z) from 1900 to 2155, not '{text}'.");
+  }
+
   /// <summary>An input name as a relative path with forward slashes and no trailing slash.</summary>
   private static string EntryPath(string name) => (name ?? "").Replace('\\', '/').Trim('/');
 
@@ -309,8 +338,8 @@ public sealed class IsoFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// <see cref="Compression.Registry.Streaming.StreamingArchiveInput.OpenStream"/>
   /// factory into its data extent via 64 KB chunks — no file is ever buffered
   /// as a <c>byte[]</c>. Output is byte-identical to <see cref="Create"/> for
-  /// the same inputs (the ECMA-119 volume/record timestamps are sampled once
-  /// per <c>Build</c>). Falls back to a buffered build when the target stream
+  /// the same inputs and the same <c>Timestamp</c> option (without it, each
+  /// image carries the time its build started). Falls back to a buffered build when the target stream
   /// is not seekable.
   /// </summary>
   public void CreateFromStreams(Stream output, IEnumerable<StreamingArchiveInput> inputs, FormatCreateOptions options) {
