@@ -86,7 +86,7 @@ public class VhdxTests {
     Directory.CreateDirectory(tmp);
     try {
       using var ms = new MemoryStream(data);
-      new VhdxFormatDescriptor().Extract(ms, tmp, null, null);
+      new VhdxFormatDescriptor().Extract(ms, tmp, null, ["header_primary.bin"]);
       var headerFile = Path.Combine(tmp, "header_primary.bin");
       Assert.That(File.Exists(headerFile), Is.True);
       Assert.That(new FileInfo(headerFile).Length, Is.EqualTo(VhdxReader.RegionSize));

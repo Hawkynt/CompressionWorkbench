@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using Compression.Registry;
+using Hawkynt.FileFormats.FileSystems;
 using static Compression.Registry.FormatHelpers;
 
 namespace FileFormat.Vdi;
@@ -100,26 +101,36 @@ public sealed class VdiFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// <summary>
   /// Decodes the supplied input.
   /// </summary>
+  /// <exception cref="InvalidDataException">The image is damaged; what can be read is written all the same.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    if (VdiStream.TryOpen(stream) is { } vdiStream) {
-      using (vdiStream) {
-        vdiStream.Position = 0;
-        if (Compression.Core.DiskImage.PartitionedDiskLister.Extract(vdiStream, outputDir, password, files))
-          return;
+    using var disk = VdiStream.TryOpen(stream);
+    if (disk is null)
+      ExtractRaw(stream, outputDir);
+    else
+      DamagedDisk.Extract("VDI", disk, files, () => {
+        if (!TryExtractInner(disk, outputDir, password, files))
+          ExtractRaw(stream, outputDir);
+      });
+  }
 
-        var inner = InnerFsDetector.Detect(vdiStream);
-        if (inner is IArchiveFormatOperations ops) {
-          try {
-            vdiStream.Position = 0;
-            ops.Extract(vdiStream, outputDir, password, files);
-            return;
-          } catch {
-            // fall through to raw extraction
-          }
-        }
-      }
+  private static bool TryExtractInner(VdiStream disk, string outputDir, string? password, string[]? files) {
+    disk.Position = 0;
+    if (Compression.Core.DiskImage.PartitionedDiskLister.Extract(disk, outputDir, password, files))
+      return true;
+
+    if (InnerFsDetector.Detect(disk) is not IArchiveFormatOperations ops)
+      return false;
+
+    try {
+      disk.Position = 0;
+      ops.Extract(disk, outputDir, password, files);
+      return true;
+    } catch {
+      return false; // the raw disk is extracted instead
     }
+  }
 
+  private static void ExtractRaw(Stream stream, string outputDir) {
     stream.Position = 0;
     var r = new VdiReader(stream);
     WriteFile(outputDir, "disk.img", r.ExtractDisk());
