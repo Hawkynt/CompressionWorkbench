@@ -320,6 +320,10 @@
     <EmbeddedResource Include="ParallelsHdd\ReferenceVectors\*.gz">
       <LogicalName>ParallelsHddVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- An image made by qemu-img; see Qed/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Qed\ReferenceVectors\*.gz">
+      <LogicalName>QedVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- An image made by AOSP's ext2simg; see AndroidSparse/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="AndroidSparse\ReferenceVectors\*.gz">
       <LogicalName>AndroidSparseVectors.%(Filename)%(Extension)</LogicalName>
