@@ -26,7 +26,7 @@ namespace FileFormat.Onnx;
 /// <c>ir_version</c>, varint, value 1+), which we register as a very-low-
 /// confidence hint. Primary detection is extension-based.
 /// </remarks>
-public sealed class OnnxFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations {
+public sealed class OnnxFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations {
 
   /// <summary>
   /// Gets the id.
@@ -66,6 +66,9 @@ public sealed class OnnxFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     // Real detection is extension-based; this is just a soft hint.
     new([0x08], Confidence: 0.05),
   ];
+
+  /// <inheritdoc />
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) => OnnxReader.IsModel(header, fileLength);
   /// <summary>
   /// Gets the methods.
   /// </summary>

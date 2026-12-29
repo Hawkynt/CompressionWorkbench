@@ -29,7 +29,7 @@ namespace FileSystem.Trsdos;
 /// </summary>
 [FilesystemBlockMover(typeof(TrsdosBlockMover))]
 public sealed class TrsdosFormatDescriptor :
-  IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable, IArchiveShrinkable, IArchiveModifiable, IArchiveDefragmentable,
+  IHeaderConfirmation, IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable, IArchiveShrinkable, IArchiveModifiable, IArchiveDefragmentable,
   IFilesystemExtentMap, IWipeEmpty, IFormatOptionsSchema, ILayoutOptimizable {
 
   /// <summary>
@@ -64,13 +64,32 @@ public sealed class TrsdosFormatDescriptor :
   public IReadOnlyList<string> CompoundExtensions => [];
   // TRSDOS has no top-of-file magic; the 0xFE GAT signature lives at
   // a geometry-dependent offset (track 17 * sectors-per-track * 256 + 0xCD).
-  // For the canonical 18-sector DD geometry that's offset 78413.
+  // For the canonical 18-sector DD geometry that's offset 78541.
   /// <summary>
   /// Gets the magic signatures.
   /// </summary>
   public IReadOnlyList<MagicSignature> MagicSignatures => [
-    new([0xFE], Offset: 78413, Confidence: 0.55),
+    // Byte 0xCD of the GAT, the first sector of the directory track; ConfirmsHeader looks at the records.
+    new([0xFE], Offset: DirectoryTrackOffset + 0xCD, Confidence: 0.55),
   ];
+
+  private const int DirectoryTrackOffset
+    = TrsdosReader.DirectoryTrack * TrsdosReader.SectorsPerTrackDefault * TrsdosReader.SectorSize;
+
+  /// <summary>The directory records behind the GAT have to be free or name a file.</summary>
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) {
+    const int directory = DirectoryTrackOffset + 2 * TrsdosReader.SectorSize;
+    if (header.Length < directory + TrsdosReader.SectorSize) return false;
+
+    // Sectors 2 and up of the track hold the records.
+    const int recordBytes = (TrsdosReader.SectorsPerTrackDefault - 2) * TrsdosReader.SectorSize;
+    var records = header[directory..Math.Min(header.Length, directory + recordBytes)];
+    for (; records.Length >= TrsdosReader.DirectoryEntrySize; records = records[TrsdosReader.DirectoryEntrySize..]) {
+      var isFree = records[0] == 0 || (records[0] & 0x80) != 0;
+      if (!isFree && records.Slice(5, 11).ContainsAnyExceptInRange((byte)' ', (byte)'~')) return false;
+    }
+    return true;
+  }
   /// <summary>
   /// Gets the methods.
   /// </summary>

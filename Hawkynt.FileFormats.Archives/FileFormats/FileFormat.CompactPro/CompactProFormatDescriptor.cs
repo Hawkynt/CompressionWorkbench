@@ -1,4 +1,6 @@
 #pragma warning disable CS1591
+using System.Buffers.Binary;
+using Compression.Core.Checksums;
 using Compression.Registry;
 using static Compression.Registry.FormatHelpers;
 
@@ -15,7 +17,7 @@ namespace FileFormat.CompactPro;
 ///   <item><description><c>http://justsolve.archiveteam.org/wiki/Compact_Pro</c> — format overview</description></item>
 /// </list>
 /// </summary>
-public sealed class CompactProFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable, IArchiveModifiable, IArchiveLayoutMap {
+public sealed class CompactProFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations, IArchiveCreatable, IArchiveModifiable, IArchiveLayoutMap {
 
   /// <summary>Suffix naming a resource-fork entry.</summary>
   public const string ResourceSuffix = ".rsrc";
@@ -45,6 +47,30 @@ public sealed class CompactProFormatDescriptor : IFormatDescriptor, IArchiveForm
   public IReadOnlyList<string> Extensions => [".cpt"];
   public IReadOnlyList<string> CompoundExtensions => [];
   public IReadOnlyList<MagicSignature> MagicSignatures => [new([0x01], Confidence: 0.20)];
+
+  /// <summary>
+  /// The directory's CRC-32 decides when the directory lies inside <paramref name="header"/>. It is at
+  /// the end of the archive, so for a longer file only volume 1 and a plausible directory offset are left.
+  /// </summary>
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) {
+    if (header.Length < 8 || header[0] != 1) return false;
+    var offset = BinaryPrimitives.ReadUInt32BigEndian(header[4..]);
+    if (offset < 8 || offset + 7L > (fileLength ?? long.MaxValue)) return false;
+
+    if (header.Length < (fileLength ?? long.MaxValue))
+      return header[1] == 1 && offset < 1 << 24;
+
+    // Some bytes may follow the directory (padding of a transfer), so its end is where the sum fits.
+    var directory = header[(int)offset..];
+    var stored = ~BinaryPrimitives.ReadUInt32BigEndian(directory);
+    const int shortestDirectory = 3; // entry count and an empty comment
+    var crc = new Crc32();
+    for (var i = 4; i < directory.Length; ++i) {
+      crc.Update(directory[i]);
+      if (i >= 4 + shortestDirectory - 1 && crc.Value == stored) return true;
+    }
+    return false;
+  }
   public IReadOnlyList<FormatMethodInfo> Methods => [new("rle", "RLE")];
   public string? TarCompressionFormatId => null;
   public AlgorithmFamily Family => AlgorithmFamily.Archive;

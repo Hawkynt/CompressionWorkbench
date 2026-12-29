@@ -84,7 +84,7 @@ namespace FileFormat.Macrium;
 ///     segment; <c>01-00</c> = first incremental).</item>
 /// </list>
 /// </remarks>
-public sealed class MacriumPreXFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations {
+public sealed class MacriumPreXFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations {
   /// <summary>Preamble length in bytes — flags(1) + block_len(4 LE) + out_len(4 LE).</summary>
   public const int PreambleSize = 9;
 
@@ -140,10 +140,15 @@ public sealed class MacriumPreXFormatDescriptor : IFormatDescriptor, IArchiveFor
   public IReadOnlyList<MagicSignature> MagicSignatures => [
     // The 9-byte block-preamble structure starts at offset 0 — the flags
     // byte 0x03 is the only fixed byte. Confidence is intentionally low
-    // because 0x03 alone is a weak signature; the FormatDetector also
-    // weighs the extension and the heuristics in `LooksLikeMrimg`.
+    // because 0x03 alone is a weak signature; content-only detection
+    // also asks `LooksLikeMrimg`.
     new([DataBlockFlags], Offset: 0, Confidence: 0.45),
   ];
+
+  /// <summary>Both lengths of the first block have to be plausible, and the block has to fit the file.</summary>
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength)
+    => LooksLikeMrimg(header)
+      && BinaryPrimitives.ReadUInt32LittleEndian(header[1..]) <= (fileLength ?? long.MaxValue);
   /// <summary>
   /// Gets the methods.
   /// </summary>

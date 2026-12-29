@@ -133,7 +133,7 @@ public static partial class FormatDetector {
 
       var fast = new byte[FastProbeBytes];
       var read = fs.ReadAtLeast(fast, fast.Length, throwOnEndOfStream: false);
-      var byFast = DetectByMagic(fast.AsSpan(0, read));
+      var byFast = DetectByMagic(fast.AsSpan(0, read), fs.Length);
       if (byFast != Format.Unknown) return byFast;
 
       // Nothing in the first sector. Widen to the deepest signature the registry
@@ -144,7 +144,7 @@ public static partial class FormatDetector {
       var buffer = new byte[deep];
       fs.Position = 0;
       read = fs.ReadAtLeast(buffer, deep, throwOnEndOfStream: false);
-      return DetectByMagic(buffer.AsSpan(0, read));
+      return DetectByMagic(buffer.AsSpan(0, read), fs.Length);
     } catch (IOException) {
       return Format.Unknown;
     } catch (UnauthorizedAccessException) {
@@ -663,7 +663,14 @@ public static partial class FormatDetector {
   // multi-offset or heuristic logic that can't be expressed as simple
   // byte patterns, so those are handled explicitly after the registry scan.
 
-  public static Format DetectByMagic(ReadOnlySpan<byte> header) {
+  /// <summary>Identifies a file by its first bytes alone.</summary>
+  public static Format DetectByMagic(ReadOnlySpan<byte> header) => DetectByMagic(header, null);
+
+  /// <summary>
+  /// As <see cref="DetectByMagic(ReadOnlySpan{byte})"/>, with the length of the whole file when it is
+  /// known, so that sizes in the header can be held against it.
+  /// </summary>
+  private static Format DetectByMagic(ReadOnlySpan<byte> header, long? fileLength) {
     if (header.Length < 4) return Format.Unknown;
 
     EnsureRegistryMapped();
@@ -681,6 +688,8 @@ public static partial class FormatDetector {
 
       foreach (var sig in desc.MagicSignatures) {
         if (!MatchesMagic(header, sig)) continue;
+        // One byte is met by chance in one file of 256: the format has to find its structure too.
+        if (sig.IsHint && !(desc is IHeaderConfirmation format && format.ConfirmsHeader(header, fileLength))) continue;
         if (sig.Confidence > bestConfidence) {
           bestConfidence = sig.Confidence;
           best = f;

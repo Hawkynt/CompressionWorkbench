@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using System.Buffers.Text;
 using System.Globalization;
 
 namespace FileFormat.FirmwareHex;
@@ -11,6 +12,24 @@ namespace FileFormat.FirmwareHex;
 /// active extended base into a flat 32-bit address space.
 /// </summary>
 public sealed class IntelHexReader {
+
+  /// <summary>
+  /// Tells whether <paramref name="text"/> starts with one complete record: as many data bytes as it
+  /// announces, a sum of zero over all its bytes, and nothing else on its line.
+  /// </summary>
+  internal static bool StartsWithRecord(ReadOnlySpan<byte> text) {
+    if (text.Length < 11 || text[0] != ':') return false;
+    if (!Utf8Parser.TryParse(text.Slice(1, 2), out byte length, out var digits, 'X') || digits != 2) return false;
+
+    var end = 1 + 2 * (5 + length);
+    if (text.Length < end) return false;
+    byte sum = 0;
+    for (var i = 1; i < end; i += 2) {
+      if (!Utf8Parser.TryParse(text.Slice(i, 2), out byte value, out digits, 'X') || digits != 2) return false;
+      sum += value;
+    }
+    return sum == 0 && (text.Length == end || text[end] is (byte)'\r' or (byte)'\n' or (byte)' ' or (byte)'\t');
+  }
 
   /// <summary>Parses an Intel HEX text document into a <see cref="FirmwareImage"/>.</summary>
   public static FirmwareImage Read(string text) {

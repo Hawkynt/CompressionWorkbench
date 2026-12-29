@@ -20,7 +20,7 @@ namespace FileFormat.Pkcs12;
 ///   <item><description>OpenSSL <c>openssl pkcs12</c> — de-facto reference implementation</description></item>
 /// </list>
 /// </summary>
-public sealed class Pkcs12FormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveInMemoryExtract {
+public sealed class Pkcs12FormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations, IArchiveInMemoryExtract {
   /// <summary>
   /// Gets the id.
   /// </summary>
@@ -58,6 +58,28 @@ public sealed class Pkcs12FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   /// </summary>
   public IReadOnlyList<MagicSignature> MagicSignatures =>
     [new([0x30], Confidence: 0.10)];
+
+  /// <summary>
+  /// PFX ::= SEQUENCE { version INTEGER {v3(3)}, authSafe ContentInfo, … } (RFC 7292 §4), in DER or BER.
+  /// </summary>
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) {
+    const byte sequence = 0x30;
+    if (header.Length < 2 || header[0] != sequence) return false;
+
+    var position = 2;
+    long contentLength = header[1];
+    if (contentLength > 0x80) {
+      var lengthBytes = header[1] & 0x7F;
+      if (lengthBytes > 4 || header.Length < 2 + lengthBytes) return false;
+      contentLength = 0;
+      for (; position < 2 + lengthBytes; ++position)
+        contentLength = contentLength << 8 | header[position];
+    } else if (contentLength == 0x80) // indefinite: the end is marked, not counted
+      contentLength = 0;
+
+    return position + contentLength <= (fileLength ?? long.MaxValue)
+      && header[position..].StartsWith((ReadOnlySpan<byte>)[0x02, 0x01, 0x03, sequence]);
+  }
   /// <summary>
   /// Gets the methods.
   /// </summary>

@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using System.Buffers.Text;
 using System.Globalization;
 
 namespace FileFormat.FirmwareHex;
@@ -8,6 +9,26 @@ namespace FileFormat.FirmwareHex;
 /// sparse byte runs and a line containing only <c>q</c> terminates the document.
 /// </summary>
 public sealed class TiTxtReader {
+
+  /// <summary>
+  /// Tells whether <paramref name="text"/> starts with a hexadecimal address line that is followed by
+  /// a byte pair, another address or the terminating <c>q</c>.
+  /// </summary>
+  internal static bool StartsWithSection(ReadOnlySpan<byte> text) {
+    const int longestLine = 64; // an address line is at most '@', eight digits and white space
+    if (text.IsEmpty || text[0] != '@') return false;
+    var lineEnd = text[..Math.Min(text.Length, longestLine)].IndexOf((byte)'\n');
+    if (lineEnd < 0) return false;
+    var address = text[1..lineEnd].Trim(" \t\r"u8);
+    if (!Utf8Parser.TryParse(address, out uint _, out var digits, 'X') || digits != address.Length) return false;
+
+    var next = text[lineEnd..].TrimStart(" \t\r\n"u8);
+    if (next.IsEmpty) return false;
+    if (next[0] == '@') return true;
+    var token = next.IndexOfAny(" \t\r\n"u8) is >= 0 and var tokenEnd ? next[..tokenEnd] : next;
+    return token.Length == 1 && token[0] is (byte)'q' or (byte)'Q'
+      || token.Length == 2 && Utf8Parser.TryParse(token, out byte _, out digits, 'X') && digits == 2;
+  }
 
   /// <summary>Parses a TI-TXT document into its sparse firmware image.</summary>
   public static FirmwareImage Read(string text) {

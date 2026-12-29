@@ -134,7 +134,7 @@ public static partial class FormatDetector {
       var disk = DetectDiskImageByContent(stream, includeSuperblocks: true);
       if (disk != Format.Unknown) return disk;
       var header = ReadPrefix(stream, (int)Math.Min(FormatDetector._maxMagicExtent, stream.Length));
-      return DetectByMagic(header);
+      return DetectByMagic(header, stream.Length);
     } finally {
       stream.Position = saved;
     }

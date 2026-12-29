@@ -18,7 +18,7 @@ namespace FileFormat.MpegTs;
 ///   <item><description><c>https://ffmpeg.org/doxygen/trunk/mpegtsenc_8c_source.html</c> — FFmpeg MPEG-TS muxer, used as an LGPL-2.1+ behavioral interoperability oracle</description></item>
 /// </list>
 /// </summary>
-public sealed class MpegTsFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveInMemoryExtract,
+public sealed class MpegTsFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations, IArchiveInMemoryExtract,
   IArchiveCreatable, IArchiveModifiable, IArchiveWriteConstraints {
 
   /// <summary>
@@ -55,11 +55,19 @@ public sealed class MpegTsFormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   /// Gets the magic signatures.
   /// </summary>
   public IReadOnlyList<MagicSignature> MagicSignatures => [
-    // Sync byte 0x47 at offsets 0, 188, and 376 — three consecutive 188-byte packets.
-    // Encoded as a single signature here at offset 0; FormatDetector matches at offset
-    // 0 only, so the descriptor's own List() does the multi-offset confirmation.
+    // One sync byte says little; ConfirmsHeader looks for it at the following packets too.
     new([0x47], Confidence: 0.30),
   ];
+
+  /// <summary>The sync byte has to start each of the first three packets.</summary>
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) {
+    const int packets = 3;
+    if (header.Length <= (packets - 1) * MpegTsReader.PacketSize) return false;
+    for (var i = 0; i < packets; ++i)
+      if (header[i * MpegTsReader.PacketSize] != MpegTsReader.SyncByte)
+        return false;
+    return true;
+  }
   /// <summary>
   /// Gets the methods.
   /// </summary>

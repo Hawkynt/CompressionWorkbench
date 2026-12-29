@@ -18,7 +18,7 @@ namespace FileFormat.FirmwareHex;
 ///   <item><description><c>https://developerhelp.microchip.com/xwiki/bin/view/software-tools/ipe/sqtp-file-format-specification/intel-hex/</c> — record layout and checksum rules</description></item>
 /// </list>
 /// </summary>
-public sealed class IntelHexFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable,
+public sealed class IntelHexFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations, IArchiveCreatable,
     IArchiveModifiable, IArchiveDefragmentable {
 
   /// <summary>
@@ -60,6 +60,9 @@ public sealed class IntelHexFormatDescriptor : IFormatDescriptor, IArchiveFormat
     // primary dispatch path.
     new([(byte)':'], Confidence: 0.20),
   ];
+
+  /// <inheritdoc />
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) => IntelHexReader.StartsWithRecord(header);
   /// <summary>
   /// Gets the methods.
   /// </summary>

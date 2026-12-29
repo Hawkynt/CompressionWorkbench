@@ -210,8 +210,7 @@ public class Qnx4WormTests {
   [Test, Category("HappyPath")]
   public void Writer_ImageDetectableByDescriptor() {
     // Confirms our writer output looks like a QNX4 image to the descriptor's
-    // detection rules — the inode status byte at offset 0x23D is one of the
-    // signatures the descriptor advertises.
+    // detection rules: its root entry is the signature.
     using var ms = new MemoryStream();
     var w = new Qnx4Writer();
     w.AddFile("ping.txt", "pong"u8.ToArray());
@@ -226,9 +225,9 @@ public class Qnx4WormTests {
       "the root entry must be marked used, and not as a link.");
 
     var d = new Qnx4FormatDescriptor();
-    var sig = d.MagicSignatures.FirstOrDefault(s => s.Bytes[0] == 0x09 && s.Offset == 0x23D);
-    Assert.That(sig, Is.Not.Null,
-      "Descriptor must advertise a 0x09-at-0x23D signature so detection picks our image up.");
+    Assert.That(d.MagicSignatures.Single().Offset, Is.EqualTo(0x200), "the signature is the root entry itself.");
+    Assert.That(Compression.Lib.FormatDetector.DetectByMagic(image).ToString(), Is.EqualTo("Qnx4"),
+      "detection has to pick our image up.");
   }
 
   // ── WSL-gated external validation ────────────────────────────────────────
