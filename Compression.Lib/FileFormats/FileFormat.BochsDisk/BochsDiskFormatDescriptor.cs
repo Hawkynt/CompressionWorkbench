@@ -1,6 +1,6 @@
 #pragma warning disable CS1591
-using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using Compression.Core.DiskImage;
 using Compression.Registry;
@@ -9,21 +9,15 @@ using static Compression.Registry.FormatHelpers;
 namespace FileFormat.BochsDisk;
 
 /// <summary>
-/// Bochs "Redolog" growing / undoable disk image. The 512-byte header begins with
-/// the 32-byte ASCII magic <c>"Bochs Virtual HD Image"</c> (NUL-padded), a 16-byte
-/// type field (<c>"Redolog"</c>), a 16-byte subtype (<c>"Growing"</c>,
-/// <c>"Undoable"</c> or <c>"Volatile"</c>), then a header struct: version (u32 BE),
-/// catalog entry count (u32 BE), bitmap bytes per entry (u32 BE), extent bytes per
-/// entry (u32 BE) and — for header version 0x00020000 — the virtual disk size
-/// (u64 BE). The catalog (one u32 BE per extent, <c>0xFFFFFFFF</c> = unallocated)
-/// follows, and each allocated extent stores a bitmap immediately ahead of its
-/// data slab.
+/// Bochs "Redolog" disk image: a 512-byte header, a catalog with one u32 per guest extent
+/// (<c>0xFFFFFFFF</c> = not allocated), then the extents, each behind a bitmap that marks which
+/// of its sectors were ever written. All numbers are little-endian.
 ///
-/// <para>This descriptor surfaces <c>FULL</c> verbatim, a <c>metadata.ini</c>
-/// (type, subtype, geometry, virtual size) and a reconstructed <c>disk.raw</c>
-/// built by walking the catalog and copying each allocated extent's data into the
-/// flat image (unallocated extents read back as zero). Read-only; malformed
-/// headers degrade to FULL + partial metadata.</para>
+/// <para>This descriptor surfaces a verbatim <c>FULL.redolog</c>, a <c>metadata.ini</c>, the
+/// guest disk of a "Growing" image as <c>disk.raw</c> and the files in its partitions.
+/// Read-only. A damaged image is extracted as far as it can be read, then reported as damaged.
+/// "Undoable" and "Volatile" images hold only the changes to another disk image, so they give
+/// no <c>disk.raw</c>.</para>
 ///
 /// References:
 /// <list type="bullet">
@@ -32,6 +26,10 @@ namespace FileFormat.BochsDisk;
 /// </list>
 /// </summary>
 public sealed class BochsDiskFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations {
+  private const string FullName = "FULL.redolog";
+  private const string MetadataName = "metadata.ini";
+  private const string DiskName = "disk.raw";
+
   /// <summary>
   /// Gets the id.
   /// </summary>
@@ -85,22 +83,7 @@ public sealed class BochsDiskFormatDescriptor : IFormatDescriptor, IArchiveForma
   /// Gets the description.
   /// </summary>
   public string Description =>
-    "Bochs Redolog growing/undoable disk: catalog + per-extent bitmap; reconstructs disk.raw read-only.";
-
-  private const int HeaderMagicLen = 32;
-  private const int TypeLen = 16;
-  private const int SubtypeLen = 16;
-
-  private sealed record BochsHeader(
-    string Type,
-    string Subtype,
-    uint Version,
-    uint CatalogEntries,
-    uint BitmapBytes,
-    uint ExtentBytes,
-    ulong DiskSize,
-    long CatalogOffset,
-    bool Valid);
+    "Bochs Redolog growing disk: catalog + per-extent bitmap; reconstructs disk.raw read-only.";
 
   /// <summary>
   /// Lists the entries in the supplied container.
@@ -108,17 +91,16 @@ public sealed class BochsDiskFormatDescriptor : IFormatDescriptor, IArchiveForma
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
     var fullSize = SafeLength(stream);
     var entries = new List<ArchiveEntryInfo> {
-      new(0, "FULL.redolog", fullSize, fullSize, "Stored", false, false, null),
-      new(1, "metadata.ini", 0, 0, "Stored", false, false, null),
+      new(0, FullName, fullSize, fullSize, "Stored", false, false, null),
+      new(1, MetadataName, 0, 0, "Stored", false, false, null),
     };
 
     // Route the reconstructed guest disk through the partition-aware lister so
     // its MBR/GPT/APM partitions and inner filesystems browse — exactly like the
     // VHD descriptor. The lazy catalog-backed stream avoids materialising the disk.
-    var guest = BochsGuestDiskStream.TryOpen(stream);
-    if (guest != null) {
-      using (guest) {
-        entries.Add(new ArchiveEntryInfo(entries.Count, "disk.raw", guest.Length, guest.Length,
+    if (TryOpen(stream, out _) is { } image) {
+      using (var guest = new BochsGuestDiskStream(stream, image)) {
+        entries.Add(new ArchiveEntryInfo(entries.Count, DiskName, guest.Length, guest.Length,
           "Stored", false, false, null));
         try {
           guest.Position = 0;
@@ -136,111 +118,75 @@ public sealed class BochsDiskFormatDescriptor : IFormatDescriptor, IArchiveForma
   /// <summary>
   /// Decodes the supplied input.
   /// </summary>
+  /// <exception cref="InvalidDataException">The image is damaged; what can be read is written all the same.</exception>
+  /// <exception cref="NotSupportedException">The image holds no whole disk or is of a version we do not know; only <c>FULL.redolog</c> and <c>metadata.ini</c> are written.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    if (Wants(files, "FULL.redolog"))
-      WriteFile(outputDir, "FULL.redolog", ReadAll(stream));
-
-    var h = TryReadHeader(stream);
-    if (Wants(files, "metadata.ini"))
-      WriteFile(outputDir, "metadata.ini", Encoding.UTF8.GetBytes(BuildMetadataIni(h)));
-
-    var guest = BochsGuestDiskStream.TryOpen(stream);
-    if (guest != null) {
-      using (guest) {
-        // Stream the reconstructed disk straight to disk.raw — no 2 GiB byte[] cap.
-        if (Wants(files, "disk.raw")) {
-          Directory.CreateDirectory(outputDir);
-          using var raw = File.Create(Path.Combine(outputDir, "disk.raw"));
-          guest.Position = 0;
-          guest.CopyTo(raw);
-        }
-
-        // Partition-aware extraction into PartitionN_/ subdirectories.
-        try {
-          guest.Position = 0;
-          PartitionedDiskLister.Extract(guest, outputDir, password, files);
-        } catch {
-          // best effort — the raw views above are already written
-        }
-      }
+    if (Wants(files, FullName)) {
+      using var full = CreateEntryFile(outputDir, FullName);
+      stream.Position = 0;
+      stream.CopyTo(full);
     }
+
+    var image = TryOpen(stream, out var error);
+    if (Wants(files, MetadataName))
+      WriteFile(outputDir, MetadataName, Encoding.UTF8.GetBytes(BuildMetadataIni(image, error)));
+
+    // The views above need no guest disk, so a defect of it is no reason to refuse them.
+    var isDiskWanted = files is not { Length: > 0 } || files.Any(f => !MatchesFilter(FullName, [f]) && !MatchesFilter(MetadataName, [f]));
+    if (image is null) {
+      if (isDiskWanted)
+        ExceptionDispatchInfo.Throw(error!);
+      return;
+    }
+
+    using var guest = new BochsGuestDiskStream(stream, image);
+    if (Wants(files, DiskName)) {
+      using var raw = CreateEntryFile(outputDir, DiskName);
+      guest.CopyTo(raw);
+    }
+
+    // Partition-aware extraction into PartitionN_/ subdirectories.
+    try {
+      guest.Position = 0;
+      PartitionedDiskLister.Extract(guest, outputDir, password, files);
+    } catch {
+      // best effort — the raw views above are already written
+    }
+
+    if (isDiskWanted && image.Damage is { } damage)
+      throw new InvalidDataException($"Bochs: the guest disk is written as far as it can be read; the image is damaged: {damage}.");
   }
 
   private static bool Wants(string[]? files, string name)
     => files == null || files.Length == 0 || MatchesFilter(name, files);
 
-  private static BochsHeader TryReadHeader(Stream stream) {
+  private static BochsImage? TryOpen(Stream stream, out Exception? error) {
+    error = null;
     try {
-      if (!stream.CanSeek) return Invalid();
-      stream.Position = 0;
-      // Magic + type + subtype + header struct (up to disk size for v2).
-      Span<byte> head = stackalloc byte[HeaderMagicLen + TypeLen + SubtypeLen + 24];
-      if (!TryReadExact(stream, head)) return Invalid();
-
-      var magic = AsciiZ(head[..HeaderMagicLen]);
-      if (!magic.StartsWith("Bochs Virtual HD Image", StringComparison.Ordinal))
-        return Invalid();
-
-      var type = AsciiZ(head.Slice(HeaderMagicLen, TypeLen));
-      var subtype = AsciiZ(head.Slice(HeaderMagicLen + TypeLen, SubtypeLen));
-      var p = HeaderMagicLen + TypeLen + SubtypeLen;
-      var version = BinaryPrimitives.ReadUInt32BigEndian(head.Slice(p, 4));
-      var catalog = BinaryPrimitives.ReadUInt32BigEndian(head.Slice(p + 4, 4));
-      var bitmap = BinaryPrimitives.ReadUInt32BigEndian(head.Slice(p + 8, 4));
-      var extent = BinaryPrimitives.ReadUInt32BigEndian(head.Slice(p + 12, 4));
-      ulong diskSize = 0;
-      if (version >= 0x00020000)
-        diskSize = BinaryPrimitives.ReadUInt64BigEndian(head.Slice(p + 16, 8));
-      else if (extent > 0)
-        diskSize = (ulong)catalog * extent;
-
-      // The catalog sits at a 512-byte aligned boundary after the header.
-      const long catalogOffset = 512;
-
-      return new BochsHeader(type, subtype, version, catalog, bitmap, extent, diskSize,
-        catalogOffset, Valid: true);
-    } catch {
-      return Invalid();
+      return new(stream);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+      error = e;
+      return null;
     }
   }
 
-  private static BochsHeader Invalid()
-    => new(string.Empty, string.Empty, 0, 0, 0, 0, 0, 0, Valid: false);
+  private static string BuildMetadataIni(BochsImage? image, Exception? error)
+    => image is null
+      ? $"[BochsDisk]\nvalid=0\nreason={string.Concat(error!.Message.Select(c => char.IsControl(c) ? ' ' : c))}\nparse_status=partial\n"
+      : string.Create(CultureInfo.InvariantCulture, $"""
+        [BochsDisk]
+        valid=1
+        type={image.Type}
+        subtype={image.Subtype}
+        version=0x{image.Version:X8}
+        catalog_entries={image.CatalogEntries}
+        bitmap_bytes={image.BitmapBytes}
+        extent_bytes={image.ExtentBytes}
+        disk_size={image.DiskLength}
+        extents_in_use={image.ExtentsInUse}
+        parse_status={(image.Damage is null ? "ok" : "partial")}
 
-  private static string BuildMetadataIni(BochsHeader h) {
-    var sb = new StringBuilder();
-    sb.Append("[BochsDisk]\n");
-    sb.Append(CultureInfo.InvariantCulture, $"valid={(h.Valid ? 1 : 0)}\n");
-    if (!h.Valid) {
-      sb.Append("parse_status=partial\n");
-      return sb.ToString();
-    }
-    sb.Append(CultureInfo.InvariantCulture, $"type={h.Type}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"subtype={h.Subtype}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"version=0x{h.Version:X8}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"catalog_entries={h.CatalogEntries}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"bitmap_bytes={h.BitmapBytes}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"extent_bytes={h.ExtentBytes}\n");
-    sb.Append(CultureInfo.InvariantCulture, $"disk_size={h.DiskSize}\n");
-    sb.Append("parse_status=ok\n");
-    return sb.ToString();
-  }
-
-  private static string AsciiZ(ReadOnlySpan<byte> span) {
-    var end = span.IndexOf((byte)0);
-    if (end < 0) end = span.Length;
-    return Encoding.ASCII.GetString(span[..end]).Trim();
-  }
-
-  private static bool TryReadExact(Stream stream, Span<byte> buffer) =>
-    stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false) == buffer.Length;
+        """).ReplaceLineEndings("\n");
 
   private static long SafeLength(Stream s) => s.CanSeek ? s.Length : 0;
-
-  private static byte[] ReadAll(Stream stream) {
-    if (stream.CanSeek) stream.Position = 0;
-    using var ms = new MemoryStream();
-    stream.CopyTo(ms);
-    return ms.ToArray();
-  }
 }
