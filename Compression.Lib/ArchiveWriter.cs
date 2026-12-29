@@ -56,6 +56,8 @@ public sealed class ArchiveWriter : IDisposable {
   private readonly IArchiveCreatable _creator;
   private readonly FormatCreateOptions _options;
   private readonly List<QueuedEntry> _queued = [];
+  // Formats may open an entry more than once, so its spill file stays until the archive is written.
+  private readonly List<string> _spillFiles = [];
   // Tracks the currently-open per-entry stream — only one entry can be open
   // at a time. The base type Stream covers both BoundedWriteStream (up-front)
   // and DeferredLengthWriteStream (deferred). The wrapper interfaces below
@@ -70,6 +72,12 @@ public sealed class ArchiveWriter : IDisposable {
   /// writer since construction. The auto-pick path increments this only
   /// when a length-up-front read was impossible.</summary>
   public int DeferredEntriesIssued { get; private set; }
+
+  /// <summary>For tests: entry size above which a deferred entry goes to a file; <c>-1</c> is the default.</summary>
+  internal long SpillThresholdBytes { get; set; } = -1;
+
+  /// <summary>For tests: directory of the spill files; <c>null</c> is the temp directory.</summary>
+  internal string? SpillDirectory { get; set; }
 
   /// <summary>Format ID this writer targets (e.g. <c>Zip</c>, <c>Tar</c>).</summary>
   public string FormatId { get; }
@@ -221,7 +229,9 @@ public sealed class ArchiveWriter : IDisposable {
         IsDirectory: false,
         Data: null,
         OpenStreamFactory: openContent));
-    });
+      if (stream.SpillPath is { } spillFile)
+        this._spillFiles.Add(spillFile);
+    }, this.SpillThresholdBytes, this.SpillDirectory) { KeepSpillFile = true };
     this._activeEntry = stream;
     this._activeEntryName = normalised;
     ++this.DeferredEntriesIssued;
@@ -364,7 +374,14 @@ public sealed class ArchiveWriter : IDisposable {
   public void Dispose() {
     if (this._disposed) return;
     this._disposed = true;
+    try {
+      this.Commit();
+    } finally {
+      this._spillFiles.ForEach(AtomicFileWriter.TryDelete);
+    }
+  }
 
+  private void Commit() {
     // If the caller never disposed the last CreateFileEntry stream, the
     // underrun check fires on its Dispose — surface that to the user before
     // we try to commit a torn archive.
@@ -388,8 +405,8 @@ public sealed class ArchiveWriter : IDisposable {
       // up-front entries (Data != null) the OpenStream factory returns a
       // fresh MemoryStream over the buffered bytes; for deferred entries
       // (OpenStreamFactory != null) it returns whatever the deferred
-      // stream's commit callback handed us — typically a fresh seekable
-      // view that owns the temp file's lifetime.
+      // stream's commit callback handed us — a fresh seekable view of the
+      // buffer or of the spill file, which Dispose deletes afterwards.
       var inputs = this._queued.Select(q => new StreamingArchiveInput(
         Name: q.Name,
         Size: q.Size,

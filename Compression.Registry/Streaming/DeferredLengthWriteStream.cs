@@ -32,8 +32,10 @@ namespace Compression.Registry.Streaming;
 /// Lifecycle: the temp file is owned by the <c>Func&lt;Stream&gt;</c>
 /// passed to the commit callback. Disposing the returned stream deletes
 /// the temp file. If <see cref="Cancel"/> is invoked the temp file is
-/// dropped immediately. As a last resort the finalizer best-effort deletes
-/// any temp file the consumer didn't get to.
+/// dropped immediately. With <see cref="KeepSpillFile"/> the creator owns the
+/// file instead, and the content can be opened any number of times. As a last
+/// resort the finalizer best-effort deletes any temp file the consumer didn't
+/// get to.
 /// </para>
 /// </remarks>
 public sealed class DeferredLengthWriteStream : Stream {
@@ -65,8 +67,16 @@ public sealed class DeferredLengthWriteStream : Stream {
   /// total count above this value trigger a switch to a temp file.</summary>
   public long SpillThresholdBytes => this._spillThresholdBytes;
 
+  /// <summary>
+  /// Whether the spill file outlives the streams opened on it. When set, the
+  /// content can be opened any number of times, <see cref="SpillPath"/> stays
+  /// set after <see cref="Dispose"/>, and whoever created this stream deletes
+  /// the file. <see cref="Cancel"/> still deletes it.
+  /// </summary>
+  public bool KeepSpillFile { get; init; }
+
   /// <summary>The path of the spill file, or <c>null</c> if the stream has
-  /// not yet spilled. Exposed for diagnostics / tests.</summary>
+  /// not yet spilled, or handed the file over on dispose.</summary>
   public string? SpillPath => this._spillPath;
 
   /// <summary>True if the stream has spilled to disk; false if still
@@ -193,11 +203,13 @@ public sealed class DeferredLengthWriteStream : Stream {
   /// <summary>
   /// Re-opens the buffered content for reading. The returned stream is a
   /// fresh handle that owns the lifetime of the spilled file (if any) —
-  /// disposing it deletes the temp file. Called by the commit callback.
+  /// disposing it deletes the temp file, unless <see cref="KeepSpillFile"/> is set. Called by the commit callback.
   /// </summary>
   private Stream OpenContentForReading(byte[]? memorySnapshot, string? spillPath) {
     if (spillPath != null)
-      return new SpillFileReadStream(spillPath);
+      return this.KeepSpillFile
+        ? new FileStream(spillPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, FileOptions.SequentialScan)
+        : new SpillFileReadStream(spillPath);
     return new MemoryStream(memorySnapshot ?? Array.Empty<byte>(), writable: false);
   }
 
@@ -241,7 +253,8 @@ public sealed class DeferredLengthWriteStream : Stream {
       var bytesWritten = this._bytesWritten;
       // Forget our own reference so the finalizer never deletes a path the
       // consumer is responsible for.
-      this._spillPath = null;
+      if (!this.KeepSpillFile)
+        this._spillPath = null;
       this._onClose!(bytesWritten, () => this.OpenContentForReading(memorySnapshot, spillPathSnapshot));
     } finally {
       base.Dispose(disposing);

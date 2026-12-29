@@ -2675,9 +2675,10 @@ Inherits `Stream`. Implements `IAsyncDisposable`, `IDisposable`.
 | `CanSeek` | `override bool CanSeek { get; }` |  |
 | `CanWrite` | `override bool CanWrite { get; }` |  |
 | `HasSpilled` | `bool HasSpilled { get; }` | True if the stream has spilled to disk; false if still entirely in-memory. |
+| `KeepSpillFile` | `bool KeepSpillFile { get; init; }` | Whether the spill file outlives the streams opened on it. When set, the content can be opened any number of times, `SpillPath` stays set after `Dispose`, and whoever created this stream deletes the file. `Cancel` still deletes it. |
 | `Length` | `override long Length { get; }` |  |
 | `Position` | `override long Position { get; set; }` |  |
-| `SpillPath` | `string SpillPath { get; }` | The path of the spill file, or `null` if the stream has not yet spilled. Exposed for diagnostics / tests. |
+| `SpillPath` | `string SpillPath { get; }` | The path of the spill file, or `null` if the stream has not yet spilled, or handed the file over on dispose. |
 | `SpillThresholdBytes` | `long SpillThresholdBytes { get; }` | The configured spill threshold. Writes that would push the total count above this value trigger a switch to a temp file. |
 | `Cancel` | `void Cancel()` | Cancels the commit callback: the buffered content is discarded and the spill file (if any) is deleted on dispose. The callback registered via the constructor will NOT fire. |
 | `Dispose` | `protected override void Dispose(bool disposing)` |  |
@@ -3165,7 +3166,7 @@ Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveLayoutMap`,
 | `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Rewrites raw CD sectors in place. Inputs whose `ArchiveName` matches `sector-NNNNNN.bin` are written at the fixed byte offset `lba * sectorSize + dataOffset`; everything outside the touched 2 048-byte user-data region stays byte-identical. Inputs not matching the synthetic sector schema are skipped — inner-ISO 9660 directory mutation is delegated to `FileSystem.Iso` and is out of scope for the sector-rewrite modifier. |
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Performs the create operation. |
 | `EnumerateLayout` | `IEnumerable<DefragBlockInfo> EnumerateLayout(Stream archive)` |  |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file the image holds whole, then reports what lies past its end. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `Remove` | `void Remove(Stream archive, string[] entryNames)` | Zeros the 2 048-byte user-data region of each named sector. The sector framing bytes (sync / address / mode / EDC) on raw geometries are preserved so the LBA-to-offset map and the rest of the image remain byte-identical. |
 
@@ -3208,7 +3209,7 @@ Walks a BIN/CUE disc image and emits the byte-level layout showing the track/sec
 
 #### `BinCueReader`
 
-Reads the ISO 9660 file system embedded in a BIN/CUE CD-ROM disc image. Supports raw 2352-byte sectors (Mode 1 and Mode 2 Form 1), 2336-byte sectors, and plain 2048-byte ISO sector streams.
+Reads the ISO 9660 file system embedded in a BIN/CUE CD-ROM disc image. Supports raw 2352-byte sectors (Mode 1 and Mode 2 Form 1), 2336-byte sectors, and plain 2048-byte ISO sector streams. The file system is read by the shared ISO 9660 reader, so Rock Ridge and Joliet names, multi-extent and interleaved files read as they do in a plain ISO; a tree that reader refuses falls back to a walk of the primary directory records, and what such a walk finds past the end of the image is reported, not filled with zeros.
 
 Implements `IDisposable`.
 
@@ -5237,7 +5238,7 @@ Projects ISO-9660 logical extents back onto the physical MDF sector stream. Cook
 
 #### `MdfReader`
 
-Reads the ISO 9660 file system embedded in an Alcohol 120% MDF disc image. MDF files contain raw CD/DVD sector data, typically in 2352-byte raw sectors (Mode 1 with user data at offset 16) or plain 2048-byte ISO sectors. The accompanying MDS file describes track layout; this reader detects the sector geometry heuristically by probing for the ISO 9660 PVD signature. The file system is read by the shared ISO 9660 reader, so Rock Ridge and Joliet names, multi-extent and interleaved files read as they do in a plain ISO; a tree that reader refuses falls back to a walk of the primary directory records.
+Reads the ISO 9660 file system embedded in an Alcohol 120% MDF disc image. MDF files contain raw CD/DVD sector data, typically in 2352-byte raw sectors (Mode 1 with user data at offset 16) or plain 2048-byte ISO sectors. The accompanying MDS file describes track layout; this reader detects the sector geometry heuristically by probing for the ISO 9660 PVD signature. The file system is read by the shared ISO 9660 reader, so Rock Ridge and Joliet names, multi-extent and interleaved files read as they do in a plain ISO; a tree that reader refuses falls back to a walk of the primary directory records, and what such a walk finds past the end of the image is reported, not filled with zeros.
 
 Implements `IDisposable`.
 

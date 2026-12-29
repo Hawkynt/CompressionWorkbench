@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using System.Text;
 using Compression.Registry;
+using FileFormat.BinCue;
 using FileFormat.Cdi;
 using FileFormat.Mdf;
 using FileFormat.Nrg;
@@ -9,7 +10,7 @@ using FileSystem.Iso;
 namespace Compression.Tests.Iso;
 
 /// <summary>
-/// The CD-image containers (MDF, CDI, NRG) read their ISO 9660 track through the shared ISO
+/// The CD-image containers (BIN/CUE, MDF, CDI, NRG) read their ISO 9660 track through the shared ISO
 /// reader, so they list the Rock Ridge and Joliet names a plain ISO lists, whatever the
 /// sector framing; and their edits keep those names. The ISO tracks come from our writer and
 /// from xorriso; <c>isoinfo</c> and <c>xorriso</c> read the tracks the containers carry.
@@ -49,7 +50,7 @@ public sealed class CdImageRockRidgeTests {
 
   // ── Containers around an ISO track ─────────────────────────────────────
 
-  public enum Container { MdfCooked, MdfRaw, Cdi, Nrg, NrgRaw }
+  public enum Container { MdfCooked, MdfRaw, Cdi, Nrg, NrgRaw, BinCueCooked, BinCueRaw }
 
   /// <summary>Raw Mode 1 sectors (ECMA-130): sync, header with BCD address and mode 1, user data at 16.</summary>
   private static byte[] RawMode1(byte[] iso) {
@@ -72,8 +73,8 @@ public sealed class CdImageRockRidgeTests {
 
   private static byte[] Wrap(byte[] iso, Container container) {
     switch (container) {
-      case Container.MdfCooked: return iso;
-      case Container.MdfRaw: return RawMode1(iso);
+      case Container.MdfCooked or Container.BinCueCooked: return iso;
+      case Container.MdfRaw or Container.BinCueRaw: return RawMode1(iso);
       case Container.Cdi: {
         using var ms = new MemoryStream();
         ms.Write(new byte[CdiDescriptor.StandardPregapSectors * 2048]);
@@ -98,6 +99,7 @@ public sealed class CdImageRockRidgeTests {
     using var stream = new MemoryStream(image);
     return container switch {
       Container.MdfCooked or Container.MdfRaw => ReadAll(new MdfReader(stream), r => r.Entries, (r, e) => (e.FullPath, e.IsDirectory, () => r.Extract(e))),
+      Container.BinCueCooked or Container.BinCueRaw => ReadAll(new BinCueReader(stream), r => r.Entries, (r, e) => (e.FullPath, e.IsDirectory, () => r.Extract(e))),
       Container.Cdi => ReadAll(new CdiReader(stream), r => r.Entries, (r, e) => (e.FullPath, e.IsDirectory, () => r.Extract(e))),
       _ => ReadAll(new NrgReader(stream), r => r.Entries, (r, e) => (e.FullPath, e.IsDirectory, () => r.Extract(e))),
     };
@@ -124,9 +126,12 @@ public sealed class CdImageRockRidgeTests {
   [TestCase(Container.Cdi, true)]
   [TestCase(Container.Nrg, true)]
   [TestCase(Container.NrgRaw, true)]
+  [TestCase(Container.BinCueCooked, true)]
+  [TestCase(Container.BinCueRaw, true)]
   [TestCase(Container.MdfRaw, false)]
   [TestCase(Container.Cdi, false)]
   [TestCase(Container.Nrg, false)]
+  [TestCase(Container.BinCueRaw, false)]
   [Category("RoundTrip")]
   public void GivenARockRidgeOrJolietTrack_WhenTheContainerIsRead_ThenItListsTheRealNames(Container container, bool rockRidge) {
     var image = Wrap(OurIso(rockRidge), container);
@@ -136,6 +141,7 @@ public sealed class CdImageRockRidgeTests {
   [TestCase(Container.MdfRaw)]
   [TestCase(Container.Cdi)]
   [TestCase(Container.Nrg)]
+  [TestCase(Container.BinCueRaw)]
   [Category("RoundTrip")]
   public void GivenAPlainIso9660Track_WhenTheContainerIsRead_ThenItListsTheIso9660Identifiers(Container container) {
     var image = Wrap(OurIso(rockRidge: false, joliet: false), container);
@@ -196,6 +202,7 @@ public sealed class CdImageRockRidgeTests {
   [TestCase(Container.Cdi)]
   [TestCase(Container.Nrg)]
   [TestCase(Container.NrgRaw)]
+  [TestCase(Container.BinCueRaw)]
   [Category("OsIntegration")]
   [Category("ExternalFsInterop")]
   public void GivenATrackXorrisoMade_WhenTheContainerIsRead_ThenItListsXorrisosNames(Container container) {

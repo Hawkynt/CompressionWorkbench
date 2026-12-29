@@ -1,6 +1,5 @@
 #pragma warning disable CS1591
 using Compression.Registry;
-using static Compression.Registry.FormatHelpers;
 
 namespace FileFormat.Mdf;
 
@@ -65,11 +64,8 @@ public sealed class MdfFormatDescriptor :
 
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     using var reader = new MdfReader(stream, leaveOpen: true);
-    foreach (var entry in reader.Entries) {
-      if (entry.IsDirectory) continue;
-      if (files != null && !MatchesFilter(entry.FullPath, files)) continue;
-      WriteFile(outputDir, entry.FullPath, reader.Extract(entry));
-    }
+    FileSystem.Iso.IsoTrackView.WriteReadable(reader.Entries.Where(e => !e.IsDirectory).Select(e => (e.FullPath, (Func<byte[]>)(() => reader.Extract(e)))),
+      reader.MissingFolders, outputDir, files, "MDF");
   }
 
   /// <summary>

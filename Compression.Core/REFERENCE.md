@@ -10547,9 +10547,10 @@ Inherits `Stream`. Implements `IAsyncDisposable`, `IDisposable`.
 | `CanSeek` | `override bool CanSeek { get; }` |  |
 | `CanWrite` | `override bool CanWrite { get; }` |  |
 | `HasSpilled` | `bool HasSpilled { get; }` | True if the stream has spilled to disk; false if still entirely in-memory. |
+| `KeepSpillFile` | `bool KeepSpillFile { get; init; }` | Whether the spill file outlives the streams opened on it. When set, the content can be opened any number of times, `SpillPath` stays set after `Dispose`, and whoever created this stream deletes the file. `Cancel` still deletes it. |
 | `Length` | `override long Length { get; }` |  |
 | `Position` | `override long Position { get; set; }` |  |
-| `SpillPath` | `string SpillPath { get; }` | The path of the spill file, or `null` if the stream has not yet spilled. Exposed for diagnostics / tests. |
+| `SpillPath` | `string SpillPath { get; }` | The path of the spill file, or `null` if the stream has not yet spilled, or handed the file over on dispose. |
 | `SpillThresholdBytes` | `long SpillThresholdBytes { get; }` | The configured spill threshold. Writes that would push the total count above this value trigger a switch to a temp file. |
 | `Cancel` | `void Cancel()` | Cancels the commit callback: the buffered content is discarded and the spill file (if any) is deleted on dispose. The callback registered via the constructor will NOT fire. |
 | `Dispose` | `protected override void Dispose(bool disposing)` |  |
