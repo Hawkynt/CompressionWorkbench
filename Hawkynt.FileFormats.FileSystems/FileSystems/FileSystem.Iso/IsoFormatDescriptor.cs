@@ -370,8 +370,16 @@ public sealed class IsoFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   }
 
   /// <inheritdoc/>
+  /// <remarks>
+  /// A file that cannot be read whole (the image was cut short, its zisofs data is damaged) is left
+  /// out and does not keep the others from being written; once they are, it is reported.
+  /// </remarks>
+  /// <exception cref="InvalidDataException">At least one file is damaged; every whole one was written.</exception>
+  /// <exception cref="NotSupportedException">Nothing is damaged, but a file is recorded in a way that is not supported.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     var r = new IsoReader(stream);
+    var damaged = new List<string>();
+    var unsupported = new List<string>();
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.Name, files)) continue;
       // Folders are created too, so an empty one survives extraction.
@@ -380,9 +388,25 @@ public sealed class IsoFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
         continue;
       }
       // Streamed, not buffered: an ISO entry may be larger than a byte[] can hold.
+      Action<Stream> copy;
+      try {
+        copy = r.PrepareExtract(e);
+      } catch (InvalidDataException problem) {
+        damaged.Add(problem.Message);
+        continue;
+      } catch (NotSupportedException problem) {
+        unsupported.Add(problem.Message);
+        continue;
+      }
       using var target = CreateEntryFile(outputDir, e.Name);
-      r.ExtractTo(e, target);
+      copy(target);
     }
+
+    if (damaged.Count > 0) throw new InvalidDataException(Summary([.. damaged, .. unsupported]));
+    if (unsupported.Count > 0) throw new NotSupportedException(Summary(unsupported));
+
+    static string Summary(List<string> problems)
+      => problems.Count == 1 ? problems[0] : $"{problems[0]} ({problems.Count - 1} more not extracted)";
   }
 
   /// <summary>

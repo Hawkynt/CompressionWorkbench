@@ -382,11 +382,20 @@ public sealed class IsoReader : IDisposable {
   public void ExtractTo(IsoEntry entry, Stream destination) {
     ArgumentNullException.ThrowIfNull(entry);
     ArgumentNullException.ThrowIfNull(destination);
-    if (entry.IsDirectory) return;
+    PrepareExtract(entry)(destination);
+  }
+
+  /// <summary>
+  /// Checks that the image holds everything <paramref name="entry"/> needs and returns the copy
+  /// still to be made, so a caller opens its destination only for a file it can fill.
+  /// </summary>
+  /// <exception cref="InvalidDataException">The entry's data lies outside the image or is damaged.</exception>
+  /// <exception cref="NotSupportedException">The entry is recorded in a way this reader does not decode.</exception>
+  internal Action<Stream> PrepareExtract(IsoEntry entry) {
+    if (entry.IsDirectory) return static _ => { };
     if (entry.IsSymlink) {
       var target = Encoding.UTF8.GetBytes(entry.LinkTarget ?? "");
-      destination.Write(target, 0, target.Length);
-      return;
+      return destination => destination.Write(target, 0, target.Length);
     }
     if (entry.MountLimitation is { } limitation)
       throw new NotSupportedException($"ISO9660: '{entry.Name}' cannot be decoded safely: {limitation}");
@@ -395,21 +404,26 @@ public sealed class IsoReader : IDisposable {
       if (entry.StoredSize > Array.MaxLength || segment.PhysicalOffset < 0 || segment.PhysicalOffset > _data.Length - entry.StoredSize)
         throw new InvalidDataException($"ISO9660: zisofs file '{entry.Name}' lies outside the image.");
       var decoded = IsoRockRidge.DecodeZisofs(_data.Read(segment.PhysicalOffset, (int)entry.StoredSize), zf, entry.Name);
-      destination.Write(decoded, 0, decoded.Length);
-      return;
+      return destination => destination.Write(decoded, 0, decoded.Length);
     }
 
+    var segments = Segments(entry);
     long logical = 0;
-    foreach (var segment in Segments(entry)) {
+    foreach (var segment in segments) {
       if (segment.LogicalOffset != logical)
         throw new InvalidDataException($"ISO9660: '{entry.Name}' has a discontinuous file-section map.");
-      if (segment.PhysicalOffset < 0 || segment.PhysicalOffset > _data.Length - segment.Length)
+      // An empty section needs no sector, so wherever its record points nothing is missing.
+      if (segment.Length > 0 && (segment.PhysicalOffset < 0 || segment.PhysicalOffset > _data.Length - segment.Length))
         throw new InvalidDataException($"ISO9660: '{entry.Name}' has a file section outside the image.");
-      _data.CopyTo(segment.PhysicalOffset, destination, segment.Length);
       logical = checked(logical + segment.Length);
     }
     if (logical != entry.Size)
       throw new InvalidDataException($"ISO9660: '{entry.Name}' file sections produce {logical} of {entry.Size} bytes.");
+
+    return destination => {
+      foreach (var segment in segments.Where(static s => s.Length > 0))
+        _data.CopyTo(segment.PhysicalOffset, destination, segment.Length);
+    };
   }
 
   /// <summary>Extracts the logical data for the given entry.</summary>
