@@ -196,7 +196,12 @@ internal static class IsoRockRidge {
       var z = stored[(int)from..(int)to];
       if (z.Length < 2 || (z[0] & 0x0F) != 8 || ((z[0] << 8) | z[1]) % 31 != 0)
         throw new InvalidDataException($"ISO9660: zisofs file '{name}' block {i} is not a zlib stream.");
-      var inflated = DeflateDecompressor.Decompress(z[2..]);
+      byte[] inflated;
+      try {
+        inflated = DeflateDecompressor.Decompress(z[2..]);
+      } catch (Exception e) when (e is InvalidDataException or EndOfStreamException) {
+        throw new InvalidDataException($"ISO9660: zisofs file '{name}' block {i} is damaged: {e.Message}", e);
+      }
       if (inflated.Length != expected)
         throw new InvalidDataException($"ISO9660: zisofs file '{name}' block {i} inflated to {inflated.Length} bytes, expected {expected}.");
       inflated.CopyTo(output, i * block);
