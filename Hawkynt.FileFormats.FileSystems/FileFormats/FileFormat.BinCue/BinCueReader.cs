@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace FileFormat.BinCue;
 
@@ -7,7 +8,7 @@ namespace FileFormat.BinCue;
 /// Supports raw 2352-byte sectors (Mode 1 and Mode 2 Form 1), 2336-byte sectors,
 /// and plain 2048-byte ISO sector streams.
 /// </summary>
-public sealed class BinCueReader : IDisposable {
+public sealed partial class BinCueReader : IDisposable {
   // ISO 9660 constants
   private const int Iso9660SectorSize = 2048;
   private const int RawSectorSize = 2352;
@@ -15,6 +16,12 @@ public sealed class BinCueReader : IDisposable {
   private const int PvdLba = 16;
   private const int Mode1DataOffset = 16;   // sync(12) + addr(3) + mode(1) = 16
   private const int Mode2Form1DataOffset = 24; // sync(12) + addr(3) + mode(1) + subheader(8) = 24
+
+  /// <summary>The 12 bytes every raw 2352-byte CD-ROM sector starts with (ECMA-130, clause 14).</summary>
+  private static ReadOnlySpan<byte> SectorSync => [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+
+  /// <summary>How much of a cue sheet is searched for its first FILE command.</summary>
+  private const int CueSheetProbeBytes = 64 * 1024;
 
   private readonly Stream _stream;
   private readonly bool _leaveOpen;
@@ -44,6 +51,38 @@ public sealed class BinCueReader : IDisposable {
   }
 
   /// <summary>
+  /// Tells whether the bytes prove a CD image: an ISO 9660 primary volume descriptor at sector 16 in one of the
+  /// supported sector layouts, or a raw data sector's sync pattern at the start. A BIN file has no header, so
+  /// a pure audio track cannot be told from any other data and is not recognised.
+  /// </summary>
+  /// <param name="stream">The seekable stream to look at. Its position is restored.</param>
+  public static bool IsCdImage(Stream stream) {
+    ArgumentNullException.ThrowIfNull(stream);
+    var saved = stream.Position;
+    try {
+      return HasIso9660Volume(stream) || StartsWithSectorSync(stream);
+    } finally {
+      stream.Position = saved;
+    }
+  }
+
+  /// <summary>
+  /// Refuses a stream that holds no ISO 9660 volume, naming the reason, so that it is not taken for an empty disc.
+  /// </summary>
+  /// <exception cref="NotSupportedException">A cue sheet, or a CD image without an ISO 9660 volume.</exception>
+  /// <exception cref="InvalidDataException">Neither of the two.</exception>
+  internal static void RequireIso9660Volume(Stream stream) {
+    ArgumentNullException.ThrowIfNull(stream);
+    if (HasIso9660Volume(stream))
+      return;
+    if (StartsWithSectorSync(stream))
+      throw new NotSupportedException("This CD image holds no ISO 9660 volume at sector 16; other disc layouts are not read.");
+    if (CueSheetTarget(stream) is { } image)
+      throw new NotSupportedException($"This is a cue sheet, which only describes a disc; open the image it names instead: {image}");
+    throw new InvalidDataException("Not a CD image: no raw sector sync pattern and no ISO 9660 volume at sector 16.");
+  }
+
+  /// <summary>
   /// Extracts the raw data for a file entry.
   /// </summary>
   /// <param name="entry">The file entry to extract. Must not be a directory.</param>
@@ -61,6 +100,34 @@ public sealed class BinCueReader : IDisposable {
   // -------------------------------------------------------------------------
   // Sector geometry detection
   // -------------------------------------------------------------------------
+
+  private static bool HasIso9660Volume(Stream stream)
+    => TryProbe(stream, RawSectorSize, Mode1DataOffset)
+       || TryProbe(stream, RawSectorSize, Mode2Form1DataOffset)
+       || TryProbe(stream, SectorSize2336, 8)
+       || TryProbe(stream, Iso9660SectorSize, 0);
+
+  private static bool StartsWithSectorSync(Stream stream) {
+    if (stream.Length < RawSectorSize)
+      return false;
+
+    Span<byte> head = stackalloc byte[12];
+    stream.Position = 0;
+    return stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false) == head.Length && head.SequenceEqual(SectorSync);
+  }
+
+  /// <summary>The file named by the first FILE command of a cue sheet, or null when there is none.</summary>
+  private static string? CueSheetTarget(Stream stream) {
+    var buffer = new byte[(int)Math.Min(CueSheetProbeBytes, stream.Length)];
+    stream.Position = 0;
+    var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+    var match = CueFileCommand().Match(Encoding.UTF8.GetString(buffer, 0, read));
+    return match.Success ? match.Groups["name"].Value : null;
+  }
+
+  [GeneratedRegex("""^\uFEFF?[ \t]*FILE[ \t]+(?:"(?<name>[^"\r\n]+)"|(?<name>\S+))[ \t]+(?:BINARY|MOTOROLA|WAVE|AIFF|MP3|FLAC)[ \t]*\r?$""",
+    RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+  private static partial Regex CueFileCommand();
 
   private static (int SectorSize, int DataOffset) DetectSectorGeometry(Stream stream) {
     // Try 2352-byte raw sectors first: look for CD001 at LBA 16, Mode 1 offset 16

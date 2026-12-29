@@ -3207,6 +3207,7 @@ Implements `IDisposable`.
 | `Entries` | `IReadOnlyList<BinCueEntry> Entries { get; }` | Gets all file and directory entries found in the ISO 9660 file system. |
 | `Dispose` | `void Dispose()` |  |
 | `Extract` | `byte[] Extract(BinCueEntry entry)` | Extracts the raw data for a file entry. |
+| `IsCdImage` | `static bool IsCdImage(Stream stream)` | Tells whether the bytes prove a CD image: an ISO 9660 primary volume descriptor at sector 16 in one of the supported sector layouts, or a raw data sector's sync pattern at the start. A BIN file has no header, so a pure audio track cannot be told from any other data and is not recognised. |
 
 ### Namespace `FileFormat.BitLocker`
 

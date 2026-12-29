@@ -50,7 +50,8 @@ public sealed class BinCueFormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   /// </summary>
   public IReadOnlyList<string> CompoundExtensions => [];
   // No reliable file-header magic: the BIN file is raw sector data and the
-  // CUE file is plain text; detection relies on extension.
+  // CUE file is plain text. Detection starts from the extension; a ".bin" also
+  // has to pass BinCueReader.IsCdImage.
   /// <summary>
   /// Gets the magic signatures.
   /// </summary>
@@ -76,6 +77,7 @@ public sealed class BinCueFormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   /// Lists the entries in the supplied container.
   /// </summary>
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
+    BinCueReader.RequireIso9660Volume(stream);
     var r = new BinCueReader(stream, leaveOpen: true);
     return r.Entries.Select((e, i) => new ArchiveEntryInfo(i, e.FullPath, e.Size,
       e.Size, "iso9660", e.IsDirectory, false, null)).ToList();
@@ -85,6 +87,7 @@ public sealed class BinCueFormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   /// Decodes the supplied input.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
+    BinCueReader.RequireIso9660Volume(stream);
     var r = new BinCueReader(stream, leaveOpen: true);
     foreach (var e in r.Entries) {
       if (e.IsDirectory) continue;
