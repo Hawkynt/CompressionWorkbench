@@ -33,8 +33,8 @@ public class ParallelsHddTests {
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(20, 4), 16);                 // heads
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(24, 4), 4);                  // cylinders
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(28, 4), blockSizeSectors);   // block size (sectors)
-    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(32, 4), imageSizeSectors);   // image size (sectors)
-    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(36, 4), batEntries);         // BAT entries
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(32, 4), batEntries);         // BAT entries
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(36, 4), imageSizeSectors);   // image size (sectors)
 
     // BAT at offset 64: entry 0 -> sector 1, entry 1 -> 0 (unallocated).
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(64, 4), block0StartSector);
@@ -97,7 +97,7 @@ public class ParallelsHddTests {
   }
 
   [Test, Category("Exceptional")]
-  public void Malformed_DoesNotThrow() {
+  public void Malformed_WritesTheRawViewsThenReportsIt() {
     var garbage = new byte[128];
     Array.Fill(garbage, (byte)0x22);
     var d = new ParallelsHddFormatDescriptor();
@@ -107,7 +107,7 @@ public class ParallelsHddTests {
       using var ms = new MemoryStream(garbage);
       Assert.DoesNotThrow(() => d.List(ms, null));
       ms.Position = 0;
-      Assert.DoesNotThrow(() => d.Extract(ms, dir, null, null));
+      Assert.Throws<InvalidDataException>(() => d.Extract(ms, dir, null, null));
       var full = File.ReadAllBytes(Path.Combine(dir, "FULL.hds"));
       Assert.That(full, Is.EqualTo(garbage));
       var meta = File.ReadAllText(Path.Combine(dir, "metadata.ini"));

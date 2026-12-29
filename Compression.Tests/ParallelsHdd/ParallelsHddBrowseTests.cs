@@ -45,8 +45,8 @@ public class ParallelsHddBrowseTests {
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(20, 4), 16);           // heads
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(24, 4), 4);            // cylinders
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(28, 4), totalSectors); // block size (sectors) = whole disk
-    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(32, 4), totalSectors); // image size (sectors)
-    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(36, 4), 1);            // BAT entries
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(32, 4), 1);            // BAT entries
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(36, 4), totalSectors); // image size (sectors)
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(64, 4), 1);            // BAT[0] -> sector 1
     Array.Copy(rawDisk, 0, buf, SectorSize, rawDisk.Length);
     return buf;
@@ -100,8 +100,8 @@ public class ParallelsHddBrowseTests {
     "WithoutFreeSpace"u8.CopyTo(buf.AsSpan(0, 16));
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(16, 4), 2);
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(28, 4), imageSizeSectors); // one block = whole disk
-    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(32, 4), imageSizeSectors);
-    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(36, 4), 1);                // 1 BAT entry
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(32, 4), 1);                // 1 BAT entry
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(36, 4), imageSizeSectors);
     BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(64, 4), 0);                // unallocated -> zeros
 
     using var ms = new MemoryStream(buf);
