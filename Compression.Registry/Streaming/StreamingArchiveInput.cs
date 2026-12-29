@@ -8,9 +8,11 @@ namespace Compression.Registry.Streaming;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The factory is invoked at most once per input by an
-/// <see cref="IArchiveCreatable.CreateFromStreams"/> implementation; the
-/// returned stream is disposed after consumption. The source <c>OpenStream</c>
+/// An <see cref="IArchiveCreatable.CreateFromStreams"/> implementation may
+/// invoke the factory any number of times (to look at the content first, or to
+/// write a file in several runs) until it returns. Every call has to give a new
+/// stream over the same bytes from the start, which the implementation
+/// disposes. The source <c>OpenStream</c>
 /// is typically a <see cref="BoundedEntryStream"/> sized to the entry's
 /// logical size, so the writer physically cannot copy slack or
 /// adjacent-entry bytes through the pipeline.

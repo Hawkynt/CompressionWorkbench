@@ -103,6 +103,42 @@ public class DeferredLengthWriteStreamTests {
     } finally { TryClean(dir); }
   }
 
+  [Test, Category("Spec")]
+  public void KeepSpillFile_ContentOpensAgainAndTheCreatorDeletesTheFile() {
+    var dir = MakeSpillDir();
+    try {
+      var payload = new byte[256];
+      Random.Shared.NextBytes(payload);
+      Func<Stream>? open = null;
+      var dlw = new DeferredLengthWriteStream((_, factory) => open = factory, spillThresholdBytes: 64, spillDirectory: dir) { KeepSpillFile = true };
+      dlw.Write(payload);
+      dlw.Dispose();
+
+      using (var outer = open!())
+        for (var pass = 0; pass < 2; ++pass) {
+          using var again = open();
+          using var sink = new MemoryStream();
+          again.CopyTo(sink);
+          Assert.That(sink.ToArray(), Is.EqualTo(payload));
+          Assert.That(outer.Position, Is.Zero, "every opened stream has its own position");
+        }
+      Assert.That(dlw.SpillPath, Is.Not.Null);
+      Assert.That(File.Exists(dlw.SpillPath), Is.True);
+    } finally { TryClean(dir); }
+  }
+
+  [Test, Category("ErrorHandling")]
+  public void KeepSpillFile_CancelStillDeletesTheFile() {
+    var dir = MakeSpillDir();
+    try {
+      using (var dlw = new DeferredLengthWriteStream((_, _) => { }, spillThresholdBytes: 64, spillDirectory: dir) { KeepSpillFile = true }) {
+        dlw.Write(new byte[256]);
+        dlw.Cancel();
+      }
+      Assert.That(Directory.GetFiles(dir), Is.Empty);
+    } finally { TryClean(dir); }
+  }
+
   [Test, Category("ErrorHandling")]
   public void Cancel_BeforeDispose_SuppressesCallback() {
     var dir = MakeSpillDir();
