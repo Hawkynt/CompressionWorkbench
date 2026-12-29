@@ -27,7 +27,7 @@ namespace FileFormat.Sbc;
 /// count. The format is <b>read-only</b>: there is no SBC encoder here.
 /// </para>
 /// </summary>
-public sealed class SbcFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations,
+public sealed class SbcFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations,
   IArchiveInMemoryExtract {
 
   /// <summary>
@@ -68,6 +68,13 @@ public sealed class SbcFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// </summary>
   public IReadOnlyList<MagicSignature> MagicSignatures =>
     [new MagicSignature([SbcCodec.SbcSyncword], Offset: 0, Confidence: 0.10)];
+
+  /// <summary>A second frame with the same parameters has to follow the first.</summary>
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) {
+    if (SbcCodec.ReadHeader(header) is not { } frame) return false;
+    var next = frame.FrameLengthBytes;
+    return header.Length >= next + 2 && header[next] == header[0] && header[next + 1] == header[1];
+  }
 
   /// <summary>
   /// Gets the methods.

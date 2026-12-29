@@ -57,6 +57,41 @@ public sealed class OnnxReader {
     IReadOnlyList<ValueInfo> Outputs
   );
 
+  /// <summary>
+  /// Tells whether <paramref name="header"/> starts a serialized <c>ModelProto</c>: a small
+  /// <c>ir_version</c>, then nothing but fields the message defines, each with its wire type and
+  /// inside the file, as far as the header reaches.
+  /// </summary>
+  internal static bool IsModel(ReadOnlySpan<byte> header, long? fileLength) {
+    const int highestIrVersion = 32; // onnx.proto is at 14; the rest is room for later releases
+    if (header.Length < 4 || header[0] != 0x08 || header[1] is 0 or > highestIrVersion) return false;
+
+    var reader = new ProtobufReader(header[2..]);
+    try {
+      while (reader.ReadTag(out var field, out var wireType)) {
+        // 5 model_version is the only other integer; 14 metadata_props, 20 training_info,
+        // 25 functions and 26 configuration are messages.
+        var expected = field switch {
+          1 or 5 => ProtobufReader.WireVarint,
+          2 or 3 or 4 or 6 or 7 or 8 or 14 or 20 or 25 or 26 => ProtobufReader.WireLengthDelimited,
+          _ => -1,
+        };
+        if (wireType != expected) return false;
+
+        if (wireType == ProtobufReader.WireLengthDelimited) {
+          var ahead = reader;
+          var length = ahead.ReadVarint();
+          if (length > (ulong)((fileLength ?? long.MaxValue) - 2 - ahead.Position)) return false;
+          if (length >= (ulong)ahead.Remaining) return true; // everything read so far fits
+        }
+        reader.SkipField(wireType);
+      }
+      return true;
+    } catch (InvalidDataException) {
+      return false;
+    }
+  }
+
   /// <summary>Parses an in-memory ONNX <c>ModelProto</c>.</summary>
   public static Model Read(ReadOnlySpan<byte> data) {
     long ir = 0, modelVersion = 0;

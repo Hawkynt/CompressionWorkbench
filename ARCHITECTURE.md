@@ -85,6 +85,22 @@ Format detection uses a four-stage pipeline, implemented in `Compression.Lib.For
 
 The first bytes of the file are checked against all registered format signatures. Signatures are hash-indexed by their first bytes for O(n) lookup rather than linear scanning. Each `IFormatDescriptor` provides a `MagicSignatures` list with byte patterns and offsets.
 
+A signature that fixes fewer than 16 bits (`MagicSignature.IsHint`: one byte, or a masked pattern) is only a hint, because one file in 256 meets it by chance. In content-only detection, of a file or of a partition, a hint names the format only when its descriptor implements `IHeaderConfirmation` and finds the format's structure in the header; otherwise the file stays `Unknown`. A hint still settles which claimant of a shared extension gets a file. What confirms a hint:
+
+| Format | Structure behind the byte |
+|--------|---------------------------|
+| ARC | Method 1 to 11, a NUL-terminated name without control characters, a first entry that fits the file |
+| Compact Pro | The directory's CRC-32 when the directory is in the bytes read, otherwise volume 1 and a directory offset below 16 MiB and inside the file |
+| GEMDOS | A BIOS Parameter Block with legal values in every field |
+| Intel HEX | A complete first record whose checksum holds |
+| Macrium pre-X | Block lengths of at most 64 MiB, and a first block that fits the file |
+| MPEG-TS | The sync byte at the start of the first three packets |
+| ONNX | `ir_version` up to 32, then only `ModelProto` fields with their wire types |
+| PKCS#12 | A DER/BER sequence that fits the file and starts with version 3 and the authSafe sequence |
+| SBC | A second frame with the same parameters where the first ends |
+| TI-TXT | A hexadecimal address line, then hexadecimal byte pairs, another address or `q` |
+| TRSDOS | Directory records that are free, or carry a printable name |
+
 ### Stage 2: Trial Decompression
 
 If magic bytes are ambiguous or absent, the `TrialDecompressor` (in `Compression.Analysis`) attempts all registered stream decompressors in parallel. Each decompressor runs in a try/catch with a timeout. A successful decompression that produces low-entropy output is a strong signal. Early termination occurs when a high-confidence match is found.

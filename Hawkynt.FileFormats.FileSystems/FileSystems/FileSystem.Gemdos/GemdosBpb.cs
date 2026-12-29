@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using System.Buffers.Binary;
+using System.Numerics;
 
 namespace FileSystem.Gemdos;
 
@@ -80,6 +81,21 @@ public sealed class GemdosBpb {
   /// Gets or sets the raw bytes.
   /// </summary>
   public byte[] RawBytes { get; init; } = [];
+
+  /// <summary>
+  /// True when every field a GEMDOS volume cannot do without holds a legal value. Hard-disk partitions
+  /// count in logical sectors of up to 16 KiB, which <see cref="Valid"/> does not accept.
+  /// </summary>
+  internal static bool IsPlausible(ReadOnlySpan<byte> image)
+    => image.Length >= 0x20
+      && image[0] == GemdosJump
+      && ReadU16Le(image, 0x0B) is >= 256 and <= 16384 and var bytesPerSector && BitOperations.IsPow2(bytesPerSector)
+      && BitOperations.IsPow2(image[0x0D])
+      && ReadU16Le(image, 0x0E) != 0
+      && image[0x10] is 1 or 2
+      && ReadU16Le(image, 0x11) != 0
+      && ReadU16Le(image, 0x13) != 0
+      && ReadU16Le(image, 0x16) != 0;
 
   /// <summary>
   /// Attempts to parse the value from the supplied data.

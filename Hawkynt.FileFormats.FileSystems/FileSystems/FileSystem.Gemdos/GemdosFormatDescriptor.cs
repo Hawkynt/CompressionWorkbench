@@ -34,7 +34,7 @@ namespace FileSystem.Gemdos;
 ///   <item><description><c>https://en.wikipedia.org/wiki/GEMDOS</c> — Wikipedia overview</description></item>
 /// </list>
 /// </summary>
-public sealed class GemdosFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations,
+public sealed class GemdosFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations,
     IArchiveCreatable, IArchiveShrinkable, IArchiveModifiable, IArchiveDefragmentable, IFilesystemExtentMap, IWipeEmpty, IFormatOptionsSchema, ILayoutOptimizable {
 
   /// <summary>
@@ -77,12 +77,15 @@ public sealed class GemdosFormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   public IReadOnlyList<MagicSignature> MagicSignatures => [
     // 0x60 at offset 0 (m68k BRA.S branch). 4-byte signature with masked tail —
     // we only require the jump byte to match; the displacement bytes are
-    // image-specific. Confidence 0.55 because a single byte is weak; the
-    // reader's BPB validation upgrades certainty downstream.
+    // image-specific. Confidence 0.55 because a single byte is weak;
+    // ConfirmsHeader validates the BPB behind it.
     new([0x60, 0x00, 0x00, 0x00],
         Offset: 0, Confidence: 0.55,
         Mask: [0xFF, 0x00, 0x00, 0x00]),
   ];
+
+  /// <inheritdoc />
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) => GemdosBpb.IsPlausible(header);
   /// <summary>
   /// Gets the methods.
   /// </summary>

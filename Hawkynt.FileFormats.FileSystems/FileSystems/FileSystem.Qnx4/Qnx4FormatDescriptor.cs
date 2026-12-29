@@ -60,16 +60,19 @@ public sealed class Qnx4FormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// Gets the magic signatures.
   /// </summary>
   public IReadOnlyList<MagicSignature> MagicSignatures => [
-    // QNX4 has no fixed superblock magic. Detection looks for any of the
-    // recognised "live inode" status bytes at offset 0x23D (= block 1, first
-    // inode entry's di_status field). Status bytes accepted:
-    //   0x01 = QNX4_FILE_USED  (Linux-friendly short-name file)
-    //   0x08 = QNX4_FILE_LINK  (long-name continuation marker — historical QNX4-utils)
-    //   0x09 = QNX4_FILE_USED|LINK (root self-reference emitted by our writer)
-    new([0x01], Offset: 0x23D, Confidence: 0.35),
-    new([0x08], Offset: 0x23D, Confidence: 0.35),
-    new([0x09], Offset: 0x23D, Confidence: 0.40),
+    // QNX4 has no magic number. The Linux driver knows a volume by the first inode entry of block 1,
+    // which is named "/" (fs/qnx4/inode.c, qnx4_checkroot). It also is a directory and in use.
+    new(RootEntry(0x2F, 0x00, 0x40, 0x01), Offset: 0x200, Confidence: 0.80, Mask: RootEntry(0xFF, 0xFF, 0xF0, 0x01)),
   ];
+
+  private static byte[] RootEntry(byte name, byte nameEnd, byte modeHigh, byte status) {
+    var entry = new byte[Qnx4Layout.InodeSize];
+    entry[Qnx4Layout.InName] = name;
+    entry[Qnx4Layout.InName + 1] = nameEnd;
+    entry[Qnx4Layout.InMode + 1] = modeHigh;
+    entry[Qnx4Layout.InStatus] = status;
+    return entry;
+  }
   /// <summary>
   /// Gets the methods.
   /// </summary>

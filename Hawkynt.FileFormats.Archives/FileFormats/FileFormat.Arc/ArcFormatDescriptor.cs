@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using System.Buffers.Binary;
 using Compression.Registry;
 using static Compression.Registry.FormatHelpers;
 
@@ -13,7 +14,7 @@ namespace FileFormat.Arc;
 ///   <item><description><c>https://en.wikipedia.org/wiki/ARC_(file_format)</c> — format history</description></item>
 /// </list>
 /// </summary>
-public sealed class ArcFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable, IArchiveModifiable, IArchiveDefragmentable, IArchiveLayoutMap {
+public sealed class ArcFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations, IArchiveCreatable, IArchiveModifiable, IArchiveDefragmentable, IArchiveLayoutMap {
 
   /// <summary>Rebuild-based defrag: extracts then re-creates the ARC archive in listing order.</summary>
   public void Defragment(Stream archive)
@@ -112,6 +113,21 @@ public sealed class ArcFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// Gets the magic signatures.
   /// </summary>
   public IReadOnlyList<MagicSignature> MagicSignatures => [new([0x1A], Confidence: 0.20)];
+
+  /// <inheritdoc />
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) {
+    if (header.Length < ArcConstants.OldHeaderSize || header[0] != ArcConstants.Magic) return false;
+    var method = header[1];
+    if (method is < ArcConstants.MethodStoredOld or > ArcConstants.MethodDistilled) return false;
+
+    var name = header.Slice(2, ArcConstants.FileNameLength);
+    var nameLength = name.IndexOf((byte)0);
+    if (nameLength < 1 || name[..nameLength].ContainsAnyInRange((byte)0x00, (byte)0x1F)) return false;
+
+    var headerSize = method == ArcConstants.MethodStoredOld ? ArcConstants.OldHeaderSize : ArcConstants.NewHeaderSize;
+    var packedSize = BinaryPrimitives.ReadUInt32LittleEndian(header[(2 + ArcConstants.FileNameLength)..]);
+    return fileLength is not { } length || headerSize + (long)packedSize <= length;
+  }
   /// <summary>
   /// Gets the methods.
   /// </summary>

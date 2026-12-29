@@ -35,7 +35,7 @@ public static class InnerFsDetector {
       // Phase 1: magic-signature-based detection via filesystem descriptors
       // only. This matters for mount composition: e.g. a VHD guest containing
       // ext4 must select our ext driver even when the host OS could mount ext4.
-      if (BestFilesystemMatch(header) is { } best)
+      if (BestFilesystemMatch(header, virtualDisk.Length) is { } best)
         return best;
 
       // Phase 2: heuristic detection for FAT (no magic signature in registry).
@@ -57,7 +57,7 @@ public static class InnerFsDetector {
       var deep = (int)Math.Min(DeepestFilesystemSignature(), virtualDisk.Length);
       if (deep <= header.Length)
         return null;
-      return BestFilesystemMatch(ReadPrefix(virtualDisk, deep));
+      return BestFilesystemMatch(ReadPrefix(virtualDisk, deep), virtualDisk.Length);
     } finally {
       virtualDisk.Position = savedPos;
     }
@@ -91,7 +91,7 @@ public static class InnerFsDetector {
     return read == length ? buffer : buffer[..read];
   }
 
-  private static IFormatDescriptor? BestFilesystemMatch(ReadOnlySpan<byte> header) {
+  private static IFormatDescriptor? BestFilesystemMatch(ReadOnlySpan<byte> header, long length) {
     IFormatDescriptor? best = null;
     var bestConfidence = 0.0;
 
@@ -103,7 +103,8 @@ public static class InnerFsDetector {
         continue;
 
       foreach (var sig in desc.MagicSignatures) {
-        if (MatchesMagic(header, sig) && sig.Confidence > bestConfidence) {
+        if (MatchesMagic(header, sig) && sig.Confidence > bestConfidence
+            && (!sig.IsHint || desc is IHeaderConfirmation format && format.ConfirmsHeader(header, length))) {
           bestConfidence = sig.Confidence;
           best = desc;
         }

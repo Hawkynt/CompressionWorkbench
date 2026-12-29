@@ -19,7 +19,7 @@ namespace FileFormat.FirmwareHex;
 ///   <item><description><c>https://srecord.sourceforge.net/man/man5/srec_ti_txt.5.html</c> — SRecord TI-TXT documentation; used only as an interoperability reference</description></item>
 /// </list>
 /// </summary>
-public sealed class TiTxtFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable,
+public sealed class TiTxtFormatDescriptor : IFormatDescriptor, IHeaderConfirmation, IArchiveFormatOperations, IArchiveCreatable,
   IArchiveModifiable, IArchiveDefragmentable, IArchiveWriteConstraints, ISyntheticEntryNames {
 
   private static readonly IReadOnlySet<string> SyntheticNames =
@@ -35,6 +35,9 @@ public sealed class TiTxtFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   public IReadOnlyList<string> Extensions => [];
   public IReadOnlyList<string> CompoundExtensions => [];
   public IReadOnlyList<MagicSignature> MagicSignatures => [new([(byte)'@'], Confidence: 0.15)];
+
+  /// <inheritdoc />
+  public bool ConfirmsHeader(ReadOnlySpan<byte> header, long? fileLength) => TiTxtReader.StartsWithSection(header);
   public IReadOnlyList<FormatMethodInfo> Methods => [new("stored", "Stored")];
   public string? TarCompressionFormatId => null;
   public AlgorithmFamily Family => AlgorithmFamily.Encoding;
