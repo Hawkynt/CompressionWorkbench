@@ -1,3 +1,5 @@
+using static Compression.Registry.FormatHelpers;
+
 namespace FileSystem.Iso;
 
 /// <summary>
@@ -63,6 +65,34 @@ internal sealed class IsoTrackView : IDisposable {
           throw new InvalidDataException($"{format}: '{entry.Name}' lies on sector {lba}, which is outside the disc's data tracks.");
     }
     return bytes;
+  }
+
+  /// <summary>
+  /// Writes every file that can be read, then reports what the image is missing: a file on sectors past its
+  /// end is left out, and a folder there is an error unless every file asked for was found.
+  /// </summary>
+  /// <exception cref="InvalidDataException">A file could not be read, or a folder is missing.</exception>
+  public static void WriteReadable(IEnumerable<(string Path, Func<byte[]> Read)> files, IReadOnlyList<string> missingFolders,
+      string outputDir, string[]? filter, string format) {
+    var damage = new List<string>();
+    var found = new List<string>();
+    foreach (var (path, read) in files) {
+      if (filter != null && !MatchesFilter(path, filter)) continue;
+      found.Add(path);
+      byte[] bytes;
+      try {
+        bytes = read();
+      } catch (InvalidDataException e) {
+        damage.Add(e.Message);
+        continue;
+      }
+      WriteFile(outputDir, path, bytes);
+    }
+
+    if (filter == null || filter.Any(wanted => !found.Exists(path => MatchesFilter(path, [wanted]))))
+      damage.AddRange(missingFolders.Select(f => $"{format}: the folder '{f}' lies past the end of the image."));
+    if (damage.Count > 0)
+      throw new InvalidDataException(damage.Count == 1 ? damage[0] : $"{damage[0]} ({damage.Count - 1} more missing or damaged)");
   }
 
   public void Dispose() => this.Reader.Dispose();

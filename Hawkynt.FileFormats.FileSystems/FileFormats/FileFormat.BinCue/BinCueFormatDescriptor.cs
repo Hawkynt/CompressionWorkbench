@@ -1,6 +1,5 @@
 #pragma warning disable CS1591
 using Compression.Registry;
-using static Compression.Registry.FormatHelpers;
 
 namespace FileFormat.BinCue;
 
@@ -78,22 +77,19 @@ public sealed class BinCueFormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   /// </summary>
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
     BinCueReader.RequireIso9660Volume(stream);
-    var r = new BinCueReader(stream, leaveOpen: true);
+    using var r = new BinCueReader(stream, leaveOpen: true);
     return r.Entries.Select((e, i) => new ArchiveEntryInfo(i, e.FullPath, e.Size,
       e.Size, "iso9660", e.IsDirectory, false, null)).ToList();
   }
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every file the image holds whole, then reports what lies past its end.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     BinCueReader.RequireIso9660Volume(stream);
-    var r = new BinCueReader(stream, leaveOpen: true);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.FullPath, files)) continue;
-      WriteFile(outputDir, e.FullPath, r.Extract(e));
-    }
+    using var r = new BinCueReader(stream, leaveOpen: true);
+    FileSystem.Iso.IsoTrackView.WriteReadable(r.Entries.Where(e => !e.IsDirectory).Select(e => (e.FullPath, (Func<byte[]>)(() => r.Extract(e)))),
+      r.MissingFolders, outputDir, files, "BIN/CUE");
   }
 
   /// <summary>

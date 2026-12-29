@@ -230,7 +230,7 @@ public class BinCueTests {
       ms.Position = 0;
 
       var r = new FileFormat.BinCue.BinCueReader(ms);
-      var fileEntry = r.Entries.FirstOrDefault(e => !e.IsDirectory && e.Name.StartsWith("DATA"));
+      var fileEntry = r.Entries.FirstOrDefault(e => !e.IsDirectory && e.Name == "data.bin");
       Assert.That(fileEntry, Is.Not.Null);
       Assert.That(fileEntry!.Size, Is.EqualTo(payload.Length));
       var extracted = r.Extract(fileEntry);
