@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using Compression.Core.Layout;
 using Compression.Registry;
+using Hawkynt.FileFormats.FileSystems;
 using static Compression.Registry.FormatHelpers;
 
 namespace FileFormat.Vhdx;
@@ -82,6 +83,7 @@ public sealed class VhdxFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
     if (VhdxStream.OpenReadOnly(stream, out _) is { } vhdxStream) {
       using (vhdxStream) {
+        vhdxStream.ReadsLostDataAsZeros = true;
         vhdxStream.Position = 0;
         if (Compression.Core.DiskImage.PartitionedDiskLister.List(vhdxStream, password) is { } partitioned)
           return partitioned;
@@ -106,30 +108,48 @@ public sealed class VhdxFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// <summary>
   /// Decodes the supplied input.
   /// </summary>
+  /// <exception cref="InvalidDataException">The image is damaged; what can be read is written all the same.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    if (VhdxStream.OpenReadOnly(stream, out _) is { } vhdxStream) {
-      using (vhdxStream) {
-        vhdxStream.Position = 0;
-        if (Compression.Core.DiskImage.PartitionedDiskLister.Extract(vhdxStream, outputDir, password, files))
-          return;
-
-        var inner = InnerFsDetector.Detect(vhdxStream);
-        if (inner is IArchiveFormatOperations ops) {
-          try {
-            vhdxStream.Position = 0;
-            ops.Extract(vhdxStream, outputDir, password, files);
-            return;
-          } catch {
-            // fall through to structural extraction
-          }
-        }
-      }
+    using var disk = VhdxStream.OpenReadOnly(stream, out var refusal, out var isDamaged);
+    if (disk is null) {
+      var written = ExtractStructure(stream, outputDir, files);
+      if (isDamaged && (files is not { Length: > 0 } || written == 0))
+        throw new InvalidDataException(refusal);
+      return;
     }
 
+    disk.ReadsLostDataAsZeros = true;
+    DamagedDisk.Extract("VHDX", disk, files, () => {
+      if (!TryExtractInner(disk, outputDir, password, files))
+        ExtractStructure(stream, outputDir, files);
+    });
+  }
+
+  private static bool TryExtractInner(VhdxStream disk, string outputDir, string? password, string[]? files) {
+    disk.Position = 0;
+    if (Compression.Core.DiskImage.PartitionedDiskLister.Extract(disk, outputDir, password, files))
+      return true;
+
+    if (InnerFsDetector.Detect(disk) is not IArchiveFormatOperations ops)
+      return false;
+
+    try {
+      disk.Position = 0;
+      ops.Extract(disk, outputDir, password, files);
+      return true;
+    } catch {
+      return false; // the parts of the container are extracted instead
+    }
+  }
+
+  private static int ExtractStructure(Stream stream, string outputDir, string[]? files) {
+    var written = 0;
     foreach (var e in BuildEntries(stream)) {
       if (files != null && files.Length > 0 && !MatchesFilter(e.Name, files)) continue;
       WriteFile(outputDir, e.Name, e.Data);
+      ++written;
     }
+    return written;
   }
 
   /// <summary>

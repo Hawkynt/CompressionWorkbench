@@ -2,6 +2,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Compression.Core.Checksums;
+using Hawkynt.FileFormats.FileSystems;
 
 namespace FileFormat.Vhdx;
 
@@ -27,7 +28,7 @@ namespace FileFormat.Vhdx;
 /// updates that must be replayed before the BAT can be trusted (MS-VHDX 2.3); that
 /// is refused rather than read stale.</para>
 /// </remarks>
-public sealed class VhdxStream : Stream {
+public sealed class VhdxStream : Stream, IDamageableDisk {
   private const ulong StateNotPresent = 0;
   private const ulong StateZero = 2;
   private const ulong StateFullyPresent = 6;
@@ -152,9 +153,16 @@ public sealed class VhdxStream : Stream {
   }
 
   private void ReadPhysical(ulong entry, int blockOffset, Span<byte> destination) {
-    var physical = checked((long)(entry >> 20) * OneMib + blockOffset);
-    if (physical < OneMib || physical + destination.Length > this._backing.Length)
-      throw new InvalidDataException($"VHDX: payload block data at offset {physical} lies outside the file.");
+    var physical = PhysicalOffset(entry) + blockOffset;
+    if (physical < OneMib || physical + destination.Length > this._backing.Length) {
+      if (!this.ReadsLostDataAsZeros)
+        throw new InvalidDataException($"VHDX: payload block data at offset {physical} lies outside the file.");
+      this._hasReadLostData = true;
+      var there = physical < OneMib ? 0 : (int)Math.Clamp(this._backing.Length - physical, 0, destination.Length);
+      destination[there..].Clear();
+      destination = destination[..there];
+    }
+    if (destination.IsEmpty) return;
     this._backing.Position = physical;
     this._backing.ReadExactly(destination);
   }
@@ -199,6 +207,44 @@ public sealed class VhdxStream : Stream {
         this.ReadParent((long)blockIndex * this._blockSize + offsetInBlock, slice);
       done += take;
     }
+  }
+
+  // An offset no file can reach stands for all the others like it, so the sums with it cannot overflow.
+  private static long PhysicalOffset(ulong entry) => (long)Math.Min(entry >> 20, 1UL << 40) * OneMib;
+
+  // ── Damage ────────────────────────────────────────────────────────
+
+  /// <summary>Whether a block that the file says it has, but lacks, reads as zeros instead of being an error.</summary>
+  internal bool ReadsLostDataAsZeros {
+    get;
+    set {
+      field = value;
+      if (this._parent is { } parent) parent.ReadsLostDataAsZeros = value;
+    }
+  }
+
+  private bool _hasReadLostData;
+
+  bool IDamageableDisk.HasReadLostData => this._hasReadLostData || this._parent is IDamageableDisk { HasReadLostData: true };
+
+  string? IDamageableDisk.Damage
+    => DamagedDisk.DescribeLostBlocks(this._payloadBatEntries.Length, this.IsLost)
+       ?? (this._parent is IDamageableDisk { Damage: { } damage } ? "in its parent disk, " + damage : null);
+
+  private bool IsLost(long block) {
+    var entry = this._payloadBatEntries[block];
+    var state = entry & 0x07;
+    if (state is not (StateFullyPresent or StatePartiallyPresent)) return false;
+    if (state == StatePartiallyPresent && !this.HasSectorBitmap(block)) return true;
+    var start = PhysicalOffset(entry);
+    return start < OneMib || start + Math.Min(this._blockSize, this._dataLength - block * this._blockSize) > this._backing.Length;
+  }
+
+  private bool HasSectorBitmap(long block) {
+    var chunk = block / this._chunkRatio;
+    if (this._parent is null || chunk >= this._sectorBitmapEntries.Length) return false;
+    var entry = this._sectorBitmapEntries[chunk];
+    return (entry & 0x07) == SectorBitmapPresent && PhysicalOffset(entry) + OneMib <= this._backing.Length;
   }
 
   private long _bitmapCacheOffset = -1;
@@ -315,7 +361,7 @@ public sealed class VhdxStream : Stream {
   /// <summary>
   /// Opens a standalone (fixed or dynamic) VHDX guest disk for reading and in-place
   /// editing. Returns <c>null</c> for anything else, including differencing disks and
-  /// files with a log awaiting replay; use <see cref="OpenReadOnly" /> to read those.
+  /// files with a log awaiting replay; use <see cref="OpenReadOnly(Stream, out string?)" /> to read those.
   /// </summary>
   public static VhdxStream? TryOpen(Stream stream) {
     ArgumentNullException.ThrowIfNull(stream);
@@ -332,8 +378,13 @@ public sealed class VhdxStream : Stream {
   /// Opens any VHDX guest disk for reading, following a differencing disk's parent
   /// chain. Returns <c>null</c> with the reason when the disk cannot be read faithfully.
   /// </summary>
-  public static VhdxStream? OpenReadOnly(Stream stream, out string? reason) {
+  public static VhdxStream? OpenReadOnly(Stream stream, out string? reason) => OpenReadOnly(stream, out reason, out _);
+
+  /// <inheritdoc cref="OpenReadOnly(Stream, out string?)"/>
+  /// <param name="isDamaged">Whether the disk cannot be opened because the file itself is damaged.</param>
+  internal static VhdxStream? OpenReadOnly(Stream stream, out string? reason, out bool isDamaged) {
     ArgumentNullException.ThrowIfNull(stream);
+    isDamaged = false;
     try {
       var result = Open(stream, allowParent: true, 0, out reason);
       if (result is null && stream.CanSeek) stream.Position = 0;
@@ -341,6 +392,7 @@ public sealed class VhdxStream : Stream {
     } catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException
                                    or UnauthorizedAccessException or OverflowException or ArgumentException) {
       reason = ex.Message;
+      isDamaged = ex is InvalidDataException or EndOfStreamException or OverflowException;
       if (stream.CanSeek) stream.Position = 0;
       return null;
     }
@@ -348,11 +400,12 @@ public sealed class VhdxStream : Stream {
 
   private static VhdxStream? Open(Stream stream, bool allowParent, int depth, out string? reason) {
     reason = null;
-    if (!stream.CanSeek || stream.Length < 0x110000) { reason = "not a VHDX (too short)"; return null; }
+    if (!stream.CanSeek || stream.Length < 8) { reason = "not a VHDX (too short)"; return null; }
     stream.Position = 0;
     Span<byte> magic = stackalloc byte[8];
     stream.ReadExactly(magic);
     if (!magic.SequenceEqual("vhdxfile"u8)) { reason = "not a VHDX (no file type identifier)"; return null; }
+    if (stream.Length < 0x110000) throw new InvalidDataException("VHDX: the file ends before its tables.");
 
     var header = ReadActiveHeader(stream)
       ?? throw new InvalidDataException("VHDX: neither header has a valid signature and checksum.");
@@ -374,7 +427,12 @@ public sealed class VhdxStream : Stream {
       if (!allowParent) { reason = "VHDX: differencing disk"; return null; }
       if (depth >= MaxChainDepth)
         throw new InvalidDataException("VHDX: parent chain is too deep (or circular).");
-      parent = OpenParent(stream, meta, depth, owned);
+      try {
+        parent = OpenParent(stream, meta, depth, owned);
+      } catch (InvalidDataException e) {
+        // The child is not damaged by what is wrong with, or about, its parent.
+        throw new NotSupportedException(e.Message, e);
+      }
     }
 
     try {

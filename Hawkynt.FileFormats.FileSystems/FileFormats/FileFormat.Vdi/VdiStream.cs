@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using System.Buffers.Binary;
+using Hawkynt.FileFormats.FileSystems;
 
 namespace FileFormat.Vdi;
 
@@ -12,7 +13,7 @@ namespace FileFormat.Vdi;
 /// allocates a new data block at EOF and updates the BAM entry and the
 /// allocated block count.
 /// </summary>
-public sealed class VdiStream : Stream {
+public sealed class VdiStream : Stream, IDamageableDisk {
   private const uint DiscardedEntry = 0xFFFFFFFE;
   private const uint UnallocatedEntry = 0xFFFFFFFF;
   private const uint VdiSignature = 0xBEDA107F;
@@ -27,6 +28,7 @@ public sealed class VdiStream : Stream {
   private readonly uint[] _blockMap; // virtual block index -> physical block index (or 0xFFFFFFFF)
   private uint _allocatedCount;
   private long _position;
+  private bool _hasReadLostData;
 
   private VdiStream(Stream backing, long virtualSize, uint blockSize, uint blockCount,
                      uint offsetBlocks, uint offsetData, uint[] blockMap,
@@ -89,8 +91,11 @@ public sealed class VdiStream : Stream {
       } else {
         var physOffset = (long)_offsetData + (long)_blockMap[blockIdx] * _blockSize + blockOff;
         _backing.Position = physOffset;
-        var n = _backing.Read(buffer, offset, toRead);
-        if (n < toRead) Array.Clear(buffer, offset + n, toRead - n);
+        var n = _backing.ReadAtLeast(buffer.AsSpan(offset, toRead), toRead, throwOnEndOfStream: false);
+        if (n < toRead) {
+          Array.Clear(buffer, offset + n, toRead - n);
+          _hasReadLostData = true;
+        }
       }
 
       offset += toRead;
@@ -198,6 +203,16 @@ public sealed class VdiStream : Stream {
       _backing.Dispose();
     base.Dispose(disposing);
   }
+
+  // ── Damage ────────────────────────────────────────────────────────
+
+  bool IDamageableDisk.HasReadLostData => _hasReadLostData;
+
+  string? IDamageableDisk.Damage => DamagedDisk.DescribeLostBlocks(_blockCount, block => {
+    var needed = Math.Min(_blockSize, _virtualSize - block * _blockSize);
+    var entry = _blockMap[block];
+    return needed > 0 && entry < DiscardedEntry && (Int128)_offsetData + (Int128)entry * _blockSize + needed > _backing.Length;
+  });
 
   // ── Static factory ────────────────────────────────────────────────
 
