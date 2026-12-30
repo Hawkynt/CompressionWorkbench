@@ -8729,11 +8729,11 @@ Represents a btrfs entry.
 
 #### `BtrfsExtentMap`
 
-Walks a Btrfs image (single-device, non-RAID) and yields its actual on-disk byte layout. Targets the WORM-minimal writer profile: a single fs-tree leaf with INODE_ITEM + DIR_INDEX + (mostly inline) EXTENT_DATA items per file, plus a populated chunk tree for logical→physical translation. Inline extents surface as MetadataReserved (they live inside the metadata leaf); regular extents surface as Used runs. Streaming: reads go through a `SectorCache` so a 50 TB Btrfs image needs only a few MB of working set, not 50 TB of RAM. Only the 4 KiB superblock + a handful of node-sized reads (chunk tree, root tree, fs-tree leaf) actually hit the disk.
+Yields what the bytes of a Btrfs image are used for: runs of files as Used, everything else that is allocated as MetadataReserved. Files kept inside a tree block have a tile named `inline:<file>` within that of the block.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Single-pass walker. Parses the superblock at 0x10000, the `sys_chunk_array` for the boot chunk map, the chunk tree to extend it, the root tree to find the FS tree, and finally the FS tree leaves to emit per-file EXTENT_DATA runs. Reads flow through a `SectorCache` — the image is never loaded whole. |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Maps the image. Reads the trees only, not the data. |
 
 #### `BtrfsFilesystemDriverAdapter`
 
@@ -8781,14 +8781,14 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Performs the create operation. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
 | `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Defragments in place: the planner moves data extents, repoints their extent items and settles the extent tree; the pass is kept only if every file reads back unchanged. Anything else is refused and the volume left as it was — the rebuild that used to stand behind every refusal wrote a new volume at another size with new UUIDs, no label, no subvolumes and without compressed extents. |
-| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Walks the superblock + chunk tree + root tree + fs-tree leaf and yields the actual on-disk byte layout. Targets the WORM writer profile (single fs-tree leaf, mostly inline EXTENT_DATA): inline extents surface as MetadataReserved tiles (file content lives inside the metadata leaf), regular extents surface as Used runs after logical→physical translation through the chunk map. Multi-leaf b-trees are not walked here — the WORM writer doesn't produce them. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | What the bytes of the image are used for, from the extent tree and the trees of the subvolumes: runs of files as Used, tree blocks and all else that is allocated as reserved. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Native in-memory single-entry extraction routed through the bounded `OpenEntry`. |
 | `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a single filesystem entry as a bounded read-only stream. The reader produces the decoded file bytes by walking the entry's extent or block chain; the matched bytes are wrapped in a `BoundedEntryStream` sized to the entry's logical length so cluster/extent slack past the entry's end is physically unreachable through this view. |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Performs the wipe unused space operation. |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zeros what the extent tree does not list as allocated. Tips of files are left alone: where a volume has checksums, they cover whole sectors. |
 
 #### `BtrfsInPlaceAdder`
 
@@ -8810,16 +8810,19 @@ Modifier for Btrfs images produced by `BtrfsWriter`. `AddOrReplace` first attemp
 
 #### `BtrfsReader`
 
-Reads Btrfs filesystem images (single-device, non-RAID). Parses superblock, builds chunk map (logical-to-physical translation), traverses B-trees to enumerate files and extract their extents — inline, regular, preallocated, holes, and zlib / LZO / zstd compressed (see `BtrfsCompression`).
+Reads Btrfs filesystem images: the folder tree with its subvolumes and snapshots, and the files in it — inline, regular, preallocated, with holes, and zlib / LZO / zstd compressed (see `BtrfsCompression`).
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `BtrfsReader` | `BtrfsReader(Stream stream, bool leaveOpen = false)` | Initializes a new instance of `BtrfsReader`. |
+| `Damage` | `string Damage { get; }` | What is wrong with the volume or its folder tree, or `null` when nothing is. |
 | `Entries` | `IReadOnlyList<BtrfsEntry> Entries { get; }` | Gets the entries. |
-| `UsedRealChunkTree` | `bool UsedRealChunkTree { get; }` | Diagnostic: indicates whether the chunk map used during reading was non-empty, i.e. this image carries a real chunk tree as opposed to relying on identity-mapping fallback for synthetic test data. |
+| `Unsupported` | `string Unsupported { get; }` | Why a part of the folder tree cannot be read although nothing is damaged, or `null`. |
+| `UsedRealChunkTree` | `bool UsedRealChunkTree { get; }` | Diagnostic: whether the volume has a chunk map. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
+| `EnsureReadable` | `void EnsureReadable(BtrfsEntry entry)` | Reads `entry` and checks it without giving it back. |
 | `ExtractTo` | `void ExtractTo(BtrfsEntry entry, Stream destination)` | Writes `entry`'s bytes to `destination` without materialising them, exactly `Size` bytes long. Required for a file larger than a byte[] can hold. |
 | `Extract` | `byte[] Extract(BtrfsEntry entry)` | Decodes the supplied input. |
 

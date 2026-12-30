@@ -23,6 +23,23 @@ namespace Compression.Tests.Btrfs;
 [TestFixture]
 public class BtrfsExtentMapDepthTests {
 
+  // Other tools keep a copy of the superblock at 64 MiB; this library's writer puts data there.
+  [Test]
+  public void DataAtThePlaceOfTheSecondSuperblock_IsMappedOnce() {
+    var writer = new FileSystem.Btrfs.BtrfsWriter();
+    writer.AddFile("big.bin", new byte[80 << 20]);
+    using var image = new MemoryStream();
+    writer.WriteTo(image);
+
+    var tiles = new FileSystem.Btrfs.BtrfsFormatDescriptor().EnumerateExtents(image).OrderBy(t => t.Offset).ToList();
+
+    Assert.Multiple(() => {
+      Assert.That(tiles.Where(t => t.FileName == "big.bin").Sum(t => t.Length), Is.EqualTo(80 << 20));
+      for (var i = 1; i < tiles.Count; ++i)
+        Assert.That(tiles[i].Offset, Is.GreaterThanOrEqualTo(tiles[i - 1].Offset + tiles[i - 1].Length), $"{tiles[i - 1]} and {tiles[i]}");
+    });
+  }
+
   [Test, Category("Regression")]
   [TestCase(14)]
   [TestCase(32)]

@@ -52,6 +52,20 @@ public class BtrfsExternalConformanceTests {
       $"btrfs check emitted an ERROR line.\nstdout:\n{result.StdOut}\nstderr:\n{result.StdErr}");
   }
 
+  [TestCase("snapshots"), TestCase("sha256"), Category("OsIntegration")]
+  public void AVolumeOfTheKernel_StillPassesBtrfsCheck_AfterItsUnusedSpaceWasWiped(string name) {
+    if (!HasCommand("btrfs"))
+      Assert.Ignore("btrfs-progs (btrfs) not installed");
+
+    var imagePath = Path.Combine(this._tmpDir, "wiped.btrfs");
+    File.WriteAllBytes(imagePath, BtrfsReferenceImageTests.Image(name));
+    using (var image = File.Open(imagePath, FileMode.Open)) new BtrfsFormatDescriptor().WipeUnusedSpace(image);
+
+    var result = RunTool("btrfs", $"check --check-data-csum \"{imagePath}\"");
+
+    Assert.That(result.ExitCode, Is.EqualTo(0), $"stdout:\n{result.StdOut}\nstderr:\n{result.StdErr}");
+  }
+
   [Test, Category("OsIntegration")]
   public void InlineOnlyImage_PassesBtrfsCheckWithNoErrors() {
     if (!HasCommand("btrfs"))

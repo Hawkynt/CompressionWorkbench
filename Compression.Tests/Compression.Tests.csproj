@@ -384,8 +384,8 @@
     <EmbeddedResource Include="Chfs\ReferenceVectors\*.gz;Chfs\ReferenceVectors\*.manifest">
       <LogicalName>ChfsVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
-    <!-- Volumes the Linux btrfs driver wrote with compress-force; see Btrfs/ReferenceVectors/README.md. -->
-    <EmbeddedResource Include="Btrfs\ReferenceVectors\*.gz;Btrfs\ReferenceVectors\manifest.txt">
+    <!-- Volumes the Linux btrfs driver wrote; see Btrfs/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Btrfs\ReferenceVectors\*.gz;Btrfs\ReferenceVectors\manifest.txt;Btrfs\ReferenceVectors\*.manifest">
       <LogicalName>BtrfsVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- Volumes bcachefs-tools wrote; see BcacheFs/ReferenceVectors/README.md. -->

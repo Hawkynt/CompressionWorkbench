@@ -39,6 +39,7 @@ public static class BtrfsModifier {
 
     archive.Position = 0;
     var reader = new BtrfsReader(archive);
+    if (reader.Damage is { } damage) throw new InvalidDataException($"Btrfs: a damaged volume is not changed: {damage}.");
     var existing = new Dictionary<string, byte[]>(StringComparer.Ordinal);
     foreach (var entry in reader.Entries) {
       if (entry.IsDirectory) continue;
@@ -95,6 +96,7 @@ public static class BtrfsModifier {
   public static void Remove(Stream archive, IReadOnlyCollection<string> names) {
     archive.Position = 0;
     var reader = new BtrfsReader(archive);
+    if (reader.Damage is { } damage) throw new InvalidDataException($"Btrfs: a damaged volume is not changed: {damage}.");
     var nameSet = new HashSet<string>(names, StringComparer.Ordinal);
     var keep = new List<(string Name, byte[] Data)>();
     foreach (var entry in reader.Entries) {

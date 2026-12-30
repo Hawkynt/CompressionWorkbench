@@ -22,4 +22,7 @@ public sealed class BtrfsEntry {
   /// </summary>
   public DateTime? LastModified { get; init; }
   internal long Inode { get; init; }
+
+  /// <summary>The tree that has the inode: numbers of inodes are unique within one subvolume only.</summary>
+  internal ulong Tree { get; init; }
 }
