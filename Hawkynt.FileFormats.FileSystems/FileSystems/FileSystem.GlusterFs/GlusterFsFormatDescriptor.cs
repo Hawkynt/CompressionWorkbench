@@ -136,11 +136,24 @@ public sealed class GlusterFsFormatDescriptor :
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     using var reader = new GlusterFsReader(stream);
+    // Whatever is whole is written before anything that is not is reported.
+    Exception? problem = null;
     foreach (var entry in reader.Entries) {
       if (entry.IsDirectory) continue;
       if (files != null && !MatchesFilter(entry.Name, files)) continue;
-      WriteFile(outputDir, entry.Name, reader.Extract(entry));
+      byte[] data;
+      try {
+        data = reader.Extract(entry);
+      } catch (Exception ex) when (ex is InvalidDataException or NotSupportedException) {
+        problem = problem is InvalidDataException ? problem : ex;
+        continue;
+      }
+      WriteFile(outputDir, entry.Name, data);
     }
+    if (files == null && reader.Damage is { } damage)
+      throw new InvalidDataException($"GlusterFS: the brick is damaged: {damage}.", problem);
+    if (problem is InvalidDataException) throw new InvalidDataException($"GlusterFS: {problem.Message}", problem);
+    if (problem is not null) throw new NotSupportedException($"GlusterFS: {problem.Message}", problem);
   }
 
   Stream IArchiveFormatOperations.OpenEntry(Stream archive, string entryName, string? password) {

@@ -120,11 +120,20 @@ public sealed class LustreFormatDescriptor :
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     var r = new LustreReader(stream);
+    // Whatever is whole is written before anything that is not is reported.
+    Exception? problem = null;
     foreach (var e in r.Entries) {
       if (e.IsDirectory) continue;
       if (files != null && !MatchesFilter(e.Name, files)) continue;
-      WriteFile(outputDir, e.Name, r.Extract(e));
+      if (e.Problem is { } found)
+        problem = problem is InvalidDataException ? problem : found;
+      else
+        WriteFile(outputDir, e.Name, r.Extract(e));
     }
+    if (files == null && r.Damage is { } damage)
+      throw new InvalidDataException($"Lustre: the image is damaged: {damage}.", problem);
+    if (problem is InvalidDataException) throw new InvalidDataException($"Lustre: {problem.Message}", problem);
+    if (problem is not null) throw new NotSupportedException($"Lustre: {problem.Message}", problem);
   }
 
   Stream IArchiveFormatOperations.OpenEntry(Stream archive, string entryName, string? password) {

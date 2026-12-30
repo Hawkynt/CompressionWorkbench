@@ -25,4 +25,6 @@ public sealed class LustreEntry {
   /// Gets or sets the data.
   /// </summary>
   public byte[] Data { get; init; } = [];
+  /// <summary>Why the contents cannot be given back, or <see langword="null" /> when <see cref="Data" /> has them.</summary>
+  internal Exception? Problem { get; init; }
 }
