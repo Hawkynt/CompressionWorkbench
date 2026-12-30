@@ -316,6 +316,10 @@
     <EmbeddedResource Include="AndroidSuper\ReferenceVectors\*.gz">
       <LogicalName>AndroidSuperVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- An image made by Bochs' bximage; see BochsDisk/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="BochsDisk\ReferenceVectors\*.gz">
+      <LogicalName>BochsDiskVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Images made by qemu-img; see VirtualDisks/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="VirtualDisks\ReferenceVectors\*.gz">
       <LogicalName>VirtualDiskVectors.%(Filename)%(Extension)</LogicalName>

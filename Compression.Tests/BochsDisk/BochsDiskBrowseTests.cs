@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text;
 using FileFormat.BochsDisk;
 
@@ -33,30 +34,29 @@ public class BochsDiskBrowseTests {
     return raw;
   }
 
-  /// <summary>
-  /// Wraps a raw disk as a single-extent Bochs Redolog (Growing, v2). The whole
-  /// disk is one catalog extent (slot 0) with a zero-length bitmap, whose data
-  /// slab starts at the 512-aligned extent region.
-  /// </summary>
+  /// <summary>Wraps a raw disk as a Bochs Redolog (Growing, v2) of one extent with every sector marked.</summary>
   private static byte[] WrapBochs(byte[] rawDisk) {
-    const long catalogOffset = 512;
-    const long catalogBytes = 4;      // 1 entry
-    var extentRegion = (catalogOffset + catalogBytes + 511) & ~511L; // 1024
-    var buf = new byte[extentRegion + rawDisk.Length];
+    const int catalogOffset = 512;
+    const int bitmapOffset = catalogOffset + 4; // behind the catalog's one entry
+    var extentBytes = (int)BitOperations.RoundUpToPowerOf2((uint)rawDisk.Length);
+    var bitmapBytes = extentBytes / 512 / 8;
+    var dataOffset = bitmapOffset + (bitmapBytes + 511) / 512 * 512;
+    var buf = new byte[dataOffset + extentBytes];
 
     var enc = Encoding.ASCII;
     enc.GetBytes("Bochs Virtual HD Image").CopyTo(buf, 0);
     enc.GetBytes("Redolog").CopyTo(buf, 32);
     enc.GetBytes("Growing").CopyTo(buf, 48);
     var p = 64;
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(p, 4), 0x00020000u);           // version v2
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(p + 4, 4), 1u);                // catalog entries
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(p + 8, 4), 0u);                // bitmap bytes
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(p + 12, 4), (uint)rawDisk.Length); // extent bytes = whole disk
-    BinaryPrimitives.WriteUInt64BigEndian(buf.AsSpan(p + 16, 8), (ulong)rawDisk.Length); // disk size
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p, 4), 0x00020000u);              // version v2
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p + 4, 4), 512u);                 // header size
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p + 8, 4), 1u);                   // catalog entries
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p + 12, 4), (uint)bitmapBytes);
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p + 16, 4), (uint)extentBytes);
+    BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(p + 24, 8), (ulong)rawDisk.Length); // disk size, behind a timestamp
 
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan((int)catalogOffset, 4), 0u);   // catalog[0] -> slot 0
-    Array.Copy(rawDisk, 0, buf, (int)extentRegion, rawDisk.Length);
+    buf.AsSpan(bitmapOffset, bitmapBytes).Fill(0xFF);
+    rawDisk.CopyTo(buf, dataOffset);
     return buf;
   }
 

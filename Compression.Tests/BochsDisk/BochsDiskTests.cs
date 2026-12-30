@@ -8,17 +8,16 @@ namespace Compression.Tests.BochsDisk;
 public class BochsDiskTests {
 
   private const uint ExtentBytes = 512;
-  private const uint BitmapBytes = 4;
+  private const uint BitmapBytes = 1;
   private const uint CatalogEntries = 2;
   private const ulong DiskSize = 1024; // 2 extents
 
   // Build a minimal Bochs Redolog (Growing, v2): catalog[0] allocated, catalog[1] unallocated.
   private static byte[] BuildSyntheticBochs(byte fill) {
     const long catalogOffset = 512;
-    var catalogBytes = (long)CatalogEntries * 4;
-    var extentRegion = ((catalogOffset + catalogBytes) + 511) & ~511L; // 1024
-    var perExtent = BitmapBytes + ExtentBytes; // 516
-    var total = (int)(extentRegion + perExtent); // one allocated extent
+    const int bitmapBlock = 512; // a bitmap takes whole sectors
+    const int extentRegion = (int)(catalogOffset + CatalogEntries * 4);
+    const int total = extentRegion + bitmapBlock + (int)ExtentBytes; // one allocated extent
     var buf = new byte[total];
 
     var enc = Encoding.ASCII;
@@ -26,18 +25,20 @@ public class BochsDiskTests {
     enc.GetBytes("Redolog").CopyTo(buf, 32);               // 16-byte type
     enc.GetBytes("Growing").CopyTo(buf, 48);               // 16-byte subtype
     var p = 64;
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(p, 4), 0x00020000u); // version v2
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(p + 4, 4), CatalogEntries);
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(p + 8, 4), BitmapBytes);
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(p + 12, 4), ExtentBytes);
-    BinaryPrimitives.WriteUInt64BigEndian(buf.AsSpan(p + 16, 8), DiskSize);
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p, 4), 0x00020000u); // version v2
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p + 4, 4), 512u);    // header size
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p + 8, 4), CatalogEntries);
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p + 12, 4), BitmapBytes);
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(p + 16, 4), ExtentBytes);
+    BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(p + 24, 8), DiskSize); // behind a timestamp
 
     // Catalog: entry 0 -> extent slot 0; entry 1 -> unallocated.
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan((int)catalogOffset, 4), 0u);
-    BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan((int)catalogOffset + 4, 4), 0xFFFFFFFFu);
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan((int)catalogOffset, 4), 0u);
+    BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan((int)catalogOffset + 4, 4), 0xFFFFFFFFu);
 
     // Extent 0 data (after its bitmap).
-    var dataStart = (int)extentRegion + (int)BitmapBytes;
+    buf[extentRegion] = 1; // its only sector was written
+    const int dataStart = extentRegion + bitmapBlock;
     for (var i = 0; i < ExtentBytes; ++i)
       buf[dataStart + i] = fill;
 
@@ -94,7 +95,7 @@ public class BochsDiskTests {
   }
 
   [Test, Category("Exceptional")]
-  public void Malformed_DoesNotThrow() {
+  public void Malformed_WritesTheRawViewsThenReportsIt() {
     var garbage = new byte[200];
     Array.Fill(garbage, (byte)0x2A);
     var d = new BochsDiskFormatDescriptor();
@@ -104,7 +105,7 @@ public class BochsDiskTests {
       using var ms = new MemoryStream(garbage);
       Assert.DoesNotThrow(() => d.List(ms, null));
       ms.Position = 0;
-      Assert.DoesNotThrow(() => d.Extract(ms, dir, null, null));
+      Assert.Throws<InvalidDataException>(() => d.Extract(ms, dir, null, null));
       var full = File.ReadAllBytes(Path.Combine(dir, "FULL.redolog"));
       Assert.That(full, Is.EqualTo(garbage));
       var meta = File.ReadAllText(Path.Combine(dir, "metadata.ini"));

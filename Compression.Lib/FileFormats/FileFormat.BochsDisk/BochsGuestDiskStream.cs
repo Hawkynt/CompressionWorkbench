@@ -1,44 +1,33 @@
-using System.Buffers.Binary;
-
 namespace FileFormat.BochsDisk;
 
 /// <summary>
-/// Read-only, seekable view of the guest disk reconstructed from a Bochs
-/// "Redolog" growing/undoable image. Extents are resolved lazily through the
-/// catalog on each read — no full flat copy of the disk is materialised, so the
-/// view is not bounded by the 2 GiB <see cref="Array"/> limit. Unallocated
-/// extents (catalog entry <c>0xFFFFFFFF</c>) read back as zero.
+/// Read-only, seekable view of the guest disk in a Bochs "Growing" redolog. Extents are
+/// resolved through the catalog on each read, so the disk is never held in memory. A sector
+/// reads as zeros when its extent is not allocated or the extent's bitmap does not mark it.
 /// </summary>
 internal sealed class BochsGuestDiskStream : Stream {
   private readonly Stream _source;
-  private readonly bool _leaveOpen;
-  private readonly uint[] _catalog;
-  private readonly long _extentRegion;
-  private readonly long _perExtent;
-  private readonly long _bitmapBytes;
-  private readonly long _extentBytes;
-  private readonly long _length;
+  private readonly BochsImage _image;
+  private readonly byte[] _bitmap;
+  private long _bitmapExtent = -1;
   private long _position;
 
-  public BochsGuestDiskStream(Stream source, uint[] catalog, long extentRegion,
-      long bitmapBytes, long extentBytes, long diskSize, bool leaveOpen = true) {
+  /// <summary>
+  /// Builds a lazy guest-disk stream over <paramref name="source"/>, which stays open on dispose.
+  /// </summary>
+  public BochsGuestDiskStream(Stream source, BochsImage image) {
     ArgumentNullException.ThrowIfNull(source);
-    ArgumentNullException.ThrowIfNull(catalog);
+    ArgumentNullException.ThrowIfNull(image);
     if (!source.CanSeek) throw new ArgumentException("Underlying stream must be seekable.", nameof(source));
     this._source = source;
-    this._leaveOpen = leaveOpen;
-    this._catalog = catalog;
-    this._extentRegion = extentRegion;
-    this._bitmapBytes = bitmapBytes;
-    this._extentBytes = extentBytes;
-    this._perExtent = bitmapBytes + extentBytes;
-    this._length = diskSize;
+    this._image = image;
+    this._bitmap = new byte[(image.ExtentBytes / BochsImage.SectorSize + 7) / 8];
   }
 
   public override bool CanRead => true;
   public override bool CanSeek => true;
   public override bool CanWrite => false;
-  public override long Length => this._length;
+  public override long Length => this._image.DiskLength;
 
   public override long Position {
     get => this._position;
@@ -50,35 +39,18 @@ internal sealed class BochsGuestDiskStream : Stream {
 
   public override int Read(byte[] buffer, int offset, int count) {
     ArgumentNullException.ThrowIfNull(buffer);
-    if (this._extentBytes <= 0) return 0;
-    if (this._position >= this._length) return 0;
+    if (this._position >= this.Length) return 0;
 
-    var remaining = (int)Math.Min(count, this._length - this._position);
+    var remaining = (int)Math.Min(count, this.Length - this._position);
     var produced = 0;
     while (produced < remaining) {
-      var extentIndex = this._position / this._extentBytes;
-      var within = (int)(this._position % this._extentBytes);
-      var chunk = (int)Math.Min(remaining - produced, this._extentBytes - within);
-
-      var slot = extentIndex < this._catalog.Length ? this._catalog[extentIndex] : 0xFFFFFFFFu;
-      if (slot != 0xFFFFFFFFu) {
-        var src = this._extentRegion + slot * this._perExtent + this._bitmapBytes + within;
-        if (src >= 0 && src + chunk <= this._source.Length) {
-          this._source.Position = src;
-          var got = 0;
-          while (got < chunk) {
-            var n = this._source.Read(buffer, offset + produced + got, chunk - got);
-            if (n <= 0) break;
-            got += n;
-          }
-          if (got < chunk)
-            Array.Clear(buffer, offset + produced + got, chunk - got);
-        } else {
-          Array.Clear(buffer, offset + produced, chunk);
-        }
-      } else {
-        Array.Clear(buffer, offset + produced, chunk);
-      }
+      var (extent, within) = Math.DivRem(this._position, this._image.ExtentBytes);
+      var chunk = (int)Math.Min(remaining - produced, this._image.ExtentBytes - within);
+      if (this._image.PlaceOf(extent) is { } place) {
+        this.LoadBitmap(extent, place.Bitmap);
+        chunk = this.ReadRun(buffer.AsSpan(offset + produced, chunk), place.Data, within);
+      } else
+        buffer.AsSpan(offset + produced, chunk).Clear();
 
       produced += chunk;
       this._position += chunk;
@@ -86,11 +58,57 @@ internal sealed class BochsGuestDiskStream : Stream {
     return produced;
   }
 
+  private void LoadBitmap(long extent, long start) {
+    if (this._bitmapExtent == extent)
+      return;
+    this._source.Position = start;
+    var got = this._source.ReadAtLeast(this._bitmap, this._bitmap.Length, throwOnEndOfStream: false);
+    this._bitmap.AsSpan(got).Clear();
+    this._bitmapExtent = extent;
+  }
+
+  // Serves the sectors from here on that are all marked or all unmarked, and returns their length.
+  private int ReadRun(Span<byte> target, long data, long within) {
+    var sector = within / BochsImage.SectorSize;
+    var isMarked = this.IsMarked(sector);
+    var end = (sector + 1) * BochsImage.SectorSize;
+    while (end < within + target.Length && this.IsMarked(end / BochsImage.SectorSize) == isMarked)
+      end += BochsImage.SectorSize;
+
+    target = target[..(int)Math.Min(target.Length, end - within)];
+    var got = 0;
+    if (isMarked && data + within < this._source.Length) {
+      this._source.Position = data + within;
+      got = this._source.ReadAtLeast(target, target.Length, throwOnEndOfStream: false);
+    }
+    // What a cut image lacks reads as zeros, too.
+    target[got..].Clear();
+    return target.Length;
+  }
+
+  private bool IsMarked(long sector) => (this._bitmap[sector / 8] >> (int)(sector % 8) & 1) != 0;
+
+  /// <summary>Writes the whole guest disk to an empty file and leaves extents that are not allocated, or lost with the end of the image, as holes.</summary>
+  public void CopyTo(FileStream target) {
+    var buffer = new byte[(int)Math.Min(this._image.ExtentBytes, 1024 * 1024)];
+    for (var start = 0L; start < this.Length; start += this._image.ExtentBytes) {
+      if (this._image.PlaceOf(start / this._image.ExtentBytes) is not { } place || place.Bitmap >= this._source.Length)
+        continue;
+      this._position = target.Position = start;
+      for (var left = Math.Min(this._image.ExtentBytes, this.Length - start); left > 0;) {
+        var n = this.Read(buffer, 0, (int)Math.Min(buffer.Length, left));
+        target.Write(buffer, 0, n);
+        left -= n;
+      }
+    }
+    target.SetLength(this.Length);
+  }
+
   public override long Seek(long offset, SeekOrigin origin) {
     this._position = origin switch {
       SeekOrigin.Begin => offset,
       SeekOrigin.Current => this._position + offset,
-      SeekOrigin.End => this._length + offset,
+      SeekOrigin.End => this.Length + offset,
       _ => throw new ArgumentOutOfRangeException(nameof(origin)),
     };
     return this._position;
@@ -99,53 +117,4 @@ internal sealed class BochsGuestDiskStream : Stream {
   public override void Flush() { }
   public override void SetLength(long value) => throw new NotSupportedException();
   public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-  protected override void Dispose(bool disposing) {
-    if (disposing && !this._leaveOpen) this._source.Dispose();
-    base.Dispose(disposing);
-  }
-
-  /// <summary>
-  /// Reads and validates the header, returning a lazy guest-disk stream, or
-  /// <c>null</c> when the image is not a reconstructable Bochs Redolog disk.
-  /// </summary>
-  public static BochsGuestDiskStream? TryOpen(Stream source) {
-    const int magicLen = 32, typeLen = 16, subtypeLen = 16;
-    if (!source.CanSeek) return null;
-    source.Position = 0;
-    Span<byte> head = stackalloc byte[magicLen + typeLen + subtypeLen + 24];
-    if (!TryReadExact(source, head)) return null;
-    if (!head[..magicLen].StartsWith("Bochs Virtual HD Image"u8)) return null;
-
-    var p = magicLen + typeLen + subtypeLen;
-    var version = BinaryPrimitives.ReadUInt32BigEndian(head.Slice(p, 4));
-    var catalogEntries = BinaryPrimitives.ReadUInt32BigEndian(head.Slice(p + 4, 4));
-    var bitmapBytes = BinaryPrimitives.ReadUInt32BigEndian(head.Slice(p + 8, 4));
-    var extentBytes = BinaryPrimitives.ReadUInt32BigEndian(head.Slice(p + 12, 4));
-    ulong diskSize = 0;
-    if (version >= 0x00020000)
-      diskSize = BinaryPrimitives.ReadUInt64BigEndian(head.Slice(p + 16, 8));
-    else if (extentBytes > 0)
-      diskSize = (ulong)catalogEntries * extentBytes;
-
-    if (catalogEntries == 0 || extentBytes == 0 || diskSize == 0) return null;
-    if ((long)catalogEntries * 4 > 256L * 1024 * 1024) return null;
-
-    const long catalogOffset = 512;
-    var catalogBytes = (long)catalogEntries * 4;
-    if (catalogOffset + catalogBytes > source.Length) return null;
-
-    source.Position = catalogOffset;
-    var catBuf = new byte[catalogBytes];
-    if (!TryReadExact(source, catBuf)) return null;
-    var catalog = new uint[catalogEntries];
-    for (var i = 0; i < catalog.Length; ++i)
-      catalog[i] = BinaryPrimitives.ReadUInt32BigEndian(catBuf.AsSpan(i * 4, 4));
-
-    var extentRegion = (catalogOffset + catalogBytes + 511) & ~511L;
-    return new BochsGuestDiskStream(source, catalog, extentRegion, bitmapBytes, extentBytes, (long)diskSize);
-  }
-
-  private static bool TryReadExact(Stream stream, Span<byte> buffer) =>
-    stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false) == buffer.Length;
 }
