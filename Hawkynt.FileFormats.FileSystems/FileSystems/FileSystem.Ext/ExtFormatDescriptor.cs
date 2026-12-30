@@ -411,20 +411,50 @@ public sealed class ExtFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// <summary>
   /// Decodes the supplied input.
   /// </summary>
+  /// <remarks>Files that cannot be read are not written; they are reported once all others are.</remarks>
+  /// <exception cref="InvalidDataException">The image is damaged.</exception>
+  /// <exception cref="NotSupportedException">The image is sound, but a part of it is encrypted or holds no files.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     var r = new ExtReader(stream);
-    foreach (var e in r.Entries) {
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
+    var selected = files == null ? r.Entries : r.Entries.Where(e => MatchesFilter(e.Name, files)).ToList();
+    Exception? damaged = null, unsupported = null;
+    var damagedCount = 0;
+    var unsupportedCount = 0;
+    foreach (var e in selected) {
       // Folders are created too, so an empty one survives extraction.
       if (e.IsDirectory) {
-        if (e.Name != "lost+found") CreateEntryDirectory(outputDir, e.Name);
+        CreateEntryDirectory(outputDir, e.Name);
         continue;
       }
-      // Streamed, not buffered: ext records i_size as a uint32, so an entry can
-      // approach 4 GB -- more than the byte[] Extract returns could hold.
+      try {
+        r.EnsureReadable(e);
+      } catch (InvalidDataException ex) {
+        damaged ??= ex;
+        ++damagedCount;
+        continue;
+      } catch (NotSupportedException ex) {
+        unsupported ??= ex;
+        ++unsupportedCount;
+        continue;
+      }
+      // Streamed, not buffered: an entry can be larger than any array.
       using var target = CreateEntryFile(outputDir, e.Name);
       r.ExtractTo(e, target);
     }
+
+    // Somebody who asked for some files only hears of the rest of the image when it may be
+    // the reason that one of them was not found.
+    var concernsTree = files == null || selected.Count == 0;
+    if (concernsTree && r.Damage is { } damage)
+      throw new InvalidDataException($"ext: the image is damaged: {damage}. {Count(damagedCount)} not written.", damaged);
+    if (damaged is not null)
+      throw new InvalidDataException($"{damaged.Message} {Count(damagedCount)} not written.", damaged);
+    if (concernsTree && r.Unsupported is { } part)
+      throw new NotSupportedException($"ext: {part}. {Count(unsupportedCount)} not written.", unsupported);
+    if (unsupported is not null)
+      throw new NotSupportedException($"{unsupported.Message} {Count(unsupportedCount)} not written.", unsupported);
+
+    static string Count(int count) => count == 1 ? "1 listed file was" : $"{count} listed files were";
   }
 
   /// <summary>
@@ -574,6 +604,10 @@ public sealed class ExtFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     ArgumentNullException.ThrowIfNull(options);
     if (source.CanSeek) source.Position = 0;
     var reader = new ExtReader(source, leaveOpen: true);
+    if (reader.Damage is { } damage)
+      throw new InvalidDataException($"ext: a damaged image is not rebuilt: {damage}.");
+    if (reader.Unsupported is { } unsupported)
+      throw new NotSupportedException($"ext: the image is not rebuilt: {unsupported}.");
     var w = new ExtWriter {
       MakeSparse = options.MakeSparse,
       DeduplicateWithLinks = options.DeduplicateWithLinks,

@@ -786,18 +786,7 @@ public sealed class XfsWriter {
   private static uint HashName(string name) {
     var bytes = Encoding.UTF8.GetBytes(name);
     var len = Math.Min(bytes.Length, 250);
-    uint hash = 0;
-    var i = 0;
-    for (; len >= 4; len -= 4, i += 4)
-      hash = ((uint)bytes[i] << 21) ^ ((uint)bytes[i + 1] << 14)
-           ^ ((uint)bytes[i + 2] << 7) ^ bytes[i + 3]
-           ^ ((hash << 28) | (hash >> 4));
-    return len switch {
-      3 => ((uint)bytes[i] << 14) ^ ((uint)bytes[i + 1] << 7) ^ bytes[i + 2] ^ ((hash << 21) | (hash >> 11)),
-      2 => ((uint)bytes[i] << 7) ^ bytes[i + 1] ^ ((hash << 14) | (hash >> 18)),
-      1 => bytes[i] ^ ((hash << 7) | (hash >> 25)),
-      _ => hash,
-    };
+    return XfsVolumeGeometry.HashName(bytes.AsSpan(0, len));
   }
 
   /// <summary>

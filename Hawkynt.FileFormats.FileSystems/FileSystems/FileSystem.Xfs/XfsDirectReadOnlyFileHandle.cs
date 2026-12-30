@@ -66,7 +66,8 @@ internal sealed class XfsDirectReadOnlyFileHandle : IFilesystemFileHandle {
       var hi = BinaryPrimitives.ReadUInt64BigEndian(bytes.AsSpan(i * 16, 8));
       var lo = BinaryPrimitives.ReadUInt64BigEndian(bytes.AsSpan(i * 16 + 8, 8));
       var startOffset = (hi >> 9) & StartOffsetMask;
-      var startBlock = ((hi & 0x1FF) << 43) | (lo >> 21);
+      var linear = XfsVolumeGeometry.LinearBlock(((hi & 0x1FF) << 43) | (lo >> 21), geometry.AgBlocks, geometry.AgBlockLog);
+      var startBlock = linear < 0 ? ulong.MaxValue : (ulong)linear;
       var blockCount = lo & BlockCountMask;
       var unwritten = (hi & ExtentFlagMask) != 0;
 

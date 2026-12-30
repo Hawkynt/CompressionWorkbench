@@ -110,14 +110,28 @@ public sealed class CxfsFormatDescriptor :
 
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     using var r = new CxfsReader(stream);
+    // Whatever is whole is written before anything that is not is reported.
+    Exception? problem = null;
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.Name, files)) continue;
       if (e.IsDirectory) {
         Directory.CreateDirectory(Path.Combine(outputDir, e.Name.Replace('\\', '/').TrimStart('/')));
         continue;
       }
-      WriteFile(outputDir, e.Name, r.Extract(e));
+      byte[] data;
+      try {
+        data = r.Extract(e);
+      } catch (Exception ex) when (ex is InvalidDataException or NotSupportedException) {
+        problem = problem is InvalidDataException ? problem : ex;
+        continue;
+      }
+      WriteFile(outputDir, e.Name, data);
     }
+    if (files == null && r.Damage is { } damage)
+      throw new InvalidDataException($"CXFS: the image is damaged: {damage}.", problem);
+    if (problem is InvalidDataException) throw new InvalidDataException($"CXFS: {problem.Message}", problem);
+    if (files == null && r.Unsupported is { } part) throw new NotSupportedException($"CXFS: {part}.", problem);
+    if (problem is not null) throw new NotSupportedException($"CXFS: {problem.Message}", problem);
   }
 
   Stream IArchiveFormatOperations.OpenEntry(Stream archive, string entryName, string? password) {
@@ -253,6 +267,8 @@ public sealed class CxfsFormatDescriptor :
     if (!reader.DelegatedToXfs)
       throw new NotSupportedException(
         "CXFS mutation requires an image the XFS layer can walk; detection-only images remain read-only.");
+    if (reader.Damage is { } damage)
+      throw new InvalidDataException($"CXFS: a damaged image is not changed: {damage}.");
     archive.Position = 0;
   }
 }

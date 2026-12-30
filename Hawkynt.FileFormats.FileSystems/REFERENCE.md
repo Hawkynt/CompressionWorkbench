@@ -11346,16 +11346,19 @@ Inherits `IOException`. Implements `ISerializable`.
 
 #### `ExtReader`
 
-Reads ext2/ext3/ext4 filesystem images. Parses the superblock, block group descriptors, inode table, and directory entries. Supports both direct/indirect block pointers (ext2/3) and extent trees (ext4).
+Reads ext2/ext3/ext4 filesystem images: superblock, group descriptors, inodes, folders, block maps (ext2/3), extent trees (ext4) and contents kept inside the inode.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `ExtReader` | `ExtReader(Stream stream, bool leaveOpen = false)` | Initializes a new instance of `ExtReader`. |
+| `Damage` | `string Damage { get; }` | What is wrong with the volume or its folder tree, or `null` when nothing is. |
 | `Entries` | `IReadOnlyList<ExtEntry> Entries { get; }` | Gets the entries. |
+| `Unsupported` | `string Unsupported { get; }` | Why a part of the folder tree cannot be read although it is sound, or `null`. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `ExtractTo` | `void ExtractTo(ExtEntry entry, Stream destination)` | Copies `entry`'s bytes into `destination` without buffering the whole file, which an entry approaching ext's 4 GB i_size ceiling would not survive. |
+| `EnsureReadable` | `void EnsureReadable(ExtEntry entry)` | Checks, without reading the contents, that `entry` can be given back whole. |
+| `ExtractTo` | `void ExtractTo(ExtEntry entry, Stream destination)` | Copies `entry`'s bytes into `destination` without buffering the whole file. |
 | `Extract` | `byte[] Extract(ExtEntry entry)` | Decodes the supplied input. |
 
 #### `ExtRemover`
@@ -21746,16 +21749,19 @@ Rebuild-style modifier for XFS images produced by `XfsWriter` — the fallback f
 
 #### `XfsReader`
 
-Reads the directory tree of an SGI XFS filesystem image and extracts the files it holds.
+Reads the directory tree of an SGI XFS filesystem image (versions 4 and 5) and extracts the files it holds.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `XfsReader` | `XfsReader(Stream stream, bool leaveOpen = true)` | Initializes a new instance of `XfsReader`. |
+| `Damage` | `string Damage { get; }` | What is wrong with the volume or its folder tree, or `null` when nothing is. |
 | `Entries` | `IReadOnlyList<XfsEntry> Entries { get; }` | Gets the entries. |
 | `Length` | `long Length { get; }` | Total size of the backing image in bytes. |
+| `Unsupported` | `string Unsupported { get; }` | Why a part of the folder tree cannot be trusted although nothing is damaged, or `null`. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
+| `EnsureReadable` | `void EnsureReadable(XfsEntry entry)` | Checks, without reading the contents, that `entry` can be given back whole. |
 | `ExtractTo` | `long ExtractTo(XfsEntry entry, Stream destination)` | Writes `entry`'s contents into `destination`, extent by extent. Returns the number of bytes written. |
 | `Extract` | `byte[] Extract(XfsEntry entry)` | Decodes the supplied input. |
 
