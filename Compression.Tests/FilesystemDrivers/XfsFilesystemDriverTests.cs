@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Compression.Lib;
+using Compression.Core.Checksums;
 using Compression.Registry;
 using FileSystem.Xfs;
 
@@ -75,6 +76,7 @@ public sealed class XfsFilesystemDriverTests {
       hi &= 0x8000_0000_0000_01FFUL; // preserve unwritten flag + startblock high bits
       hi |= (ulong)holeBlocks << 9;
       BinaryPrimitives.WriteUInt64BigEndian(image.AsSpan(checked((int)inodeOffset + forkOffset), 8), hi);
+      StampInode(image, checked((int)inodeOffset), geometry.InodeSize);
     }
 
     using var stream = new MemoryStream(image, writable: false);
@@ -112,6 +114,7 @@ public sealed class XfsFilesystemDriverTests {
       var hiOffset = checked((int)inodeOffset + forkOffset);
       var hi = BinaryPrimitives.ReadUInt64BigEndian(image.AsSpan(hiOffset, 8));
       BinaryPrimitives.WriteUInt64BigEndian(image.AsSpan(hiOffset, 8), hi | (1UL << 63));
+      StampInode(image, checked((int)inodeOffset), geometry.InodeSize);
     }
 
     using var stream = new MemoryStream(image, writable: false);
@@ -341,6 +344,16 @@ public sealed class XfsFilesystemDriverTests {
       BinaryPrimitives.WriteUInt64BigEndian(image.AsSpan(inodeOffset + forkOffset + i * 16, 8), hi);
       BinaryPrimitives.WriteUInt64BigEndian(image.AsSpan(inodeOffset + forkOffset + i * 16 + 8, 8), lo);
     }
+
+    StampInode(image, inodeOffset, geometry.InodeSize);
+  }
+
+  /// <summary>An inode whose checksum is wrong is not read, whatever its map says.</summary>
+  private static void StampInode(byte[] image, int offset, int length) {
+    const int crcOffset = 100;
+    var raw = image.AsSpan(offset, length);
+    raw.Slice(crcOffset, 4).Clear();
+    BinaryPrimitives.WriteUInt32LittleEndian(raw[crcOffset..], Crc32.Compute(raw, Crc32.Castagnoli));
   }
 
   private static (int InodeOffset, int ForkOffset) ForkLocation(XfsDriverGeometry geometry, ulong inodeNumber)

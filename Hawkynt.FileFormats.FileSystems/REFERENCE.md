@@ -21746,16 +21746,19 @@ Rebuild-style modifier for XFS images produced by `XfsWriter` — the fallback f
 
 #### `XfsReader`
 
-Reads the directory tree of an SGI XFS filesystem image and extracts the files it holds.
+Reads the directory tree of an SGI XFS filesystem image (versions 4 and 5) and extracts the files it holds.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `XfsReader` | `XfsReader(Stream stream, bool leaveOpen = true)` | Initializes a new instance of `XfsReader`. |
+| `Damage` | `string Damage { get; }` | What is wrong with the volume or its folder tree, or `null` when nothing is. |
 | `Entries` | `IReadOnlyList<XfsEntry> Entries { get; }` | Gets the entries. |
 | `Length` | `long Length { get; }` | Total size of the backing image in bytes. |
+| `Unsupported` | `string Unsupported { get; }` | Why a part of the folder tree cannot be trusted although nothing is damaged, or `null`. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
+| `EnsureReadable` | `void EnsureReadable(XfsEntry entry)` | Checks, without reading the contents, that `entry` can be given back whole. |
 | `ExtractTo` | `long ExtractTo(XfsEntry entry, Stream destination)` | Writes `entry`'s contents into `destination`, extent by extent. Returns the number of bytes written. |
 | `Extract` | `byte[] Extract(XfsEntry entry)` | Decodes the supplied input. |
 

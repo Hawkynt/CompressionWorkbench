@@ -230,7 +230,8 @@ Demoted (no `CanModify`, no shrink): **XFS**, **Btrfs** (the in-place adders cor
 made by `mkfs.xfs` / `mkfs.btrfs`; removal only ever existed as a rebuild with a new UUID, no
 label, zero timestamps), **SquashFS** (every edit converted the compression to gzip and dropped
 owners, modes, times, symlinks and xattrs). Their in-place defrag stays, guarded, and refuses
-otherwise. 7z edits carry every entry's modification, creation and access time and attributes across, in place and in the rewrite (`SevenZipEditLosslessTests` compares `7z l -slt` before and after); a header holding properties the codec does not interpret — the anti-items of a 7-Zip update archive — is refused untouched. **ZIP, 7z, TAR** no longer offer defragment: an archive has no free-space layout, and
+otherwise. For XFS that is every volume this library did not write: the pass knows neither
+freelists nor trees of several blocks nor reverse maps, and `xfs_repair` called the result corrupt. 7z edits carry every entry's modification, creation and access time and attributes across, in place and in the rewrite (`SevenZipEditLosslessTests` compares `7z l -slt` before and after); a header holding properties the codec does not interpret — the anti-items of a 7-Zip update archive — is refused untouched. **ZIP, 7z, TAR** no longer offer defragment: an archive has no free-space layout, and
 the repack kept only names and bytes.
 
 ### R/W realisation per format

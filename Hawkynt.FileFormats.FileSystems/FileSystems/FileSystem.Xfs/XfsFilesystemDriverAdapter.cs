@@ -25,6 +25,7 @@ public sealed class XfsFilesystemDriverAdapter :
     try {
       var geometry = XfsDriverGeometry.Parse(image);
       using var reader = new XfsReader(image, leaveOpen: true);
+      if (reader.Damage is { } damage) throw new InvalidDataException($"XFS: the volume is damaged: {damage}.");
       var records = reader.Entries.ToArray();
       geometry.ValidateInode(image, geometry.RootInode, requireDirectory: true);
       foreach (var entry in records)
@@ -415,8 +416,8 @@ internal readonly record struct XfsDriverGeometry(
     var links = BinaryPrimitives.ReadUInt32BigEndian(inode.AsSpan(16, 4));
     var generation = inode.Length >= 96 ? BinaryPrimitives.ReadUInt32BigEndian(inode.AsSpan(92, 4)) : 0u;
     DateTimeOffset? modified = null;
-    if (inode.Length >= 40) {
-      var seconds = BinaryPrimitives.ReadInt32BigEndian(inode.AsSpan(32, 4));
+    if (inode.Length >= 44) {
+      var seconds = BinaryPrimitives.ReadInt32BigEndian(inode.AsSpan(40, 4));
       try { modified = DateTimeOffset.FromUnixTimeSeconds(seconds); } catch { }
     }
     return new XfsDriverInode(inodeNumber, mode, kind, format, size, allocated, links, generation, modified);
@@ -460,7 +461,8 @@ internal readonly record struct XfsDriverGeometry(
       var lo = BinaryPrimitives.ReadUInt64BigEndian(extentBytes.AsSpan(i * 16 + 8, 8));
       var unwritten = (hi & (1UL << 63)) != 0;
       var startOff = (hi >> 9) & 0x003F_FFFF_FFFF_FFFFUL;
-      var startBlock = ((hi & 0x1FF) << 43) | (lo >> 21);
+      var linear = XfsVolumeGeometry.LinearBlock(((hi & 0x1FF) << 43) | (lo >> 21), AgBlocks, AgBlockLog);
+      var startBlock = linear < 0 ? ulong.MaxValue : (ulong)linear;
       var blockCount = lo & 0x1F_FFFFUL;
       if (blockCount == 0)
         throw new InvalidDataException($"XFS inode {inode.Number} contains a zero-length extent.");
