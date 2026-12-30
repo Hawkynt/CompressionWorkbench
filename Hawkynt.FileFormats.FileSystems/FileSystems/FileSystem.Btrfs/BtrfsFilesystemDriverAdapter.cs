@@ -21,7 +21,12 @@ public sealed class BtrfsFilesystemDriverAdapter :
     var original = image.CanSeek ? image.Position : 0;
     try {
       using var reader = new BtrfsReader(image, leaveOpen: true);
+      if (reader.Damage is { } damage) throw new InvalidDataException($"Btrfs: the volume is damaged: {damage}.");
+      if (reader.Unsupported is { } part) throw new NotSupportedException($"Btrfs: {part}.");
       var records = reader.Entries.ToArray();
+      // A node is known by its inode here, and every subvolume numbers its inodes anew.
+      if (records.Any(r => r.Tree != BtrfsReader.FsTreeId || r.Inode == 0))
+        throw new NotSupportedException("Btrfs: volumes with subvolumes or snapshots cannot be mounted yet.");
       ValidateNamespace(records);
       var map = BtrfsNativeFileMap.Read(image, records);
 

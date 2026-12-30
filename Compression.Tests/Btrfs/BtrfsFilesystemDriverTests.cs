@@ -59,7 +59,7 @@ public sealed class BtrfsFilesystemDriverTests {
     var profile = new BtrfsFilesystemDriverAdapter().ProbeFilesystem(image);
 
     Assert.That(profile.CanMount, Is.False);
-    Assert.That(string.Join("; ", profile.Limitations), Does.Contain("CRC32C mismatch"));
+    Assert.That(string.Join("; ", profile.Limitations), Does.Contain("checksum of the superblock is wrong"));
   }
 
   [Test, Category("ErrorHandling")]
@@ -70,23 +70,19 @@ public sealed class BtrfsFilesystemDriverTests {
     Assert.That(rootTreeLogical, Is.LessThan(bytes.LongLength));
 
     // BtrfsWriter uses identity logical->physical chunk mapping. Corrupt only
-    // the stored checksum field so the tree payload remains parseable by the
-    // legacy namespace reader and the native checksum gate is what rejects it.
+    // the stored checksum field, so that nothing but the checksum gives it away.
     bytes[checked((int)rootTreeLogical)] ^= 0x01;
 
     using var image = new MemoryStream(bytes, writable: false);
     var profile = new BtrfsFilesystemDriverAdapter().ProbeFilesystem(image);
 
     Assert.That(profile.CanMount, Is.False);
-    Assert.That(string.Join("; ", profile.Limitations), Does.Contain("tree block").And.Contain("CRC32C mismatch"));
+    Assert.That(string.Join("; ", profile.Limitations), Does.Contain("root tree").And.Contain("wrong checksum"));
   }
 
   [Test, Category("ErrorHandling")]
   public void Probe_RejectsUnsupportedMetadataChecksumType() {
-    var bytes = BuildImage();
-    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(SuperblockOffset + 0xC4, 2), 1); // XXHASH
-
-    using var image = new MemoryStream(bytes, writable: false);
+    using var image = new MemoryStream(BtrfsReferenceImageTests.Image("xxhash"), writable: false);
     var profile = new BtrfsFilesystemDriverAdapter().ProbeFilesystem(image);
 
     Assert.That(profile.CanMount, Is.False);

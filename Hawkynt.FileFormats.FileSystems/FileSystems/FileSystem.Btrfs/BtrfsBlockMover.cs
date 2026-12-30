@@ -250,8 +250,8 @@ public sealed class BtrfsBlockMover : IFilesystemBlockMover {
 
       // Optionally filter by file name.
       if (!fileName.Equals("*", StringComparison.Ordinal)) {
-        var name = inodeNames.TryGetValue(keyObjId, out var n) ? n : $"inode#{keyObjId}";
-        if (!name.Equals(fileName, StringComparison.OrdinalIgnoreCase)) continue;
+        // Only the names in the root folder are known here; the address decides for the others.
+        if (inodeNames.TryGetValue(keyObjId, out var name) && !name.Equals(fileName, StringComparison.OrdinalIgnoreCase)) continue;
       }
 
       // Identity mapping: logical == physical. The new disk_bytenr is simply

@@ -233,6 +233,11 @@ owners, modes, times, symlinks and xattrs). Their in-place defrag stays, guarded
 otherwise. 7z edits carry every entry's modification, creation and access time and attributes across, in place and in the rewrite (`SevenZipEditLosslessTests` compares `7z l -slt` before and after); a header holding properties the codec does not interpret — the anti-items of a 7-Zip update archive — is refused untouched. **ZIP, 7z, TAR** no longer offer defragment: an archive has no free-space layout, and
 the repack kept only names and bytes.
 
+Btrfs defragments only volumes this library wrote: the pass knows neither second copies nor
+checksums of data nor trees of several blocks. `wipe-empty` takes what is free from the extent
+tree and refuses a volume that is damaged or has a log; before, it erased the extent tree of
+volumes made by `mkfs.btrfs`.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,

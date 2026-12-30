@@ -9,7 +9,7 @@ public class BtrfsTests {
   // ── Minimal Btrfs image builder ────────────────────────────────────────
 
   /// <summary>
-  /// Builds a minimal synthetic Btrfs image with a superblock, chunk map (identity),
+  /// Builds a minimal synthetic Btrfs image with a superblock, one chunk (identity),
   /// root tree, and FS tree containing the given files with inline extents.
   /// Uses nodeSize=4096, sectorSize=512, identity logical-to-physical mapping.
   /// </summary>
@@ -53,8 +53,10 @@ public class BtrfsTests {
     BinaryPrimitives.WriteUInt32LittleEndian(sb.Slice(0x94), nodeSize);
     // Leaf size at offset 0x98 (152)
     BinaryPrimitives.WriteUInt32LittleEndian(sb.Slice(0x98), nodeSize);
-    // sys_chunk_array size at offset 0xA0 (160) = 0 (we use identity mapping)
-    BinaryPrimitives.WriteUInt32LittleEndian(sb.Slice(0xA0), 0);
+    // Generation of the root tree and of the chunk tree, and the id of the device
+    BinaryPrimitives.WriteInt64LittleEndian(sb.Slice(0x48), 1);
+    BinaryPrimitives.WriteInt64LittleEndian(sb.Slice(0xA4), 1);
+    BinaryPrimitives.WriteInt64LittleEndian(sb.Slice(0xC9), 1);
 
     // ── Chunk tree (identity mapping) ───────────────────────────────
     // Single chunk item mapping [0, imageSize) -> [0, imageSize) (identity)
@@ -84,6 +86,11 @@ public class BtrfsTests {
     BinaryPrimitives.WriteInt64LittleEndian(img.AsSpan(chunkDataPos + 48), 1); // devid
     BinaryPrimitives.WriteInt64LittleEndian(img.AsSpan(chunkDataPos + 56), 0); // physical offset
 
+    // sys_chunk_array: the same chunk, key and item, so that the chunk tree itself can be found
+    BinaryPrimitives.WriteUInt32LittleEndian(sb.Slice(0xA0), 17 + chunkDataSize);
+    img.AsSpan(chunkItemOff, 17).CopyTo(sb.Slice(0x32B));
+    img.AsSpan(chunkDataPos, chunkDataSize).CopyTo(sb.Slice(0x32B + 17));
+
     // ── Root tree ───────────────────────────────────────────────────
     // Contains one ROOT_ITEM for the FS tree (objectid=5)
     WriteNodeHeader(img, rootTreeOffset, (int)nodeSize, nritems: 1, level: 0, owner: 1);
@@ -101,6 +108,7 @@ public class BtrfsTests {
     BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(rootItemOff + 17), (uint)rootDataOffset);
     BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(rootItemOff + 21), rootItemDataSize);
 
+    BinaryPrimitives.WriteInt64LittleEndian(img.AsSpan(rootDataPos + 160), 1); // generation
     // bytenr at offset 176 = logical address of FS tree root
     BinaryPrimitives.WriteInt64LittleEndian(img.AsSpan(rootDataPos + 176), fsTreeOffset);
 
@@ -113,8 +121,8 @@ public class BtrfsTests {
 
     // Inode item for root dir (objectid 256)
     var rootDirInode = new byte[160];
-    // mode at offset 0: directory (S_IFDIR | 0755 = 0x41ED)
-    BinaryPrimitives.WriteUInt32LittleEndian(rootDirInode.AsSpan(0), 0x41ED);
+    // mode at offset 52: directory (S_IFDIR | 0755 = 0x41ED)
+    BinaryPrimitives.WriteUInt32LittleEndian(rootDirInode.AsSpan(52), 0x41ED);
     // size at offset 16
     BinaryPrimitives.WriteInt64LittleEndian(rootDirInode.AsSpan(16), 0);
     items.Add((256, 1, 0, rootDirInode)); // INODE_ITEM
@@ -129,7 +137,8 @@ public class BtrfsTests {
       // Inode item for file
       var fileInode = new byte[160];
       // mode: regular file (S_IFREG | 0644 = 0x81A4)
-      BinaryPrimitives.WriteUInt32LittleEndian(fileInode.AsSpan(0), 0x81A4);
+      BinaryPrimitives.WriteUInt32LittleEndian(fileInode.AsSpan(52), 0x81A4);
+      fileInode[64] = 1; // flags: NODATASUM, there is no checksum tree
       BinaryPrimitives.WriteInt64LittleEndian(fileInode.AsSpan(16), fileData.Length);
       items.Add((inode, 1, 0, fileInode)); // INODE_ITEM
 
@@ -202,7 +211,15 @@ public class BtrfsTests {
       data.CopyTo(img.AsSpan(currentDataEnd));
     }
 
+    SealMinimalBtrfs(img);
     return img;
+  }
+
+  /// <summary>Writes the checksums of the superblock and the three tree blocks.</summary>
+  private static void SealMinimalBtrfs(byte[] img) {
+    for (var at = 0x10000; at < 0x14000; at += 4096)
+      BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(at),
+        FileSystem.Btrfs.BtrfsMetadataChecksum.ComputeCrc32C(img.AsSpan(at, 4096)));
   }
 
   private static byte[] BuildDirIndexData(long childInode, string name, bool isDir) {
@@ -361,6 +378,36 @@ public class BtrfsTests {
     using var ms = new MemoryStream(img);
     var reader = new FileSystem.Btrfs.BtrfsReader(ms);
     Assert.That(reader.Entries, Has.Count.EqualTo(0));
+  }
+
+  [Test, Category("ErrorHandling")]
+  public void AFolderInsideItself_IsReportedAndEnds() {
+    var img = BuildMinimalBtrfs(("loop", "x"u8.ToArray()), ("other", "whole"u8.ToArray()));
+    var name = img.AsSpan(0x13000, 4096).IndexOf("loop"u8) + 0x13000;
+    img[name - 1] = 2;                                                    // a folder,
+    BinaryPrimitives.WriteInt64LittleEndian(img.AsSpan(name - 30), 256); // the one it is in
+    SealMinimalBtrfs(img);
+
+    using var reader = new FileSystem.Btrfs.BtrfsReader(new MemoryStream(img));
+
+    Assert.Multiple(() => {
+      Assert.That(reader.Entries.Select(e => e.Name), Is.EqualTo(new[] { "loop", "other" }));
+      Assert.That(reader.Damage, Does.Contain("'loop'"));
+    });
+  }
+
+  [Test, Category("ErrorHandling")]
+  public void AMissingChecksum_IsDamage_UnlessTheFileHasNone() {
+    var img = BuildMinimalBtrfs(("big.bin", new byte[1024]));
+    var leaf = img.AsSpan(0x13000, 4096);
+    // The third item, after the root folder and its one name, is the inode of the file: its size is at 16 and its flags are at 64.
+    leaf[101 + (int)BinaryPrimitives.ReadUInt32LittleEndian(leaf[(101 + 2 * 25 + 17)..]) + 64] = 0;
+    SealMinimalBtrfs(img);
+    using var reader = new FileSystem.Btrfs.BtrfsReader(new MemoryStream(img));
+
+    var error = Assert.Throws<InvalidDataException>(() => reader.Extract(reader.Entries.Single()));
+
+    Assert.That(error!.Message, Does.Contain("'big.bin'").And.Contain("no checksum"));
   }
 
   [Test, Category("HappyPath")]

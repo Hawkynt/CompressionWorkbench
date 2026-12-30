@@ -47,13 +47,8 @@ public sealed class BtrfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   ];
 
   /// <summary>
-  /// Walks the superblock + chunk tree + root tree + fs-tree leaf and yields
-  /// the actual on-disk byte layout. Targets the WORM writer profile (single
-  /// fs-tree leaf, mostly inline EXTENT_DATA): inline extents surface as
-  /// MetadataReserved tiles (file content lives inside the metadata leaf),
-  /// regular extents surface as Used runs after logical→physical translation
-  /// through the chunk map. Multi-leaf b-trees are not walked here — the
-  /// WORM writer doesn't produce them.
+  /// What the bytes of the image are used for, from the extent tree and the trees of the
+  /// subvolumes: runs of files as Used, tree blocks and all else that is allocated as reserved.
   /// </summary>
   public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)
     => BtrfsExtentMap.Enumerate(image);
@@ -148,6 +143,14 @@ public sealed class BtrfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   public void Defragment(Stream archive, DefragOptions options) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(options);
+    archive.Position = 0;
+    using (var reader = new BtrfsReader(archive, leaveOpen: true)) {
+      if (reader.Damage is { } damage)
+        throw new InvalidDataException($"Btrfs: a damaged volume is not defragmented: {damage}.");
+      // The mover knows neither second copies nor checksums of data nor trees of several blocks.
+      if (!reader.Volume.IsOurs)
+        throw new NotSupportedException("Btrfs: only volumes this library wrote can be defragmented in place.");
+    }
     DefragSupport.Require(options, this.SupportedDefragFeatures, "Btrfs");
     if (!archive.CanSeek || archive.Length > PlannerImageCap)
       throw new NotSupportedException(
@@ -254,18 +257,60 @@ public sealed class BtrfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
     )).ToList();
   }
 
+  /// <summary>Up to this size a file is checked in memory; a larger one is read twice.</summary>
+  private const long CheckInMemoryBytes = 16L << 20;
+
   /// <summary>
   /// Decodes the supplied input.
   /// </summary>
+  /// <remarks>Files that cannot be read are not written; they are reported once all others are.</remarks>
+  /// <exception cref="InvalidDataException">The image is damaged.</exception>
+  /// <exception cref="NotSupportedException">The image is sound, but a part of it cannot be read.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    var r = new BtrfsReader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      // Stream to disk: a file larger than an array cannot be materialised.
+    using var r = new BtrfsReader(stream);
+    if (files == null) r.CheckOtherTrees();
+    var selected = files == null ? r.Entries : r.Entries.Where(e => MatchesFilter(e.Name, files)).ToList();
+    Exception? damaged = null, unsupported = null;
+    var damagedCount = 0;
+    var unsupportedCount = 0;
+    foreach (var e in selected) {
+      // Folders are created too, so an empty one survives extraction.
+      if (e.IsDirectory) {
+        CreateEntryDirectory(outputDir, e.Name);
+        continue;
+      }
+      try {
+        if (e.Size <= CheckInMemoryBytes) {
+          WriteFile(outputDir, e.Name, r.Extract(e));
+          continue;
+        }
+        r.EnsureReadable(e);
+      } catch (InvalidDataException ex) {
+        damaged ??= ex;
+        ++damagedCount;
+        continue;
+      } catch (NotSupportedException ex) {
+        unsupported ??= ex;
+        ++unsupportedCount;
+        continue;
+      }
       using var target = CreateEntryFile(outputDir, e.Name);
       r.ExtractTo(e, target);
     }
+
+    // Somebody who asked for some files only hears of the rest of the image when it may be
+    // the reason that one of them was not found.
+    var concernsTree = files == null || selected.Count == 0;
+    if (concernsTree && r.Damage is { } damage)
+      throw new InvalidDataException($"Btrfs: the image is damaged: {damage}. {Count(damagedCount)} not written.", damaged);
+    if (damaged is not null)
+      throw new InvalidDataException($"{damaged.Message} {Count(damagedCount)} not written.", damaged);
+    if (concernsTree && r.Unsupported is { } part)
+      throw new NotSupportedException($"Btrfs: {part}. {Count(unsupportedCount)} not written.", unsupported);
+    if (unsupported is not null)
+      throw new NotSupportedException($"{unsupported.Message} {Count(unsupportedCount)} not written.", unsupported);
+
+    static string Count(int count) => count == 1 ? "1 listed file was" : $"{count} listed files were";
   }
 
   /// <summary>
@@ -368,69 +413,18 @@ public sealed class BtrfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
     w.BuildToStreaming(output);
   }
 
-
-
   /// <summary>
-  /// Zeros all unused space in a Btrfs image. The WORM writer stores every
-  /// file's bytes as an <em>inline</em> EXTENT_DATA item inside the fs-tree
-  /// metadata leaf, so file content surfaces as
-  /// <see cref="DefragBlockKind.MetadataReserved"/> tiles (named
-  /// <c>inline:&lt;file&gt;</c>) rather than as separate on-disk data extents.
-  /// Consequently there are no cluster tips to wipe — inline payloads are
-  /// byte-exact with no allocation slack — but the reserved DATA chunk and any
-  /// gaps between metadata blocks are free and get zero-filled here.
+  /// Zeros what the extent tree does not list as allocated. Tips of files are left alone: where
+  /// a volume has checksums, they cover whole sectors.
   /// </summary>
-  /// <summary>
-  /// At or above this a file is stored as its own extent rather than inside the
-  /// FS-tree leaf, so the block map has to name it.
-  /// </summary>
-  private const long InlineCeilingBytes = 4096;
-
-  /// <summary>
-  /// Performs the wipe unused space operation.
-  /// </summary>
+  /// <exception cref="NotSupportedException">The volume is damaged or cannot be mapped whole; nothing was changed.</exception>
   public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
     ArgumentNullException.ThrowIfNull(image);
     image.Position = 0;
-    var imageSize = image.Length;
-
-    // Cluster tips are not applicable: file data is inline-packed in the
-    // metadata leaf with byte-exact length. Pass no size lookup so the wiper
-    // only reclaims free regions (the DATA chunk and inter-block gaps).
+    var mapped = BtrfsExtentMap.Read(image, out var obstacle);
+    if (obstacle != null)
+      throw new NotSupportedException($"Btrfs: it is not certain which space is unused, so none was wiped: {obstacle.TrimEnd('.')}.");
     image.Position = 0;
-    var mapped = BtrfsExtentMap.Enumerate(image).ToList();
-
-    // Do not wipe against a map that demonstrably does not cover the volume.
-    // Everything the map does not claim is treated as free and zeroed, so a file
-    // the map has not seen is a file the wipe erases — silently, leaving an
-    // entry of the right length over zeroed space. A volume of eleven readable
-    // files was mapped as metadata only, and the wipe destroyed all eleven.
-    //
-    // A volume that lists no files is a different case and still wipes: scrubbing
-    // what a deletion left behind is the point of the verb, and there is nothing
-    // there for a blind map to lose.
-    try {
-      var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-      foreach (var ex in mapped)
-        if (ex.Kind == DefragBlockKind.Used && ex.FileName != null)
-          named.Add(Path.GetFileName(ex.FileName));
-
-      image.Position = 0;
-      using var reader = new BtrfsReader(image);
-      foreach (var entry in reader.Entries) {
-        // A file below the inline threshold is stored inside the FS-tree leaf
-        // and rightly has no extent of its own; its bytes sit in metadata the
-        // map does claim. Only a file large enough to own extents proves the
-        // map incomplete by being absent from it.
-        if (entry.Size < InlineCeilingBytes) continue;
-        if (!named.Contains(Path.GetFileName(entry.Name)))
-          return 0;
-      }
-    } catch {
-      return 0;   // the volume could not be read back; wiping it is not safe either
-    }
-
-    image.Position = 0;
-    return UnusedSpaceWiper.Wipe(image, mapped, imageSize, wipeClusterTips: false, fileSizeLookup: null);
+    return UnusedSpaceWiper.Wipe(image, mapped, image.Length, wipeClusterTips: false, fileSizeLookup: null);
   }
 }

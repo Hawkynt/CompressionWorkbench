@@ -1,8 +1,10 @@
-# btrfs compressed-extent reference images
+# btrfs reference images
 
 Volumes whose files the Linux kernel's own btrfs driver wrote, checked in so the reader
-tests run without Linux tools. `generate.sh` documents how they were made; it is not a
-build input.
+tests run without Linux tools. `generate.sh` and `generate-in-vm.sh` document how they were
+made; they are not build inputs.
+
+## Compressed extents (`generate.sh`)
 
 | File | What it is |
 |------|------------|
@@ -22,3 +24,18 @@ Made by `mkfs.btrfs` from btrfs-progs 6.6.3 (defaults: NO_HOLES, 16 KiB nodes, 4
 sectors) and filled through guestfish (libguestfs) on Ubuntu under WSL2, whose appliance
 ran the distribution kernel's btrfs driver. Every image passed `btrfs check --readonly`.
 Captured 2026-10-19; compressed with `gzip -9 -n`, each expands to 134 217 728 bytes.
+
+## Subvolumes, checksums, several devices (`generate-in-vm.sh`)
+
+| File | What it is |
+|------|------------|
+| `snapshots.img.gz` | written with `compress=zstd`: subvolumes inside each other, a writable and a read-only snapshot, a subvolume that was moved and one that was deleted; hard, symbolic and long links, an empty folder, a folder of 400 files; a file sharing extents with another, then partly rewritten and punched; preallocated space partly written; holes |
+| `raid1.img.gz` | the first of two devices, data and trees on both |
+| `raid0.img.gz` | the first of two devices, data striped, trees on both |
+| `log.img.gz` | copied while mounted: `old.txt` is committed, `logged.txt` is only in the log |
+| `xxhash.img.gz`, `sha256.img.gz`, `blake2.img.gz` | `mkfs.btrfs --csum` |
+| `snapshots.manifest` | every entry of `snapshots`, as the kernel read it back: SHA-256 and length, `link` and target, or `dir`; then the path |
+| `small.manifest` | the same for the tree on `raid1`, `raid0`, `xxhash`, `sha256` and `blake2` |
+
+Made by `mkfs.btrfs` from btrfs-progs 7.3 and filled by Linux 7.3.9 in a virtual machine.
+`btrfs check --readonly` accepts every image. Captured 2026-12-30; each expands to 134 217 728 bytes.
