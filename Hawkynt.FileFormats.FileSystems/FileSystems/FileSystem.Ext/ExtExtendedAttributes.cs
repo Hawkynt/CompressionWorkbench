@@ -153,6 +153,35 @@ public static class ExtExtendedAttributes {
     ReadEntries(inode, firstEntry, firstEntry, result);
   }
 
+  /// <summary>
+  /// The value of <c>system.data</c> in an inode's own attributes: the contents behind the first
+  /// 60 bytes when the inode holds them itself. Empty when there is none.
+  /// </summary>
+  /// <exception cref="InvalidDataException">The attributes are damaged.</exception>
+  internal static byte[] InlineDataRest(ReadOnlySpan<byte> inode) {
+    const byte systemIndex = 7;
+    if (inode.Length <= ClassicInodeSize + 4) return [];
+    var header = ClassicInodeSize + BinaryPrimitives.ReadUInt16LittleEndian(inode[ClassicInodeSize..]);
+    if (header + 4 > inode.Length || BinaryPrimitives.ReadUInt32LittleEndian(inode[header..]) != XattrMagic) return [];
+
+    var attributes = inode[(header + 4)..];
+    for (var at = 0; at + EntryHeaderSize <= attributes.Length && BinaryPrimitives.ReadUInt32LittleEndian(attributes[at..]) != 0;) {
+      var nameLength = attributes[at];
+      var next = at + Align4(EntryHeaderSize + nameLength);
+      if (next > attributes.Length) throw new InvalidDataException("ext: malformed xattr entry.");
+      if (attributes[at + 1] == systemIndex && attributes.Slice(at + EntryHeaderSize, nameLength).SequenceEqual("data"u8)) {
+        var start = BinaryPrimitives.ReadUInt16LittleEndian(attributes[(at + 2)..]);
+        var length = BinaryPrimitives.ReadUInt32LittleEndian(attributes[(at + 8)..]);
+        if (start + (long)length > attributes.Length)
+          throw new InvalidDataException("ext: xattr value lies outside its storage region.");
+        return attributes.Slice(start, (int)length).ToArray();
+      }
+      at = next;
+    }
+
+    return [];
+  }
+
   private static Dictionary<string, byte[]> ReadExternal(Stream image, Geometry geometry, ulong blockNumber) {
     var offset = checked((long)blockNumber * geometry.BlockSize);
     if (offset < 0 || offset + geometry.BlockSize > image.Length)

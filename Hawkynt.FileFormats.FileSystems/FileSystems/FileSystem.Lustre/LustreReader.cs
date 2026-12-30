@@ -57,6 +57,9 @@ public sealed class LustreReader : IDisposable {
   /// Gets the entries.
   /// </summary>
   public IReadOnlyList<LustreEntry> Entries => _entries;
+
+  /// <summary>What is wrong with the folder tree of the ldiskfs volume, or <see langword="null" />.</summary>
+  internal string? Damage => _extReader?.Damage;
   /// <summary>
   /// Gets or sets the tag.
   /// </summary>
@@ -157,13 +160,21 @@ public sealed class LustreReader : IDisposable {
       // Read the file bytes eagerly via ExtReader.Extract — same pattern as the
       // Stage-0 reader. Lustre images are typically small enough that this is fine;
       // production-scale MDT images would need lazy extraction (out-of-scope here).
-      var data = e.IsDirectory ? [] : _extReader.Extract(e);
+      // A file that is damaged or encrypted stays in the list; asking for it says why.
+      byte[] data = [];
+      Exception? problem = null;
+      try {
+        data = _extReader.Extract(e);
+      } catch (Exception ex) when (ex is InvalidDataException or NotSupportedException) {
+        problem = ex;
+      }
       _entries.Add(new LustreEntry {
         Name = "ldiskfs/" + e.Name,
         Size = e.Size,
         IsDirectory = e.IsDirectory,
         Offset = 0,
         Data = data,
+        Problem = problem,
       });
     }
 
@@ -206,7 +217,11 @@ public sealed class LustreReader : IDisposable {
   /// </summary>
   public byte[] Extract(LustreEntry entry) {
     ArgumentNullException.ThrowIfNull(entry);
-    return entry.Data;
+    return entry.Problem switch {
+      null => entry.Data,
+      InvalidDataException damaged => throw new InvalidDataException(damaged.Message, damaged),
+      var other => throw new NotSupportedException(other.Message, other),
+    };
   }
 
   /// <summary>

@@ -11346,16 +11346,19 @@ Inherits `IOException`. Implements `ISerializable`.
 
 #### `ExtReader`
 
-Reads ext2/ext3/ext4 filesystem images. Parses the superblock, block group descriptors, inode table, and directory entries. Supports both direct/indirect block pointers (ext2/3) and extent trees (ext4).
+Reads ext2/ext3/ext4 filesystem images: superblock, group descriptors, inodes, folders, block maps (ext2/3), extent trees (ext4) and contents kept inside the inode.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `ExtReader` | `ExtReader(Stream stream, bool leaveOpen = false)` | Initializes a new instance of `ExtReader`. |
+| `Damage` | `string Damage { get; }` | What is wrong with the volume or its folder tree, or `null` when nothing is. |
 | `Entries` | `IReadOnlyList<ExtEntry> Entries { get; }` | Gets the entries. |
+| `Unsupported` | `string Unsupported { get; }` | Why a part of the folder tree cannot be read although it is sound, or `null`. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `ExtractTo` | `void ExtractTo(ExtEntry entry, Stream destination)` | Copies `entry`'s bytes into `destination` without buffering the whole file, which an entry approaching ext's 4 GB i_size ceiling would not survive. |
+| `EnsureReadable` | `void EnsureReadable(ExtEntry entry)` | Checks, without reading the contents, that `entry` can be given back whole. |
+| `ExtractTo` | `void ExtractTo(ExtEntry entry, Stream destination)` | Copies `entry`'s bytes into `destination` without buffering the whole file. |
 | `Extract` | `byte[] Extract(ExtEntry entry)` | Decodes the supplied input. |
 
 #### `ExtRemover`
