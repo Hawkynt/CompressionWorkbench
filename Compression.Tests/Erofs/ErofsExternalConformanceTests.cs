@@ -189,7 +189,9 @@ public class ErofsExternalConformanceTests {
     new("sub/deep/leaf.bin", Bytes(777, 7)),
     new("data/big.bin", Bytes(10_000, 42)),     // > 4096 → spans full blocks + inline tail
     new("data/aligned.bin", Bytes(8192, 99)),   // exactly 2 blocks, zero inline tail
+    new("data/tail.bin", Bytes(4095, 5)),       // tail too long to sit inline behind the inode
     new("empty.dat", []),
+    new("-before the dots.txt", Encoding.ASCII.GetBytes("sorted before the dot entries")),
   ];
 
   // ── Reverse gate: mkfs.erofs → ErofsReader ───────────────────────────
