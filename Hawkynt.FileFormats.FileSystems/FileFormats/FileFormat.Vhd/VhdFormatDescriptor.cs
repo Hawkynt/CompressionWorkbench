@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using Compression.Core.DiskImage;
 using Compression.Registry;
+using Hawkynt.FileFormats.FileSystems;
 using static Compression.Registry.FormatHelpers;
 
 namespace FileFormat.Vhd;
@@ -117,27 +118,36 @@ public sealed class VhdFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// <summary>
   /// Decodes the supplied input.
   /// </summary>
+  /// <exception cref="InvalidDataException">The image is damaged; what can be read is written all the same.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    if (TryOpenVhdStream(stream) is { } vhdStream) {
-      using (vhdStream) {
-        vhdStream.Position = 0;
-        if (PartitionedDiskLister.Extract(vhdStream, outputDir, password, files))
-          return;
+    using var disk = TryOpenVhdStream(stream);
+    if (disk is null)
+      ExtractRaw(stream, outputDir, files);
+    else
+      DamagedDisk.Extract("VHD", disk, files, () => {
+        if (!TryExtractInner(disk, outputDir, password, files))
+          ExtractRaw(stream, outputDir, files);
+      });
+  }
 
-        var inner = InnerFsDetector.Detect(vhdStream);
-        if (inner is IArchiveFormatOperations ops) {
-          try {
-            vhdStream.Position = 0;
-            ops.Extract(vhdStream, outputDir, password, files);
-            return;
-          } catch {
-            // fall through to raw extraction
-          }
-        }
-      }
+  private static bool TryExtractInner(VhdStream disk, string outputDir, string? password, string[]? files) {
+    disk.Position = 0;
+    if (PartitionedDiskLister.Extract(disk, outputDir, password, files))
+      return true;
+
+    if (InnerFsDetector.Detect(disk) is not IArchiveFormatOperations ops)
+      return false;
+
+    try {
+      disk.Position = 0;
+      ops.Extract(disk, outputDir, password, files);
+      return true;
+    } catch {
+      return false; // the raw disk is extracted instead
     }
+  }
 
-    // Fallback: raw disk extraction
+  private static void ExtractRaw(Stream stream, string outputDir, string[]? files) {
     var r = new VhdReader(stream);
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.Name, files)) continue;

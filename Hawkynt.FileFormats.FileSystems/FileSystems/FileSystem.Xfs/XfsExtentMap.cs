@@ -85,7 +85,7 @@ public static class XfsExtentMap {
         // The walk above only reaches the root directory's own children. The
         // reader knows the whole tree, so files nested deeper are named here
         // rather than left to the anonymous reserved fill.
-        decoded.AddRange(ReadDecodedFileExtents(image, cache, geometry));
+        decoded.AddRange(ReadDecodedFileExtents(image));
       } else
         free = [];
     } catch (InvalidDataException) {
@@ -210,11 +210,12 @@ public static class XfsExtentMap {
           var lo = BinaryPrimitives.ReadUInt64BigEndian(rootInode.AsSpan(extOff + 8));
           extOff += 16;
           var blockCount = (int)(lo & 0x1FFFFF);
-          var startBlock = ((hi & 0x1FF) << 43) | (lo >> 21);
+          var startBlock = XfsVolumeGeometry.LinearBlock(((hi & 0x1FF) << 43) | (lo >> 21), agBlocks, agBlkLog);
+          if (startBlock < 0) continue;
           var startOff = (long)((hi >> 9) & 0x3FFFFFFFFFFFFFUL);
           var isData = startOff < leafFsBlockOffset;
           for (var b = 0; b < blockCount; b += dirFsBlocks) {
-            var blockOff = (long)(startBlock + (ulong)b) * blockSize;
+            var blockOff = (startBlock + b) * blockSize;
             if (blockOff + 8 > image.Length) continue;
             var dirBlockBytes = (long)dirFsBlocks * blockSize;
             // Yield directory blocks (data + leaf/free index) as metadata.
@@ -236,7 +237,7 @@ public static class XfsExtentMap {
       if (BinaryPrimitives.ReadUInt16BigEndian(inode) != InodeMagic) continue;
 
       var mode = BinaryPrimitives.ReadUInt16BigEndian(inode.AsSpan(2));
-      if ((mode & 0xF000) == 0x4000) continue; // skip subdirs (WORM writer is flat)
+      if ((mode & 0xF000) != 0x8000) continue; // subfolders follow below, links have headers in their blocks
 
       yield return new DefragBlockInfo(off, inodeSize, DefragBlockKind.MetadataReserved,
         FileName: $"inode:{name}");
@@ -262,9 +263,10 @@ public static class XfsExtentMap {
           var lo = BinaryPrimitives.ReadUInt64BigEndian(inode.AsSpan(extOff + 8));
           extOff += 16;
           var blockCount = (int)(lo & 0x1FFFFF);
-          var startBlock = ((hi & 0x1FF) << 43) | (lo >> 21);
+          var startBlock = XfsVolumeGeometry.LinearBlock(((hi & 0x1FF) << 43) | (lo >> 21), agBlocks, agBlkLog);
+          if (startBlock < 0) continue;
 
-          var byteOff = (long)startBlock * blockSize;
+          var byteOff = startBlock * blockSize;
           var byteLen = Math.Min((long)blockCount * blockSize, bytesLeft);
           bytesLeft -= byteLen;
 
@@ -293,7 +295,7 @@ public static class XfsExtentMap {
     var agIno = ino & ((1UL << aginoLog) - 1);
     var block = agIno / (ulong)inoPerBlock;
     var offset = agIno % (ulong)inoPerBlock;
-    return (long)((agNo * agBlocks + block) * blockSize + offset * inodeSize);
+    return (long)(((ulong)agNo * agBlocks + block) * blockSize + offset * inodeSize);
   }
 
   private static void ReadShortFormDir(byte[] data, int dataOff, int dataLen, bool hasFtype,
@@ -575,10 +577,7 @@ public static class XfsExtentMap {
 
   private readonly record struct BlockRange(uint Start, uint Count);
 
-  private static List<DefragBlockInfo> ReadDecodedFileExtents(
-      Stream image,
-      SectorCache cache,
-      Geometry geometry) {
+  private static List<DefragBlockInfo> ReadDecodedFileExtents(Stream image) {
     var result = new List<DefragBlockInfo>();
     var original = image.Position;
     try {
@@ -589,8 +588,16 @@ public static class XfsExtentMap {
         if (entry.IsDirectory || entry.InodeNumber <= 0) continue;
         var inodeNumber = checked((ulong)entry.InodeNumber);
         if (!seen.Add(inodeNumber)) continue;
-        if (!TryDecodeExtentFormatFile(cache, geometry, inodeNumber, entry.Name, out var decoded)) continue;
-        result.AddRange(decoded);
+        try {
+          foreach (var (offset, length) in reader.Extents(entry)) {
+            if (result.Count > 0 && result[^1] is var last && last.FileName == entry.Name && last.Offset + last.Length == offset)
+              result[^1] = last with { Length = last.Length + length };
+            else
+              result.Add(new DefragBlockInfo(offset, length, DefragBlockKind.Used, entry.Name));
+          }
+        } catch (InvalidDataException) {
+          // What is known of a damaged file stays named; the rest of it stays reserved.
+        }
       }
     } catch (InvalidDataException) {
       // Allocation coverage remains complete; undecoded file blocks stay reserved.
@@ -600,97 +607,5 @@ public static class XfsExtentMap {
       image.Position = original;
     }
     return result;
-  }
-
-  private static bool TryDecodeExtentFormatFile(
-      SectorCache cache,
-      Geometry geometry,
-      ulong inodeNumber,
-      string name,
-      out List<DefragBlockInfo> extents) {
-    extents = [];
-    var inodeOffset = InodeOffset(inodeNumber, geometry);
-    if (inodeOffset < 0 || inodeOffset + geometry.InodeSize > cache.Length) return false;
-    var inode = cache.Read(inodeOffset, geometry.InodeSize);
-    if (BinaryPrimitives.ReadUInt16BigEndian(inode) != InodeMagic) return false;
-    if (inode[5] != FormatExtents) return false;
-
-    var coreSize = inode[4] >= 3 ? 176 : 100;
-    var nextents = BinaryPrimitives.ReadUInt32BigEndian(inode.AsSpan(76));
-    if (nextents == 0) return true;
-    if ((long)coreSize + (long)nextents * 16 > inode.Length) return false;
-
-    var collector = new RunCollector(geometry.BlockSize, name);
-    for (uint i = 0; i < nextents; ++i) {
-      var at = coreSize + checked((int)i * 16);
-      var hi = BinaryPrimitives.ReadUInt64BigEndian(inode.AsSpan(at));
-      var lo = BinaryPrimitives.ReadUInt64BigEndian(inode.AsSpan(at + 8));
-      var startBlock = ((hi & 0x1FFUL) << 43) | (lo >> 21);
-      var blockCount = lo & 0x1FFFFFUL;
-      if (blockCount == 0 || startBlock >= geometry.DataBlocks || startBlock + blockCount > geometry.DataBlocks)
-        return false;
-      collector.AddRun(startBlock, blockCount);
-    }
-
-    extents.AddRange(collector.Finish());
-    return true;
-  }
-
-  private static long InodeOffset(ulong inodeNumber, Geometry geometry) {
-    var aginoLog = geometry.AgBlkLog + geometry.InoPbLog;
-    var agNumber = inodeNumber >> aginoLog;
-    if (agNumber >= geometry.AgCount) return -1;
-    var aginoMask = (1UL << aginoLog) - 1;
-    var agInode = inodeNumber & aginoMask;
-    var inodesPerBlock = 1UL << geometry.InoPbLog;
-    var blockInAg = agInode / inodesPerBlock;
-    var inodeInBlock = agInode % inodesPerBlock;
-    if (blockInAg >= geometry.AgBlocks) return -1;
-
-    var globalBlock = agNumber * geometry.AgBlocks + blockInAg;
-    if (globalBlock >= geometry.DataBlocks) return -1;
-    var offset = globalBlock * (ulong)geometry.BlockSize + inodeInBlock * geometry.InodeSize;
-    return offset > long.MaxValue ? -1 : checked((long)offset);
-  }
-
-  private sealed class RunCollector {
-    private readonly int _blockSize;
-    private readonly string _name;
-    private readonly List<DefragBlockInfo> _result = [];
-    private ulong _start;
-    private ulong _end;
-    private bool _active;
-
-    public RunCollector(int blockSize, string name) {
-      _blockSize = blockSize;
-      _name = name;
-    }
-
-    public void AddRun(ulong startBlock, ulong blockCount) {
-      if (blockCount == 0) return;
-      if (_active && startBlock == _end) {
-        _end += blockCount;
-        return;
-      }
-      Flush();
-      _start = startBlock;
-      _end = startBlock + blockCount;
-      _active = true;
-    }
-
-    public IReadOnlyList<DefragBlockInfo> Finish() {
-      Flush();
-      return _result;
-    }
-
-    private void Flush() {
-      if (!_active) return;
-      _result.Add(new DefragBlockInfo(
-        checked((long)_start * _blockSize),
-        checked((long)(_end - _start) * _blockSize),
-        DefragBlockKind.Used,
-        _name));
-      _active = false;
-    }
   }
 }

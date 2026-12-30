@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using System.Buffers.Binary;
+using Hawkynt.FileFormats.FileSystems;
 
 namespace FileFormat.Vhd;
 
@@ -11,14 +12,16 @@ namespace FileFormat.Vhd;
 /// physical file offsets; unallocated blocks read as zeros and are allocated
 /// at EOF on write.
 /// </summary>
-public sealed class VhdStream : Stream {
+public sealed class VhdStream : Stream, IDamageableDisk {
   private static readonly byte[] FooterMagic = "conectix"u8.ToArray();
   private static readonly byte[] DynMagic = "cxsparse"u8.ToArray();
 
   private readonly Stream _backing;
   private readonly bool _leaveOpen;
   private readonly long _virtualSize;
+  private readonly long _declaredSize;
   private long _position;
+  private bool _hasReadLostData;
 
   // Fixed VHD: data starts at 0, length = fileLength - 512
   private readonly bool _isDynamic;
@@ -62,6 +65,7 @@ public sealed class VhdStream : Stream {
 
     var diskType = BinaryPrimitives.ReadUInt32BigEndian(footerBuf.AsSpan(60));
     _virtualSize = (long)BinaryPrimitives.ReadUInt64BigEndian(footerBuf.AsSpan(48));
+    _declaredSize = _virtualSize;
     var dataOffset = (long)BinaryPrimitives.ReadUInt64BigEndian(footerBuf.AsSpan(16));
 
     if (diskType == 2) {
@@ -161,8 +165,11 @@ public sealed class VhdStream : Stream {
       } else {
         var physOffset = (long)_bat[blockIdx] * 512 + _bitmapBytes + blockOff;
         _backing.Position = physOffset;
-        var n = _backing.Read(buffer, offset, toRead);
-        if (n < toRead) Array.Clear(buffer, offset + n, toRead - n);
+        var n = _backing.ReadAtLeast(buffer.AsSpan(offset, toRead), toRead, throwOnEndOfStream: false);
+        if (n < toRead) {
+          Array.Clear(buffer, offset + n, toRead - n);
+          _hasReadLostData = true;
+        }
       }
 
       offset += toRead;
@@ -255,6 +262,20 @@ public sealed class VhdStream : Stream {
       _backing.Dispose();
     base.Dispose(disposing);
   }
+
+  // ── Damage ───────────────────────────────────────────────────────────
+
+  // A fixed disk that lacks data has no telling where: every read may be of the wrong place.
+  bool IDamageableDisk.HasReadLostData => _hasReadLostData || !_isDynamic && _declaredSize > _virtualSize;
+
+  string? IDamageableDisk.Damage => _isDynamic
+    ? DamagedDisk.DescribeLostBlocks(_bat.Length, block => {
+        var needed = Math.Min(_blockSize, _virtualSize - block * _blockSize);
+        return needed > 0 && _bat[block] != 0xFFFFFFFF && _bat[block] * 512L + _bitmapBytes + needed > _backing.Length;
+      })
+    : _declaredSize > _virtualSize
+      ? FormattableString.Invariant($"it holds {_virtualSize} of the {_declaredSize} bytes of its disk")
+      : null;
 
   // ── Dynamic VHD block allocation ─────────────────────────────────────
 

@@ -234,6 +234,10 @@
     <EmbeddedResource Include="EnigmaVirtualBox\ReferenceVectors\*.gz;EnigmaVirtualBox\ReferenceVectors\oracle.tsv">
       <LogicalName>EnigmaVirtualBoxVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Images made by mkfs.erofs; see Erofs/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Erofs\ReferenceVectors\*.gz">
+      <LogicalName>ErofsVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="SymbianSis\ReferenceVectors\*.sis;SymbianSis\ReferenceVectors\*.sisx;SymbianSis\ReferenceVectors\oracle.tsv">
       <LogicalName>SymbianSisVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
@@ -316,9 +320,17 @@
     <EmbeddedResource Include="AndroidSuper\ReferenceVectors\*.gz">
       <LogicalName>AndroidSuperVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Images made by qemu-img; see VirtualDisks/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="VirtualDisks\ReferenceVectors\*.gz">
+      <LogicalName>VirtualDiskVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- An image made by qemu-img; see ParallelsHdd/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="ParallelsHdd\ReferenceVectors\*.gz">
       <LogicalName>ParallelsHddVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <!-- An image made by qemu-img; see Qed/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Qed\ReferenceVectors\*.gz">
+      <LogicalName>QedVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- An image made by AOSP's ext2simg; see AndroidSparse/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="AndroidSparse\ReferenceVectors\*.gz">
@@ -729,13 +741,17 @@
     <EmbeddedResource Include="Luks\ReferenceVectors\*.luks.gz">
       <LogicalName>Luks.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
-    <!-- Images made by mkfs.erofs; see Erofs/ReferenceVectors/README.md. -->
-    <EmbeddedResource Include="Erofs\ReferenceVectors\*.gz">
-      <LogicalName>ErofsVectors.%(Filename)%(Extension)</LogicalName>
+    <!-- Images made by mke2fs; see Ext/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Ext\ReferenceVectors\*.gz">
+      <LogicalName>ExtVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- XAR archives libarchive's bsdtar wrote with each encoding; see Xar/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Xar\ReferenceVectors\*.xar">
       <LogicalName>XarVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <!-- Images made by mkfs.xfs; see Xfs/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Xfs\ReferenceVectors\*.gz">
+      <LogicalName>XfsVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- -lh2- / -lh3- archives UNLHA32.DLL wrote, from lhasa's test suite; see Lzh/ReferenceVectors/README.md. -->
     <!-- Archives other LHA-family tools wrote, from lhasa's test suite; see Lzh/ReferenceVectors/README.md. -->

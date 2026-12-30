@@ -1,5 +1,7 @@
 #pragma warning disable CS1591
 using System.Buffers.Binary;
+using System.Numerics;
+using Compression.Core.Checksums;
 
 namespace FileSystem.Ext;
 
@@ -32,13 +34,11 @@ internal static class ExtChecksums {
   /// be fed straight into the next.
   /// </summary>
   internal static uint Crc32c(uint seed, ReadOnlySpan<byte> data) {
-    const uint castagnoli = 0x82F63B78u;
     var crc = seed;
-    foreach (var b in data) {
-      crc ^= b;
-      for (var i = 0; i < 8; ++i)
-        crc = (crc & 1) != 0 ? (crc >> 1) ^ castagnoli : crc >> 1;
-    }
+    for (; data.Length >= sizeof(ulong); data = data[sizeof(ulong)..])
+      crc = BitOperations.Crc32C(crc, BinaryPrimitives.ReadUInt64LittleEndian(data));
+    foreach (var b in data)
+      crc = BitOperations.Crc32C(crc, b);
 
     return crc;
   }
@@ -145,5 +145,87 @@ internal static class ExtChecksums {
     const int checksumOffset = 0x3FC;
     var crc = Crc32c(0xFFFFFFFFu, superblock[..checksumOffset]);
     BinaryPrimitives.WriteUInt32LittleEndian(superblock[checksumOffset..], crc);
+  }
+
+  // ── Checking what a volume carries ──────────────────────────────────────
+
+  /// <summary>Whether a superblock carries its right sum.</summary>
+  internal static bool SuperblockMatches(ReadOnlySpan<byte> superblock) {
+    var stamped = superblock.ToArray();
+    StampSuperblock(stamped);
+    return superblock.SequenceEqual(stamped);
+  }
+
+  /// <summary>Whether an inode carries its right sum.</summary>
+  internal static bool InodeMatches(ReadOnlySpan<byte> inode, uint inodeSeed) {
+    var stamped = inode.ToArray();
+    StampInode(stamped, stamped.Length, inodeSeed);
+    return inode.SequenceEqual(stamped);
+  }
+
+  /// <summary>Whether a group descriptor of a volume with <c>metadata_csum</c> carries its right sum.</summary>
+  internal static bool GroupDescriptorMatches(ReadOnlySpan<byte> descriptor, uint group, uint volumeSeed) {
+    var stamped = descriptor.ToArray();
+    StampGroupDescriptor(stamped, stamped.Length, group, volumeSeed);
+    return descriptor.SequenceEqual(stamped);
+  }
+
+  /// <summary>
+  /// Whether a group descriptor of a volume with <c>uninit_bg</c> alone carries its right sum:
+  /// a crc16 over the volume's identity, the group's number and the descriptor without the sum.
+  /// </summary>
+  internal static bool GroupDescriptorMatchesCrc16(ReadOnlySpan<byte> descriptor, uint group, ReadOnlySpan<byte> uuid) {
+    const int checksumOffset = 0x1E;
+    Span<byte> number = stackalloc byte[4];
+    BinaryPrimitives.WriteUInt32LittleEndian(number, group);
+    var crc = new Crc16(initialValue: 0xFFFF);
+    crc.Update(uuid);
+    crc.Update(number);
+    crc.Update(descriptor[..checksumOffset]);
+    crc.Update(descriptor[(checksumOffset + 2)..]);
+    return BinaryPrimitives.ReadUInt16LittleEndian(descriptor[checksumOffset..]) == crc.Value;
+  }
+
+  /// <summary>Whether a block of an extent tree carries its right sum, which follows the room for its entries.</summary>
+  internal static bool ExtentBlockMatches(ReadOnlySpan<byte> block, int checksumOffset, uint inodeSeed)
+    => checksumOffset + 4 <= block.Length
+      && BinaryPrimitives.ReadUInt32LittleEndian(block[checksumOffset..]) == Crc32c(inodeSeed, block[..checksumOffset]);
+
+  /// <summary>The length of a directory entry; blocks of 64 KiB need more than the 16 bits it has.</summary>
+  internal static int RecordLength(ReadOnlySpan<byte> entry, int blockSize) {
+    var stored = BinaryPrimitives.ReadUInt16LittleEndian(entry[4..]);
+    if (blockSize < 65536) return stored;
+    return stored is 0 or 65535 ? 65536 : (stored & 0xFFFC) | (stored & 3) << 16;
+  }
+
+  /// <summary>
+  /// Whether a block of a folder carries its right sum: in its last twelve bytes, or behind the
+  /// hash table when the block belongs to a folder's index.
+  /// </summary>
+  internal static bool FolderBlockMatches(ReadOnlySpan<byte> block, bool isIndexed, bool isFirst, uint inodeSeed) {
+    if (isIndexed && (isFirst || RecordLength(block, block.Length) == block.Length))
+      return IndexBlockMatches(block, inodeSeed);
+
+    var tail = block[^DirectoryTailBytes..];
+    return BinaryPrimitives.ReadUInt32LittleEndian(tail) == 0
+      && BinaryPrimitives.ReadUInt16LittleEndian(tail[4..]) == DirectoryTailBytes
+      && tail[6] == 0 && tail[7] == DirectoryTailMarker
+      && BinaryPrimitives.ReadUInt32LittleEndian(tail[8..]) == Crc32c(inodeSeed, block[..^DirectoryTailBytes]);
+  }
+
+  private static bool IndexBlockMatches(ReadOnlySpan<byte> block, uint inodeSeed) {
+    // The table starts behind "." and ".." and eight bytes about the hash in the first block, and
+    // behind one empty entry in the others. It opens with its room and its length, in entries.
+    var table = RecordLength(block, block.Length) == block.Length ? 8 : 32;
+    const int entrySize = 8;
+    var room = BinaryPrimitives.ReadUInt16LittleEndian(block[table..]);
+    var count = BinaryPrimitives.ReadUInt16LittleEndian(block[(table + 2)..]);
+    var tail = table + room * entrySize;
+    if (count > room || tail + entrySize > block.Length) return false;
+
+    // The sum covers the entries in use and the tail, with its own place read as zeros.
+    var crc = Crc32c(inodeSeed, block[..(table + count * entrySize)]);
+    crc = Crc32c(Crc32c(crc, block.Slice(tail, 4)), 0u);
+    return BinaryPrimitives.ReadUInt32LittleEndian(block[(tail + 4)..]) == crc;
   }
 }

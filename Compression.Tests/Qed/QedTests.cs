@@ -98,7 +98,7 @@ public class QedTests {
   }
 
   [Test, Category("Exceptional")]
-  public void Malformed_DoesNotThrow() {
+  public void Malformed_WritesTheRawViewsThenReportsIt() {
     var garbage = new byte[256];
     Array.Fill(garbage, (byte)0x33);
     var d = new QedFormatDescriptor();
@@ -108,7 +108,7 @@ public class QedTests {
       using var ms = new MemoryStream(garbage);
       Assert.DoesNotThrow(() => d.List(ms, null));
       ms.Position = 0;
-      Assert.DoesNotThrow(() => d.Extract(ms, dir, null, null));
+      Assert.Throws<InvalidDataException>(() => d.Extract(ms, dir, null, null));
       var full = File.ReadAllBytes(Path.Combine(dir, "FULL.qed"));
       Assert.That(full, Is.EqualTo(garbage));
       var meta = File.ReadAllText(Path.Combine(dir, "metadata.ini"));

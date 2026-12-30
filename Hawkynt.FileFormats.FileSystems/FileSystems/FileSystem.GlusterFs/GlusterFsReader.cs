@@ -48,6 +48,9 @@ public sealed class GlusterFsReader : IDisposable {
   /// </summary>
   public IReadOnlyList<GlusterFsEntry> Entries => _entries;
 
+  /// <summary>What is wrong with the folder tree of an ext brick, or <see langword="null" />.</summary>
+  internal string? Damage => _extReader?.Damage;
+
   /// <summary>
   /// Gets a value indicating whether a supported backing filesystem was found.
   /// </summary>

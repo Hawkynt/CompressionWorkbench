@@ -78,6 +78,7 @@ public sealed class XfsBlockMover : IFilesystemBlockMover {
   /// <summary>
   /// Performs the init operation.
   /// </summary>
+  /// <exception cref="NotSupportedException">The volume was not written by <see cref="XfsWriter"/>.</exception>
   public void Init(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
     if (image.Length < 512)
@@ -100,6 +101,12 @@ public sealed class XfsBlockMover : IFilesystemBlockMover {
     _featuresIncompat = 0;
     if ((_versionNum & 0xF) >= 5)
       _featuresIncompat = BinaryPrimitives.ReadUInt32BigEndian(sb[216..]);
+
+    // mkfs.xfs makes no version 5 volume with inodes this small; XfsWriter makes no other.
+    // The structures of any other volume (freelists, trees of more than one block, reverse maps)
+    // are not kept up here: every file would read back and xfs_repair would call the volume corrupt.
+    if ((_versionNum & 0xF) < 5 || _inodeSize != 256)
+      throw new NotSupportedException("XFS: only volumes this library wrote can be laid out in place; this one is left unchanged.");
 
     if (_blockSize == 0) _blockSize = 4096;
     if (_inodeSize == 0) _inodeSize = 256;
@@ -182,11 +189,11 @@ public sealed class XfsBlockMover : IFilesystemBlockMover {
 
     var blockCount = (ulong)(lo & 0x1FFFFF);
     var startBlock = ((hi & 0x1FF) << 43) | (lo >> 21);
-    var extentByteOff = (long)startBlock * _blockSize;
+    var extentByteOff = XfsVolumeGeometry.LinearBlock(startBlock, _agBlocks, _agBlkLog) * _blockSize;
     if (extentByteOff != oldOffset) return;
 
     // Compute new start block from new offset.
-    var newStartBlock = (ulong)newOffset / (ulong)_blockSize;
+    var newStartBlock = XfsVolumeGeometry.StoredBlock(newOffset / _blockSize, _agBlocks, _agBlkLog);
 
     // Rebuild the BMBT_REC:
     //   hi[63]    = flag (0)
@@ -224,7 +231,7 @@ public sealed class XfsBlockMover : IFilesystemBlockMover {
     var agIno = ino & ((1UL << aginoLog) - 1);
     var block = agIno / (ulong)inoPerBlock;
     var offset = agIno % (ulong)inoPerBlock;
-    return (long)((agNo * _agBlocks + block) * (uint)_blockSize + offset * _inodeSize);
+    return (long)(((ulong)agNo * _agBlocks + block) * (uint)_blockSize + offset * _inodeSize);
   }
 
   /// <summary>
@@ -265,7 +272,8 @@ public sealed class XfsBlockMover : IFilesystemBlockMover {
         var startBlock = ((hi & 0x1FF) << 43) | (lo >> 21);
 
         for (var b = 0; b < blockCount; b++) {
-          var blockOff = (long)(startBlock + (ulong)b) * _blockSize;
+          var blockOff = (XfsVolumeGeometry.LinearBlock(startBlock, _agBlocks, _agBlkLog) + b) * _blockSize;
+          if (blockOff < 0) continue;
           if (blockOff + 8 > _imageLength) continue;
           var blockBytes = cache.Read(blockOff, _blockSize);
           var result = FindInBlockFormDir(blockBytes, _blockSize, targetName);

@@ -46,6 +46,12 @@ public sealed class CxfsReader : IDisposable {
   /// when the detection-only fallback was required.</summary>
   public bool DelegatedToXfs { get; private set; }
 
+  /// <summary>What is wrong with the volume or its folder tree, or <see langword="null" /> when nothing is.</summary>
+  internal string? Damage { get; private set; }
+
+  /// <summary>Why a part of the folder tree cannot be trusted although nothing is damaged, or <see langword="null" />.</summary>
+  internal string? Unsupported { get; private set; }
+
   public CxfsReader(Stream stream) {
     ArgumentNullException.ThrowIfNull(stream);
     if (stream.CanSeek) stream.Position = 0;
@@ -81,8 +87,16 @@ public sealed class CxfsReader : IDisposable {
       if (xfsEntries.Count == 0 && !HasPlausibleRootDirectory())
         return false;
 
+      this.Damage = xfs.Damage;
+      this.Unsupported = xfs.Unsupported;
       foreach (var xe in xfsEntries) {
-        var data = xe.IsDirectory ? [] : xfs.Extract(xe);
+        byte[] data = [];
+        Exception? problem = null;
+        try {
+          if (!xe.IsDirectory) data = xfs.Extract(xe);
+        } catch (Exception ex) when (ex is InvalidDataException or NotSupportedException) {
+          problem = ex;
+        }
         _entries.Add(new CxfsEntry {
           Name = xe.Name,
           Size = xe.Size,
@@ -90,6 +104,7 @@ public sealed class CxfsReader : IDisposable {
           Offset = 0,
           Data = data,
           FromXfsLayer = true,
+          Problem = problem,
         });
       }
       this.DelegatedToXfs = true;
@@ -168,9 +183,15 @@ public sealed class CxfsReader : IDisposable {
     return Encoding.UTF8.GetBytes(bldr.ToString());
   }
 
+  /// <exception cref="InvalidDataException">The entry is damaged.</exception>
+  /// <exception cref="NotSupportedException">The entry is sound, but cannot be read.</exception>
   public byte[] Extract(CxfsEntry entry) {
     ArgumentNullException.ThrowIfNull(entry);
-    return entry.Data;
+    return entry.Problem switch {
+      null => entry.Data,
+      InvalidDataException ex => throw new InvalidDataException(ex.Message, ex),
+      var ex => throw new NotSupportedException(ex.Message, ex),
+    };
   }
 
   public void Dispose() { }
