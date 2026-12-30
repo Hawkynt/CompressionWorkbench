@@ -33,4 +33,7 @@ public sealed class CxfsEntry {
   /// emitted when the XFS reader cannot read the image.
   /// </summary>
   public bool FromXfsLayer { get; init; }
+
+  /// <summary>Why the contents could not be read, or <see langword="null" />.</summary>
+  internal Exception? Problem { get; init; }
 }
