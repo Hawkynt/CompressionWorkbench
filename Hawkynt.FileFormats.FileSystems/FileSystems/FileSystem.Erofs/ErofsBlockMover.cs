@@ -112,11 +112,28 @@ public sealed class ErofsBlockMover : IFilesystemBlockMover {
       BinaryPrimitives.WriteUInt32LittleEndian(field, newBlock);
       image.Position = at;
       image.Write(field);
+      this.UpdateChecksum(image);
       image.Flush();
       return;
     }
 
     throw new InvalidOperationException(
       $"EROFS: no inode names block {oldBlock}, so '{fileName}' cannot be repointed.");
+  }
+
+  /// <summary>
+  /// Renews the superblock's checksum, if the image has one: it covers the rest of the
+  /// superblock's block, where <c>mkfs.erofs</c> puts the first inodes.
+  /// </summary>
+  private void UpdateChecksum(Stream image) {
+    Span<byte> field = stackalloc byte[4];
+    image.Position = ErofsReader.SuperblockOffset + 8; // feature_compat
+    image.ReadExactly(field);
+    if ((field[0] & 0x1) == 0) return; // EROFS_FEATURE_COMPAT_SB_CHKSUM
+
+    using var accessor = new Compression.Core.DiskImage.ImageAccessor(image);
+    BinaryPrimitives.WriteUInt32LittleEndian(field, ErofsReader.ComputeChecksum(accessor, this._blockSize));
+    image.Position = ErofsReader.SuperblockOffset + 4; // checksum
+    image.Write(field);
   }
 }

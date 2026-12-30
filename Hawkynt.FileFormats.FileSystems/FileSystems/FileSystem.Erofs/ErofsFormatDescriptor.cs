@@ -5,12 +5,12 @@ namespace FileSystem.Erofs;
 
 /// <summary>
 /// Offline R/W descriptor for EROFS images. Reading covers the uncompressed
-/// FLAT_PLAIN/FLAT_INLINE inode layouts; creation emits the same conservative,
-/// round-trippable subset through <see cref="ErofsWriter"/>. Linux mounts EROFS
+/// inode layouts (flat, flat with an inline tail, chunk-based); creation emits a
+/// conservative flat subset through <see cref="ErofsWriter"/>. Linux mounts EROFS
 /// read-only by design, but an existing supported-profile image can be edited by
-/// verified rebuild. Compressed inode layouts remain readable as metadata only
-/// until their data decoder/writer is implemented and are therefore rejected by
-/// mutation rather than silently rewritten as placeholders.
+/// verified rebuild. Compressed files are listed only: extraction names them
+/// instead of writing them, and mutation refuses their image. A damaged image
+/// gives every file it still holds whole, and then an error.
 ///
 /// References:
 /// <list type="bullet">
@@ -116,21 +116,47 @@ public sealed class ErofsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   /// <summary>
   /// Decodes the supplied input.
   /// </summary>
+  /// <remarks>Files that cannot be read are not written; they are reported once all others are.</remarks>
+  /// <exception cref="InvalidDataException">The image is damaged.</exception>
+  /// <exception cref="NotSupportedException">The image is sound, but this reader cannot decode all of it.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     var reader = OpenReader(stream);
-    foreach (var e in reader.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && files.Length > 0 && !FormatHelpers.MatchesFilter(e.Path, files))
-        continue;
+    var selected = files is { Length: > 0 }
+      ? reader.Entries.Where(e => FormatHelpers.MatchesFilter(e.Path, files)).ToList()
+      : reader.Entries;
+
+    Exception? damaged = null, unsupported = null;
+    var damagedCount = 0;
+    var unsupportedCount = 0;
+    foreach (var e in selected) {
       try {
-        var data = reader.ExtractFile(e);
-        FormatHelpers.WriteFile(outputDir, e.Path, data);
-      } catch (NotSupportedException) {
-        // Browsing remains useful for unsupported compressed profiles. Mutation
-        // never uses this lossy path; it goes through ReadWritableEntries below.
-        FormatHelpers.WriteFile(outputDir, e.Path + ".compressed-unsupported", []);
+        reader.EnsureReadable(e);
+      } catch (InvalidDataException ex) {
+        damaged ??= ex;
+        ++damagedCount;
+        continue;
+      } catch (NotSupportedException ex) {
+        unsupported ??= ex;
+        ++unsupportedCount;
+        continue;
       }
+      using var target = FormatHelpers.CreateEntryFile(outputDir, e.Path);
+      reader.CopyTo(e, target);
     }
+
+    // Somebody who asked for some files only hears of the rest of the image when it may be
+    // the reason that one of them was not found.
+    var concernsTree = files is not { Length: > 0 } || selected.Count == 0;
+    if (concernsTree && reader.Damage is { } damage)
+      throw new InvalidDataException($"EROFS: the image is damaged: {damage}. {Count(damagedCount)} not written.", damaged);
+    if (damaged is not null)
+      throw new InvalidDataException($"{damaged.Message} {Count(damagedCount)} not written.", damaged);
+    if (concernsTree && reader.Unsupported is { } part)
+      throw new NotSupportedException($"EROFS: {part}. {Count(unsupportedCount)} not written.", unsupported);
+    if (unsupported is not null)
+      throw new NotSupportedException($"{unsupported.Message} {Count(unsupportedCount)} not written.", unsupported);
+
+    static string Count(int files) => files == 1 ? "1 listed file was" : $"{files} listed files were";
   }
 
   /// <summary>
@@ -175,7 +201,7 @@ public sealed class ErofsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
 
   /// <summary>
   /// Existing-image edit for the writer-compatible EROFS subset. Every live file
-  /// is decoded before the rebuild starts; compressed layouts and symlinks are
+  /// is decoded before the rebuild starts; damaged images, compressed layouts and symlinks are
   /// rejected up front so no placeholder or type-changing rewrite can occur.
   /// The volume label survives the rebuild.
   /// </summary>
@@ -280,19 +306,16 @@ public sealed class ErofsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   private static IEnumerable<(string Name, byte[] Data)> ReadWritableEntries(Stream stream) {
     if (stream.CanSeek) stream.Position = 0;
     var reader = new ErofsReader(stream);
+    if (reader.Damage is { } damage)
+      throw new InvalidDataException($"EROFS mutation refuses a damaged image: {damage}.");
+    if (reader.Unsupported is { } unsupported)
+      throw new NotSupportedException($"EROFS mutation needs the whole folder tree: {unsupported}.");
     foreach (var entry in reader.Entries) {
       if (entry.IsDirectory) continue;
       if (entry.IsSymlink)
         throw new NotSupportedException(
           $"EROFS mutation refuses symlink '{entry.Path}' until the writer can preserve symlink inode semantics.");
-      byte[] data;
-      try {
-        data = reader.ExtractFile(entry);
-      } catch (NotSupportedException ex) {
-        throw new NotSupportedException(
-          $"EROFS mutation requires FLAT_PLAIN/FLAT_INLINE data; '{entry.Path}' uses an unsupported compressed layout.", ex);
-      }
-      yield return (entry.Path, data);
+      yield return (entry.Path, reader.ExtractFile(entry));
     }
   }
 
@@ -334,7 +357,9 @@ public sealed class ErofsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
       if (image.CanSeek) image.Position = 0;
       var reader = new ErofsReader(image);
       var owned = new List<(long Start, long End, string Name)>();
+      var seen = new HashSet<ulong>();
       foreach (var entry in reader.Entries) {
+        if (!seen.Add(entry.Nid)) continue; // a hard link shares the run of the first name
         if (!reader.TryGetDataExtent(entry, out var offset, out var length)) continue;
         if (offset < 0 || length <= 0 || offset + length > image.Length) continue;
         owned.Add((offset, offset + length, entry.Path));

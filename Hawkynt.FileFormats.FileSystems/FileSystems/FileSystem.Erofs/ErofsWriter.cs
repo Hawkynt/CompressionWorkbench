@@ -22,8 +22,8 @@ namespace FileSystem.Erofs;
 ///   next inode is re-aligned to a 32-byte boundary.</item>
 /// </list>
 /// Directories are emitted as EROFS directory chunks: a contiguous array of 12-byte
-/// <c>erofs_dirent</c> headers followed by the packed entry names, with the conventional
-/// "." and ".." entries first. Directory bodies follow the same FLAT_INLINE rule.
+/// <c>erofs_dirent</c> headers followed by the packed entry names, "." and ".." among
+/// them, sorted by their bytes. Directory bodies follow the same FLAT_INLINE rule.
 /// </summary>
 public sealed class ErofsWriter {
   private const int BlockSizeBits = 12;
@@ -63,7 +63,9 @@ public sealed class ErofsWriter {
     //     stored inline after the inode header, full blocks (if any) live at FullBlockAddress.
     //   - exact block multiple (incl. empty) => FLAT_PLAIN: every block lives at
     //     FullBlockAddress, nothing inline.
-    public bool UseInline => this.Length % BlockSize != 0;
+    //   - a tail that does not fit into one block together with the inode => FLAT_PLAIN
+    //     too: Linux refuses inline data that crosses a block.
+    public bool UseInline => this.Length % BlockSize is > 0 and <= BlockSize - ExtendedInodeSize;
     public uint FullBlockAddress = NoFullBlock;
     public int FullBlockCount;
   }
@@ -250,7 +252,7 @@ public sealed class ErofsWriter {
     var payloads = new DeferredPayloads();
     foreach (var node in allNodes) {
       if (node.FullBlockCount == 0) continue;
-      var fullBytes = (long)node.FullBlockCount * BlockSize;
+      var fullBytes = Math.Min((long)node.FullBlockCount * BlockSize, node.Length);
       var at = (long)node.FullBlockAddress * BlockSize;
       if (node.Body.Length > 0)
         node.Body.AsSpan(0, (int)fullBytes).CopyTo(image.AsSpan((int)at));
@@ -265,6 +267,8 @@ public sealed class ErofsWriter {
       payloads.FlushTo(output, basePosition);
       output.Position = basePosition + totalImageBytes;
     } else {
+      using (var whole = new MemoryStream(image))
+        payloads.FlushTo(whole);
       output.Write(image, 0, image.Length);
     }
     output.Flush();
@@ -301,7 +305,8 @@ public sealed class ErofsWriter {
   }
 
   // erofs_dirent: nid (u64) @0, nameoff (u16) @8, file_type (u8) @10, reserved @11.
-  // Names follow the header array; "." and ".." come first.
+  // Names follow the header array. Linux finds a name by binary search, so all of them, "." and
+  // ".." included, are in the order of their UTF-8 bytes: "-x" comes before ".".
   private static byte[] EncodeDirectory(DirectoryNode dir) {
     var entries = new List<(string Name, uint Nid, byte Type)> {
       (".", dir.Nid, FileTypeDirectory),
@@ -310,14 +315,11 @@ public sealed class ErofsWriter {
     foreach (var child in dir.Children.Values)
       entries.Add((child.Name, child.Nid, child is DirectoryNode ? FileTypeDirectory : FileTypeRegular));
 
-    var headerBytes = entries.Count * DirentSize;
-    var encodedNames = new List<byte[]>(entries.Count);
-    var bodyLength = headerBytes;
-    foreach (var (name, _, _) in entries) {
-      var encoded = Encoding.UTF8.GetBytes(name);
-      encodedNames.Add(encoded);
-      bodyLength += encoded.Length;
-    }
+    var sorted = entries.Select(e => (Name: Encoding.UTF8.GetBytes(e.Name), e.Nid, e.Type)).ToList();
+    sorted.Sort((a, b) => a.Name.AsSpan().SequenceCompareTo(b.Name));
+
+    var headerBytes = sorted.Count * DirentSize;
+    var bodyLength = headerBytes + sorted.Sum(e => e.Name.Length);
 
     // A single directory block holds at most BlockSize bytes of dirents+names; spanning
     // multiple blocks would require per-block header restarts. Typical archive contents
@@ -328,14 +330,14 @@ public sealed class ErofsWriter {
 
     var body = new byte[bodyLength];
     var nameCursor = headerBytes;
-    for (var i = 0; i < entries.Count; ++i) {
-      var (_, entryNid, type) = entries[i];
+    for (var i = 0; i < sorted.Count; ++i) {
+      var (name, entryNid, type) = sorted[i];
       var headerOffset = i * DirentSize;
       BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(headerOffset), entryNid);
       BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(headerOffset + 8), (ushort)nameCursor);
       body[headerOffset + 10] = type;
-      encodedNames[i].CopyTo(body.AsSpan(nameCursor));
-      nameCursor += encodedNames[i].Length;
+      name.CopyTo(body.AsSpan(nameCursor));
+      nameCursor += name.Length;
     }
     return body;
   }

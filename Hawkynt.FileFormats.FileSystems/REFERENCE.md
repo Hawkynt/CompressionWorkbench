@@ -10960,7 +10960,7 @@ Implements `IFilesystemBlockMover`.
 
 #### `ErofsFormatDescriptor`
 
-Offline R/W descriptor for EROFS images. Reading covers the uncompressed FLAT_PLAIN/FLAT_INLINE inode layouts; creation emits the same conservative, round-trippable subset through `ErofsWriter`. Linux mounts EROFS read-only by design, but an existing supported-profile image can be edited by verified rebuild. Compressed inode layouts remain readable as metadata only until their data decoder/writer is implemented and are therefore rejected by mutation rather than silently rewritten as placeholders. References: `https://docs.kernel.org/filesystems/erofs.html` — Linux kernel EROFS documentation`https://github.com/torvalds/linux/tree/master/fs/erofs` — mainline implementation (`erofs_fs.h`)`https://en.wikipedia.org/wiki/EROFS` — overview
+Offline R/W descriptor for EROFS images. Reading covers the uncompressed inode layouts (flat, flat with an inline tail, chunk-based); creation emits a conservative flat subset through `ErofsWriter`. Linux mounts EROFS read-only by design, but an existing supported-profile image can be edited by verified rebuild. Compressed files are listed only: extraction names them instead of writing them, and mutation refuses their image. A damaged image gives every file it still holds whole, and then an error. References: `https://docs.kernel.org/filesystems/erofs.html` — Linux kernel EROFS documentation`https://github.com/torvalds/linux/tree/master/fs/erofs` — mainline implementation (`erofs_fs.h`)`https://en.wikipedia.org/wiki/EROFS` — overview
 
 Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `IFormatOptionsSchema`, `ILayoutOptimizable`, `IWipeEmpty`.
 
@@ -10980,7 +10980,7 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
 | `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | The one tunable the uncompressed writer honours: the volume label written into the superblock `volume_name` field (16 bytes) via `VolumeName` and read back as `ErofsReader.VolumeName`. The 4 KB block size is fixed by the FLAT_PLAIN/FLAT_INLINE layout, so it is not exposed. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Existing-image edit for the writer-compatible EROFS subset. Every live file is decoded before the rebuild starts; compressed layouts and symlinks are rejected up front so no placeholder or type-changing rewrite can occur. The volume label survives the rebuild. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Existing-image edit for the writer-compatible EROFS subset. Every live file is decoded before the rebuild starts; damaged images, compressed layouts and symlinks are rejected up front so no placeholder or type-changing rewrite can occur. The volume label survives the rebuild. |
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Performs the create operation. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
 | `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Lays the image out again. Moving what is out of place beats writing the image out anew: EROFS lays a file's blocks out contiguously from the raw block address in its inode, so a move is the copy plus four bytes. The default this replaces offered start-packing only, through a rebuild. |
@@ -10994,17 +10994,21 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 
 #### `ErofsReader`
 
-Reads EROFS (Enhanced Read-Only File System) images as used by Android system/APEX partitions and produced by `mkfs.erofs`. Handles the uncompressed inode layouts (FLAT_PLAIN and FLAT_INLINE) for both compact (32-byte) and extended (64-byte) inodes; LZ4 / LZMA compressed clusters and fragments are deferred — an inode with a compressed datalayout surfaces as a zero-length / unsupported payload rather than failing the whole image. The superblock lives at file offset 1024; on-disk magic is the little-endian word `0xE0F5E1E2` (bytes `E2 E1 F5 E0`). Block size is `2^sb.blkszbits` (almost always 4096). A node id (`nid`) addresses a 32-byte granule measured from `meta_blkaddr * blockSize`, i.e. the inode lives at `meta_blkaddr * blockSize + nid * 32`.
+Reads EROFS (Enhanced Read-Only File System) images as used by Android system/APEX partitions and produced by `mkfs.erofs`. Handles the uncompressed inode layouts (flat, flat with an inline tail, and chunk-based) for both compact (32-byte) and extended (64-byte) inodes. Compressed files are listed, but not decoded. The superblock lives at file offset 1024; on-disk magic is the little-endian word `0xE0F5E1E2` (bytes `E2 E1 F5 E0`). Block size is `2^sb.blkszbits` (almost always 4096). A node id (`nid`) addresses a 32-byte granule measured from `meta_blkaddr * blockSize`, i.e. the inode lives at `meta_blkaddr * blockSize + nid * 32`. Its extended attributes follow it, and the inline tail or the chunk table follows those. An image that lacks something still opens as long as its root folder can be read: `Damage` and `Unsupported` tell what the listing misses.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `ErofsReader` | `ErofsReader(Stream stream)` | Reads an image straight from a seekable stream. |
 | `ErofsReader` | `ErofsReader(byte[] data)` | Initializes a new instance of `ErofsReader`. |
 | `Magic` | `const uint Magic` | On-disk superblock magic, little-endian word `0xE0F5E1E2`. |
+| `Damage` | `string Damage { get; }` | The first thing found wrong with the image's structure, or `null`. Lost contents of a listed file are not part of it; `CopyTo` reports those. |
 | `Entries` | `IReadOnlyList<Entry> Entries { get; }` | Gets the entries. |
+| `Unsupported` | `string Unsupported { get; }` | The first part of the folder tree this reader cannot decode, or `null`. |
 | `VolumeName` | `string VolumeName { get; }` | Volume label from the superblock `volume_name` field (16 bytes, NUL-trimmed ASCII). |
-| `ExtractFile` | `byte[] ExtractFile(Entry entry)` | Extracts the raw bytes of a given entry. Throws `NotSupportedException` if the entry points at a compressed-layout inode (until LZ4 support lands). |
-| `TryGetDataExtent` | `bool TryGetDataExtent(Entry entry, out long offset, out long length)` | Where an entry's full data blocks live: EROFS lays them out contiguously from the inode's raw block address. A residual tail stored inline with the inode is part of the metadata region, not of this run. Returns false when the inode has no out-of-line data at all. |
+| `CopyTo` | `void CopyTo(Entry entry, Stream output)` | Writes the contents of `entry` to an empty, seekable `output`; holes stay holes where the file system allows it. |
+| `EnsureReadable` | `void EnsureReadable(Entry entry)` | Checks that the contents of `entry` can be read whole. |
+| `ExtractFile` | `byte[] ExtractFile(Entry entry)` | Extracts the raw bytes of a given entry. |
+| `TryGetDataExtent` | `bool TryGetDataExtent(Entry entry, out long offset, out long length)` | Where an entry's full data blocks live: EROFS lays them out contiguously from the inode's raw block address. A residual tail stored inline with the inode is part of the metadata region, not of this run. Returns false when the inode has no such run: no out-of-line data at all, or chunks that may be scattered and shared. |
 
 #### `ErofsReader.Entry`
 
@@ -11024,7 +11028,7 @@ Implements `IEquatable<Entry>`.
 
 #### `ErofsWriter`
 
-Builds a valid, uncompressed EROFS image from a set of files and their (possibly nested) paths, matching the on-disk encoding produced by `mkfs.erofs` for plain data and accepted by `fsck.erofs`: extended (64-byte) inodes (`erofs_inode_extended`) so size, uid/gid, mtime and a full 32-bit link count are all expressible;the FLAT_INLINE datalayout: any residual tail (object size modulo block size) is stored inline immediately after the inode header, and only whole blocks spill into the data region. Objects smaller than one block carry their entire body inline with the block-address field set to the `0xFFFFFFFF` "no full block" sentinel — exactly as `mkfs.erofs` encodes small files;node ids (`nid`) as 32-byte granules measured from `meta_blkaddr * blockSize`; inodes are packed with their inline tails and the next inode is re-aligned to a 32-byte boundary. Directories are emitted as EROFS directory chunks: a contiguous array of 12-byte `erofs_dirent` headers followed by the packed entry names, with the conventional "." and ".." entries first. Directory bodies follow the same FLAT_INLINE rule.
+Builds a valid, uncompressed EROFS image from a set of files and their (possibly nested) paths, matching the on-disk encoding produced by `mkfs.erofs` for plain data and accepted by `fsck.erofs`: extended (64-byte) inodes (`erofs_inode_extended`) so size, uid/gid, mtime and a full 32-bit link count are all expressible;the FLAT_INLINE datalayout: any residual tail (object size modulo block size) is stored inline immediately after the inode header, and only whole blocks spill into the data region. Objects smaller than one block carry their entire body inline with the block-address field set to the `0xFFFFFFFF` "no full block" sentinel — exactly as `mkfs.erofs` encodes small files;node ids (`nid`) as 32-byte granules measured from `meta_blkaddr * blockSize`; inodes are packed with their inline tails and the next inode is re-aligned to a 32-byte boundary. Directories are emitted as EROFS directory chunks: a contiguous array of 12-byte `erofs_dirent` headers followed by the packed entry names, "." and ".." among them, sorted by their bytes. Directory bodies follow the same FLAT_INLINE rule.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
