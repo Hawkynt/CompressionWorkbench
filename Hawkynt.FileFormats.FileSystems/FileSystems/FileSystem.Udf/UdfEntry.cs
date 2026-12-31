@@ -20,6 +20,12 @@ public sealed class UdfEntry {
   internal long DataLength { get; init; }
   internal IReadOnlyList<UdfDataSegment> DataSegments { get; init; } = [];
   internal string? MountLimitation { get; init; }
+
+  /// <summary>Whether <see cref="MountLimitation"/> is damage, not a feature this library lacks.</summary>
+  internal bool IsDamaged { get; init; }
+
+  /// <summary>Where a symbolic link points; its text is what the entry reads as.</summary>
+  internal string? LinkTarget { get; init; }
 }
 
 /// <summary>

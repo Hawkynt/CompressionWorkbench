@@ -663,8 +663,8 @@
     <EmbeddedResource Include="Qcow2\ReferenceVectors\*.qcow2;Qcow2\ReferenceVectors\*.qcow2.gz;Qcow2\ReferenceVectors\*.raw;Qcow2\ReferenceVectors\*.img;Qcow2\ReferenceVectors\*.sha256">
       <LogicalName>Qcow2Vectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
-    <!-- UDF volumes mkudffs formatted and the Linux udf driver filled (sparable, metadata, VAT); see Udf/ReferenceVectors/README.md. -->
-    <EmbeddedResource Include="Udf\ReferenceVectors\*.img.gz">
+    <!-- UDF volumes mkudffs formatted and the Linux udf driver filled, and what the driver read back; see Udf/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Udf\ReferenceVectors\*.img.gz;Udf\ReferenceVectors\*.manifest">
       <LogicalName>UdfVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <!-- EWF-E01 segment sets ewfacquire wrote (gzipped); see Ewf/ReferenceVectors/README.md. -->

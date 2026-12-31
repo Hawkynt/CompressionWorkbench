@@ -112,6 +112,8 @@ public sealed class UdfIsoAddressingTests {
     Assert.That(bytes[logicalVolumeDescriptor + 440], Is.EqualTo(1), "writer fixture should use an ECMA-167 Type 1 partition map");
     Assert.That(bytes[logicalVolumeDescriptor + 441], Is.EqualTo(6));
     BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(logicalVolumeDescriptor + 444), nonZeroPartitionNumber);
+    UdfDescriptors.FinalizeTag(bytes, partitionDescriptor, 496);
+    UdfDescriptors.FinalizeTag(bytes, logicalVolumeDescriptor, 430);
 
     using var image = new MemoryStream(bytes, writable: false);
     using var reader = new UdfReader(image, leaveOpen: true);
@@ -132,6 +134,7 @@ public sealed class UdfIsoAddressingTests {
     // intentionally malformed as Type 2; the relevant contract is that a referenced
     // non-Type-1 map is never silently interpreted as the physical partition.
     bytes[logicalVolumeDescriptor + 440] = 2;
+    UdfDescriptors.FinalizeTag(bytes, logicalVolumeDescriptor, 430);
 
     using var image = new MemoryStream(bytes, writable: false);
     var profile = new UdfFilesystemDriverAdapter().ProbeFilesystem(image);

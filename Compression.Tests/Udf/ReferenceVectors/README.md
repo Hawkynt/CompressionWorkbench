@@ -1,4 +1,6 @@
-# UDF reference vectors (remapped partitions)
+# UDF reference vectors
+
+## Remapped partitions
 
 Made by `UdfRemappedPartitionTests.Given_UdfToolsAndTheKernel_When_TheVectorsAreRegenerated_Then_TheyReadTheSame`
 with `CWB_UDF_WRITE_VECTORS=1`, in WSL (Ubuntu 24.04): `mkudffs` from udftools 2.3 formats each
@@ -15,3 +17,19 @@ The kernel cannot extend a VAT, so both write-once volumes hold only their root;
 them (`mount-ro` + `find /`) as empty, and so must we. The sparable volume's files must come back
 as the kernel wrote them. A further test moves one packet into the spare area the sparing table
 names (as a drive does after a write error) and checks that the file still reads the same.
+
+## Volumes the kernel filled
+
+Made by `generate-in-vm.sh` (mkudffs from udftools 2.3, Linux 7.3.11 in a virtual machine, captured
+2026-12-31); it documents how, and is not a build input. Each expands to 16 777 216 bytes.
+
+| File | `generate-in-vm.sh` volume | What it covers |
+| --- | --- | --- |
+| `tree512.img.gz` | `b512` | 512-byte blocks, UDF 2.01, Extended File Entries, a space bitmap: content inside entries, an empty folder, hard and symbolic links, holes, a file of 301 pieces whose allocation descriptors go on in further blocks, deleted files |
+| `tree2048.img.gz` | `b2048` | the same with 2048-byte blocks, UDF 1.50 and plain File Entries |
+| `table512.img.gz` | `table` | the same as `tree512`, with a space table instead of a bitmap |
+| `dirty512.img.gz` | `dirty` | a smaller tree, copied while it was mounted: its integrity descriptor is open |
+| `*.manifest` | | every entry as the kernel read it back: SHA-256 and length, `link` and target, or `dir`; then the path |
+
+`generate-in-vm.sh <work folder> check <image>...` lets the kernel read a changed copy, write to it
+and read it again.

@@ -246,6 +246,13 @@ defragmentation are refused on volumes this library did not write: they know onl
 of the tables, and neither links nor attributes. Each edit writes a checkpoint built from the
 tables, with empty journals, because an entry left behind in a journal overrides the table.
 
+UDF takes what is free from the space bitmap or table of the partition, compares it with every
+block the files and structures use, and refuses a volume that is damaged, was not unmounted
+cleanly, names no space set or also holds an ISO 9660 file system; before, `wipe-empty` erased the
+files of volumes with blocks other than 2048 bytes and the continued allocation descriptors of the
+rest. Edits and defragmentation are refused on volumes this library did not write: they do not
+keep the bitmap up to date, and the rebuild kept neither links nor free space.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,
