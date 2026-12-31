@@ -7,11 +7,9 @@ namespace FileSystem.F2fs;
 /// <summary>
 /// In-place modification of an F2FS image — Add and Remove without a full rebuild.
 /// F2FS is a log-structured filesystem: mutations append to the open "current" segments
-/// (one per CURSEG_* type), update on-disk NAT/SIT entries, mirror those updates in the
-/// checkpoint's NAT/SIT journals (best-effort — when the journal is full the on-disk
-/// entry alone is authoritative, since f2fs-tools treats the journal as overrides over
-/// on-disk and a missing journal entry simply falls through to disk), and advance the
-/// checkpoint version + CRC. We write the new state into the OLDER of the two checkpoint
+/// (one per CURSEG_* type), update on-disk NAT/SIT entries, and close with a checkpoint
+/// built from those tables, whose journals are empty: an entry in a journal overrides the
+/// table, so one that is left behind would hand out blocks that are in use. We write the new state into the OLDER of the two checkpoint
 /// packs so the previous one stays as a roll-back snapshot, matching the kernel's
 /// alternating-checkpoint design.
 /// </summary>
@@ -22,10 +20,8 @@ namespace FileSystem.F2fs;
 /// segments after the populated regions.
 /// </para>
 /// <para>
-/// Scope: post-leaf-only. Now supports (1) full NAT/SIT block rewrite — when the compact
-/// summary block's NAT/SIT journals overflow we drop the mirror entry rather than
-/// throwing, because the on-disk NAT/SIT block already carries the update and f2fs-tools
-/// consults the journal as overrides; (2) regular dentry blocks — when the root inline
+/// Scope: root-level files of up to 923 blocks. Supports (1) removal of files of any size;
+/// (2) regular dentry blocks — when the root inline
 /// dentry region is full we convert the root directory in place to a non-inline directory
 /// whose dentries live in a freshly-allocated HOT_DATA block, with all subsequent Adds
 /// landing in the same block; (3) curseg exhaustion — when an open current segment fills
@@ -48,15 +44,12 @@ internal static class F2fsModifier {
   private const byte F2fsDataExist = F2fsWriter.F2fsDataExist;
   private const int AddrsPerInode = F2fsWriter.AddrsPerInode;
 
-  // CP layout (cp_blkaddr-relative): block 0 = cp1, block 1 = compact summary
-  // (NAT journal at offset 0, SIT journal at offset 507), block 5 = cp2.
-  private const int CpPackTotalBlockCount = F2fsWriter.CpPackTotalBlockCount;
-  private const int SumJournalSize = F2fsWriter.SumJournalSize;
-  private const int CompactSummaryBlockOffset = 1; // within a CP pack
-  private const int NatJournalEntryBytes = 13; // nid(4) + version(1) + ino(4) + block_addr(4)
-  private const int SitJournalEntryBytes = 78; // segno(4) + vblocks(2) + valid_map(64) + mtime(8)
-  private const int NatJournalCapacity = (SumJournalSize - 2) / NatJournalEntryBytes; // 38
-  private const int SitJournalCapacity = (SumJournalSize - 2) / SitJournalEntryBytes; // 6
+  // A checkpoint pack is the checkpoint, the summaries of the open segments and the checkpoint again.
+  // The summaries of the data segments share one block while they fit; else each has its own.
+  private const int SummaryEntryBytes = 7;
+  private const int CompactSummaryCapacity = (BlockSize - 2 * F2fsWriter.SumJournalSize - F2fsWriter.SumFooterSize) / SummaryEntryBytes; // 439
+  internal const int CompactPackBlocks = F2fsWriter.CpPackTotalBlockCount;
+  internal const int NormalPackBlocks = 8;
 
   // Inline-dentry region inside an inode (kernel constants — see F2fsWriter).
   private const int InlineDentryStart = 364;
@@ -83,6 +76,7 @@ internal static class F2fsModifier {
   private const int InodeInlineFlagOff = 3;
   private const int InodeSizeOff = 16;
   private const int InodeBlocksOff = 24;
+  private const int InodeCurrentDepthOff = 72;
   private const int InodeIAddrOff = 360;
 
   /// <summary>
@@ -95,10 +89,6 @@ internal static class F2fsModifier {
     var disk = (byte[])image.Clone();
     var sb = ParseSuperblock(disk);
     var activeCp = ReadActiveCheckpoint(disk, sb);
-    // Seed the target pack with the active pack's bytes so the NAT/SIT journal snapshots
-    // and other CP block contents carry the latest accumulated state. Without this seed,
-    // toggling between slots would lose every other Add's journal mirror entries.
-    CopyActivePackToTargetSlot(disk, sb, activeCp);
 
     foreach (var (rawName, data) in files) {
       var name = rawName.Replace('\\', '/');
@@ -125,7 +115,6 @@ internal static class F2fsModifier {
     var disk = (byte[])image.Clone();
     var sb = ParseSuperblock(disk);
     var activeCp = ReadActiveCheckpoint(disk, sb);
-    CopyActivePackToTargetSlot(disk, sb, activeCp);
 
     foreach (var rawName in entryNames) {
       var name = rawName.Replace('\\', '/');
@@ -164,7 +153,6 @@ internal static class F2fsModifier {
     public int[] CurSegnos = new int[8];   // mirrors CurSegnos layout in writer.
     public int[] CurBlkoffs = new int[8];  // 0..2 data, 3..5 node.
     public ulong NowSecs;
-    public uint FreeSegments;
   }
 
   // ────────────────────────────────────────────────────────────────────────
@@ -208,7 +196,6 @@ internal static class F2fsModifier {
       ValidNodeCount = BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(activeOff + 144)),
       ValidInodeCount = BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(activeOff + 148)),
       NextFreeNid = BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(activeOff + 152)),
-      FreeSegments = BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(activeOff + 32)),
       NowSecs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
     };
 
@@ -225,15 +212,6 @@ internal static class F2fsModifier {
     return s;
   }
 
-  // Copies the active CP pack's 6-block content into the target slot so the seed
-  // carries the latest NAT/SIT journal snapshots. Without this seed, repeated
-  // alternating writes would lose every other operation's journal entries.
-  private static void CopyActivePackToTargetSlot(byte[] disk, Superblock sb, CheckpointState cp) {
-    var activeBase = (sb.CpBlkAddr + cp.ActiveSlotIndex * BlocksPerSeg) * BlockSize;
-    var targetBase = (sb.CpBlkAddr + cp.SlotIndex * BlocksPerSeg) * BlockSize;
-    Buffer.BlockCopy(disk, activeBase, disk, targetBase, CpPackTotalBlockCount * BlockSize);
-  }
-
   // ────────────────────────────────────────────────────────────────────────
   // Add: append data + node blocks to cursegs, update NAT/SIT, insert dentry.
   // ────────────────────────────────────────────────────────────────────────
@@ -248,6 +226,9 @@ internal static class F2fsModifier {
     var warmNodeIdx = F2fsWriter.CursegWarmNode;     // 4
 
     var blocksNeeded = data.Length == 0 ? 0 : (data.Length + BlockSize - 1) / BlockSize;
+    if (blocksNeeded > AddrsPerInode)
+      throw new NotSupportedException(
+        $"F2fs: '{name}' cannot be added in place: files over {AddrsPerInode * BlockSize:N0} bytes need nodes besides their inode.");
 
     // ── Allocate data blocks from the WARM_DATA curseg, advancing to a fresh segment ──
     // if the open one would overflow. The kernel does this exact thing in allocate_segment_by_default.
@@ -278,11 +259,6 @@ internal static class F2fsModifier {
     // ── On-disk NAT entry for the new nid. ───────────────────────────────
     WriteNatEntry(disk, sb.NatBlkAddr, newNid, ino: newNid, blockAddr: (uint)inodeBlock);
 
-    // ── Mirror in the NAT journal (best-effort). If the journal is full we silently fall
-    //    through to "on-disk only" — fsck reads journal as overrides over on-disk, so the
-    //    canonical NAT entry we just wrote is found either way. ──
-    TryAddOrUpdateNatJournalEntry(disk, sb, cp, newNid, ino: newNid, blockAddr: (uint)inodeBlock);
-
     // ── SSA entries for the inode + data blocks. ─────────────────────────
     WriteSsaEntry(disk, sb, inodeBlock, newNid, ofsInNode: 0, isNode: true);
     for (var i = 0; i < dataBlocks.Count; ++i)
@@ -296,11 +272,6 @@ internal static class F2fsModifier {
     cp.ValidNodeCount += 1;
     cp.ValidInodeCount += 1;
     cp.ValidBlockCount += (ulong)(1 + blocksNeeded);
-
-    // Mirror the SIT updates for the two cursegs we touched into the SIT journal too,
-    // so the journal snapshot agrees with the on-disk SIT.
-    UpdateSitJournalForCurseg(disk, sb, cp, warmDataIdx);
-    UpdateSitJournalForCurseg(disk, sb, cp, warmNodeIdx);
   }
 
   // ────────────────────────────────────────────────────────────────────────
@@ -333,12 +304,22 @@ internal static class F2fsModifier {
       if (addr > 0) dataBlocks.Add(addr);
     }
 
+    // A larger file goes on in nodes: i_nid[0..1] list blocks, i_nid[2..3] such nodes, i_nid[4] lists of them.
+    var nodes = new List<(uint Nid, int Block)>();
+    for (var slot = 0; slot < 5; ++slot)
+      CollectNode(disk, sb, BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(inodeBlock * BlockSize + F2fsWriter.INidOffset + slot * 4)),
+        slot < 2 ? 1 : slot < 4 ? 2 : 3, nodes, dataBlocks);
+
     // 4) Clear dentry bitmap bits + entry bytes.
     ClearRootDentry(disk, loc);
 
     // 5) Invalidate on-disk NAT entry for the nid (block_addr=0, ino=0 — recycles the nid).
     WriteNatEntry(disk, sb.NatBlkAddr, nid, ino: 0, blockAddr: 0);
-    TryAddOrUpdateNatJournalEntry(disk, sb, cp, nid, ino: 0, blockAddr: 0);
+    foreach (var node in nodes) {
+      WriteNatEntry(disk, sb.NatBlkAddr, node.Nid, ino: 0, blockAddr: 0);
+      ClearOneBlockInSit(disk, sb, node.Block);
+      Array.Clear(disk, node.Block * BlockSize, BlockSize);
+    }
 
     // 6) Clear SIT valid_map bits + decrement vblocks for the inode block + data blocks.
     ClearOneBlockInSit(disk, sb, inodeBlock);
@@ -351,14 +332,25 @@ internal static class F2fsModifier {
       Array.Clear(disk, blk * BlockSize, BlockSize);
 
     // 7) Update counts.
-    cp.ValidNodeCount = cp.ValidNodeCount > 0 ? cp.ValidNodeCount - 1 : 0;
+    var freedNodes = (uint)(1 + nodes.Count);
+    cp.ValidNodeCount = cp.ValidNodeCount > freedNodes ? cp.ValidNodeCount - freedNodes : 0;
     cp.ValidInodeCount = cp.ValidInodeCount > 0 ? cp.ValidInodeCount - 1 : 0;
-    var freed = (ulong)(1 + dataBlocks.Count);
+    var freed = (ulong)(1 + nodes.Count + dataBlocks.Count);
     cp.ValidBlockCount = cp.ValidBlockCount > freed ? cp.ValidBlockCount - freed : 0;
+  }
 
-    // Mirror the affected cursegs' SIT entries into the SIT journal if applicable.
-    for (var idx = 0; idx < 6; ++idx)
-      UpdateSitJournalForCurseg(disk, sb, cp, idx);
+  /// <summary>Notes a node and everything below it; at the lowest level that is content.</summary>
+  private static void CollectNode(byte[] disk, Superblock sb, uint nid, int levels, List<(uint Nid, int Block)> nodes, List<int> dataBlocks) {
+    if (nid == 0) return;
+    var block = LookupNat(disk, sb, nid);
+    if (block <= 0) return;
+    nodes.Add((nid, block));
+    for (var i = 0; i < F2fsWriter.NidsPerBlock; ++i) {
+      var value = BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(block * BlockSize + i * 4));
+      if (value == 0) continue;
+      if (levels > 1) CollectNode(disk, sb, value, levels - 1, nodes, dataBlocks);
+      else dataBlocks.Add((int)value);
+    }
   }
 
   // ────────────────────────────────────────────────────────────────────────
@@ -398,10 +390,6 @@ internal static class F2fsModifier {
 
     cp.CurSegnos[cursegIdx] = freeSeg;
     cp.CurBlkoffs[cursegIdx] = 0;
-    if (cp.FreeSegments > 0) cp.FreeSegments -= 1;
-
-    // Refresh the SIT journal mirror for this curseg (entry tracks the new segno).
-    UpdateSitJournalForCurseg(disk, sb, cp, cursegIdx);
   }
 
   // ────────────────────────────────────────────────────────────────────────
@@ -557,7 +545,7 @@ internal static class F2fsModifier {
   // Allocates one fresh HOT_DATA block, copies every inline dentry (including "." and "..")
   // into it using the regular dentry-block layout, clears the inline-dentry flag on the
   // inode, writes the new block address into i_addr[0] (pgofs 0), bumps i_size to one
-  // block and i_blocks to 2, and refreshes SIT/SSA/NAT-journal for the new block.
+  // block and i_blocks to 2, and refreshes SIT/SSA for the new block.
   private static void ConvertRootToRegularDentry(byte[] disk, Superblock sb, CheckpointState cp,
     int rootInodeBlock) {
     var hotDataIdx = F2fsWriter.CursegHotData; // 0
@@ -629,11 +617,11 @@ internal static class F2fsModifier {
     WriteSsaEntry(disk, sb, newBlock, RootIno, ofsInNode: 0, isNode: false);
     cp.CurBlkoffs[hotDataIdx] += 1;
     cp.ValidBlockCount += 1; // the new dentry block.
-    UpdateSitJournalForCurseg(disk, sb, cp, hotDataIdx);
   }
 
-  // Inserts a dentry into a non-inline directory by finding a free slot in any populated
-  // dentry block (i_addr[]) or allocating a new HOT_DATA block when none has room.
+  // Inserts a dentry into a non-inline directory. The hash of a name leads to one bucket of
+  // blocks on every level, and a lookup searches nothing else, so the dentry goes into the first
+  // of those blocks with room; a block that is not there yet is allocated from HOT_DATA.
   private static void InsertIntoBlockDentry(byte[] disk, Superblock sb, CheckpointState cp,
     int rootInodeBlock, uint childNid, string name, byte fileType) {
     var rootInodeOff = rootInodeBlock * BlockSize;
@@ -641,44 +629,38 @@ internal static class F2fsModifier {
     var nameLen = Math.Min(nameBytes.Length, 255);
     var slotsNeeded = Math.Max(1, (nameLen + SlotLen - 1) / SlotLen);
 
-    // 1) Try existing dentry blocks first.
-    for (var pgofs = 0; pgofs < AddrsPerInode; ++pgofs) {
-      var addrOff = rootInodeOff + InodeIAddrOff + pgofs * 4;
-      var dataBlock = (int)BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(addrOff));
-      if (dataBlock == 0) continue;
-      var blockOff = dataBlock * BlockSize;
-      var bitmapOff = blockOff;
-      var entryOff = blockOff + DentryBlockEntryBase;
-      var nameOff = blockOff + DentryBlockNameBase;
-      var free = FindFreeRun(disk, bitmapOff, NrDentryInBlock, slotsNeeded);
-      if (free >= 0) {
-        WriteDentryAtSlot(disk, bitmapOff, entryOff, nameOff, free, slotsNeeded,
+    var hash = F2fsWriter.F2fsNameHash(nameBytes.AsSpan(0, nameLen));
+    int pgofsFree;
+    for (var level = 0; ; ++level) {
+      var first = F2fsWriter.DirBlockIndex(level, (int)(hash % (uint)F2fsWriter.DirBuckets(level)));
+      var blocks = F2fsWriter.BucketBlocks(level);
+      if (first + blocks > AddrsPerInode)
+        throw new NotSupportedException(
+          "F2fs: the root directory needs more than the 923 blocks its inode can name, which cannot be done in place.");
+      pgofsFree = -1;
+      for (var pgofs = first; pgofs < first + blocks; ++pgofs) {
+        var dataBlock = (int)BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(rootInodeOff + InodeIAddrOff + pgofs * 4));
+        if (dataBlock == 0) {
+          if (pgofsFree < 0) pgofsFree = pgofs;
+          continue;
+        }
+        var blockOff = dataBlock * BlockSize;
+        var free = FindFreeRun(disk, blockOff, NrDentryInBlock, slotsNeeded);
+        if (free < 0) continue;
+        WriteDentryAtSlot(disk, blockOff, blockOff + DentryBlockEntryBase, blockOff + DentryBlockNameBase, free, slotsNeeded,
           childNid, nameBytes, nameLen, fileType);
         return;
       }
+      if (pgofsFree >= 0) break;
     }
 
-    // 2) Allocate a fresh HOT_DATA block and point i_addr[pgofs] at it.
+    // No room in the blocks there are: allocate a HOT_DATA block and point i_addr[pgofs] at it.
     var hotDataIdx = F2fsWriter.CursegHotData;
     EnsureCursegHasRoom(disk, sb, cp, hotDataIdx, F2fsWriter.CursegHotData);
 
     var newBlock = sb.MainBlkAddr + cp.CurSegnos[hotDataIdx] * BlocksPerSeg + cp.CurBlkoffs[hotDataIdx];
     var newBlockOff = newBlock * BlockSize;
     Array.Clear(disk, newBlockOff, BlockSize);
-
-    // Find an empty i_addr[] slot to point at the new block.
-    var pgofsFree = -1;
-    for (var pgofs = 0; pgofs < AddrsPerInode; ++pgofs) {
-      var addrOff = rootInodeOff + InodeIAddrOff + pgofs * 4;
-      if (BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(addrOff)) == 0) {
-        pgofsFree = pgofs; break;
-      }
-    }
-    if (pgofsFree < 0)
-      throw new NotSupportedException(
-        "F2fs: root directory i_addr[] is full (923 direct pointers exhausted) — indirect node "
-        + "blocks would be needed; multi-level indirect inode trees are genuinely out of scope.");
-
     BinaryPrimitives.WriteUInt32LittleEndian(
       disk.AsSpan(rootInodeOff + InodeIAddrOff + pgofsFree * 4), (uint)newBlock);
 
@@ -701,12 +683,14 @@ internal static class F2fsModifier {
     var curSize = BinaryPrimitives.ReadUInt64LittleEndian(disk.AsSpan(sizeOff));
     if (newSize > curSize)
       BinaryPrimitives.WriteUInt64LittleEndian(disk.AsSpan(sizeOff), newSize);
+    var depthOff = rootInodeOff + InodeCurrentDepthOff;
+    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(depthOff), Math.Max(
+      BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(depthOff)), (uint)F2fsWriter.DirCurrentDepth(pgofsFree + 1)));
 
     var blocksOff = rootInodeOff + InodeBlocksOff;
     var curBlocks = BinaryPrimitives.ReadUInt64LittleEndian(disk.AsSpan(blocksOff));
     BinaryPrimitives.WriteUInt64LittleEndian(disk.AsSpan(blocksOff), curBlocks + 1);
 
-    UpdateSitJournalForCurseg(disk, sb, cp, hotDataIdx);
   }
 
   // Finds a run of `slotsNeeded` consecutive cleared bits in the dentry bitmap.
@@ -764,43 +748,6 @@ internal static class F2fsModifier {
     BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(off + 5), blockAddr);
   }
 
-  // Best-effort journal mirror: when the compact summary block's NAT journal is full we
-  // silently skip the mirror. The on-disk NAT entry (already written above) is then the
-  // sole source. f2fs-tools' build_nat_area_bitmap treats journal entries as overrides
-  // over on-disk, so a missing journal entry simply falls through to disk — no
-  // inconsistency. This is the kernel's natural NAT-flush behaviour expressed in
-  // checkpoint terms: a full journal is flushed by writing the on-disk NAT (which we
-  // already did unconditionally) and dropping the in-memory entries.
-  private static void TryAddOrUpdateNatJournalEntry(byte[] disk, Superblock sb, CheckpointState cp,
-    uint nid, uint ino, uint blockAddr) {
-
-    var packBase = sb.CpBlkAddr + cp.SlotIndex * BlocksPerSeg;
-    var summaryBlockOff = (packBase + CompactSummaryBlockOffset) * BlockSize;
-
-    var nNats = BinaryPrimitives.ReadUInt16LittleEndian(disk.AsSpan(summaryBlockOff));
-    // Search for existing entry for this nid → update in place.
-    for (var i = 0; i < nNats; ++i) {
-      var entOff = summaryBlockOff + 2 + i * NatJournalEntryBytes;
-      var existingNid = BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(entOff));
-      if (existingNid == nid) {
-        disk[entOff + 4] = 1; // version
-        BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(entOff + 5), ino);
-        BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(entOff + 9), blockAddr);
-        return;
-      }
-    }
-
-    if (nNats >= NatJournalCapacity)
-      return; // journal full → fall through to on-disk NAT (already written).
-
-    var newOff = summaryBlockOff + 2 + nNats * NatJournalEntryBytes;
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(newOff), nid);
-    disk[newOff + 4] = 1;
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(newOff + 5), ino);
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(newOff + 9), blockAddr);
-    BinaryPrimitives.WriteUInt16LittleEndian(disk.AsSpan(summaryBlockOff), (ushort)(nNats + 1));
-  }
-
   // ────────────────────────────────────────────────────────────────────────
   // SIT helpers
   // ────────────────────────────────────────────────────────────────────────
@@ -846,46 +793,6 @@ internal static class F2fsModifier {
       vblocks = vblocks > 0 ? (ushort)(vblocks - 1) : (ushort)0;
     }
     WriteSitOnDiskVblocks(disk, off, type, vblocks, mtime: (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-  }
-
-  // Mirrors the on-disk SIT entry for cp.CurSegnos[cursegIdx] into the SIT journal
-  // snapshot in the target CP pack so fsck's journal-takes-precedence merge agrees.
-  // When the journal is full and the segno isn't already present we silently drop the
-  // mirror — the on-disk SIT (already written above) is then authoritative.
-  private static void UpdateSitJournalForCurseg(byte[] disk, Superblock sb, CheckpointState cp, int cursegIdx) {
-    var segno = cp.CurSegnos[cursegIdx];
-    var (sitOff, vblocks, type) = ReadSitOnDisk(disk, sb, segno);
-    var validMap = disk.AsSpan(sitOff + 2, 64);
-    var mtime = BinaryPrimitives.ReadUInt64LittleEndian(disk.AsSpan(sitOff + 66));
-
-    var packBase = sb.CpBlkAddr + cp.SlotIndex * BlocksPerSeg;
-    var summaryBlockOff = (packBase + CompactSummaryBlockOffset) * BlockSize;
-    var sitJournalOff = summaryBlockOff + SumJournalSize;
-    var nSits = BinaryPrimitives.ReadUInt16LittleEndian(disk.AsSpan(sitJournalOff));
-
-    // Find existing snapshot for this segno (the writer seeded one per curseg).
-    for (var i = 0; i < nSits; ++i) {
-      var entOff = sitJournalOff + 2 + i * SitJournalEntryBytes;
-      var existing = BinaryPrimitives.ReadUInt32LittleEndian(disk.AsSpan(entOff));
-      if (existing == segno) {
-        var seOff = entOff + 4;
-        BinaryPrimitives.WriteUInt16LittleEndian(disk.AsSpan(seOff), (ushort)((type << 10) | (vblocks & 0x3FF)));
-        validMap.CopyTo(disk.AsSpan(seOff + 2, 64));
-        BinaryPrimitives.WriteUInt64LittleEndian(disk.AsSpan(seOff + 66), mtime);
-        return;
-      }
-    }
-
-    if (nSits >= SitJournalCapacity)
-      return; // journal full → fall through to on-disk SIT (already written).
-
-    var newOff = sitJournalOff + 2 + nSits * SitJournalEntryBytes;
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(newOff), (uint)segno);
-    var seNewOff = newOff + 4;
-    BinaryPrimitives.WriteUInt16LittleEndian(disk.AsSpan(seNewOff), (ushort)((type << 10) | (vblocks & 0x3FF)));
-    validMap.CopyTo(disk.AsSpan(seNewOff + 2, 64));
-    BinaryPrimitives.WriteUInt64LittleEndian(disk.AsSpan(seNewOff + 66), mtime);
-    BinaryPrimitives.WriteUInt16LittleEndian(disk.AsSpan(sitJournalOff), (ushort)(nSits + 1));
   }
 
   // ────────────────────────────────────────────────────────────────────────
@@ -947,110 +854,55 @@ internal static class F2fsModifier {
   }
 
   // ────────────────────────────────────────────────────────────────────────
-  // Curseg summary writers — populate the data summaries in the compact
-  // summary block (CP block 1) and the per-type node summary blocks (CP
-  // blocks 2/3/4). f2fs-tools' restore_curseg_summaries reads these to seed
-  // curseg->sum_blk and then is_valid_ssa_* checks every reachable block
-  // against that buffer (not the on-disk SSA) for current segments.
-  // ────────────────────────────────────────────────────────────────────────
-
-  // Writes the HOT/WARM/COLD_DATA curseg summary entries into the compact
-  // summary block (block 1 of the target CP pack) at offset 2*SUM_JOURNAL_SIZE
-  // onwards. Each entry is {nid, version, ofs_in_node} (7 bytes) — sourced
-  // directly from the on-disk SSA we already wrote for each block in each
-  // curseg. The kernel layout: HOT_DATA first up to CurBlkoffs[0], then
-  // WARM_DATA up to CurBlkoffs[1], then COLD_DATA up to CurBlkoffs[2].
-  private static void WriteCompactDataSummaries(byte[] disk, Superblock sb, CheckpointState cp) {
-    var packBase = sb.CpBlkAddr + cp.SlotIndex * BlocksPerSeg;
-    var compactBlockOff = (packBase + CompactSummaryBlockOffset) * BlockSize;
-    var writeOff = compactBlockOff + 2 * SumJournalSize;
-    const int summaryBytes = 7;
-    var blockEnd = compactBlockOff + BlockSize - 5; // - SUM_FOOTER_SIZE
-
-    for (var dataIdx = 0; dataIdx < 3; ++dataIdx) {
-      var segno = cp.CurSegnos[dataIdx];
-      var blkOff = cp.CurBlkoffs[dataIdx];
-      // Source: on-disk SSA for that segment, blocks 0..blkOff-1.
-      var ssaBlockOff = (sb.SsaBlkAddr + segno) * BlockSize;
-      for (var b = 0; b < blkOff; ++b) {
-        if (writeOff + summaryBytes > blockEnd)
-          // No more room in compact block — the kernel would spill into a
-          // following block but our 6-block CP pack has no spare. We stop
-          // mirroring here; the on-disk SSA still describes the block, and
-          // fsck's worst case is treating excess as "current segment empty"
-          // (which round-trips as a non-current segment described by SSA).
-          return;
-
-        var srcEntryOff = ssaBlockOff + b * 7;
-        Buffer.BlockCopy(disk, srcEntryOff, disk, writeOff, summaryBytes);
-        writeOff += summaryBytes;
-      }
-    }
-  }
-
-  // Writes the HOT/WARM/COLD_NODE curseg summary blocks into blocks 2/3/4 of
-  // the target CP pack. Each block holds up to 512 entries (one per logical
-  // block position in the curseg). Entry source is the on-disk SSA: each
-  // 7-byte entry mirrors what fsck would compute from the node block's
-  // footer.
-  private static void WriteNodeSummaries(byte[] disk, Superblock sb, CheckpointState cp) {
-    var packBase = sb.CpBlkAddr + cp.SlotIndex * BlocksPerSeg;
-    for (var nodeIdx = 0; nodeIdx < 3; ++nodeIdx) {
-      var segno = cp.CurSegnos[3 + nodeIdx];
-      var blkOff = cp.CurBlkoffs[3 + nodeIdx];
-      var nodeSumBlockOff = (packBase + 2 + nodeIdx) * BlockSize;
-
-      // Clear the entries region (3584 bytes for ENTRIES_IN_SUM=512 × 7).
-      Array.Clear(disk, nodeSumBlockOff, BlocksPerSeg > 0 ? 3584 : 0);
-
-      var ssaBlockOff = (sb.SsaBlkAddr + segno) * BlockSize;
-      for (var b = 0; b < blkOff && b < 512; ++b) {
-        var srcEntryOff = ssaBlockOff + b * 7;
-        var dstEntryOff = nodeSumBlockOff + b * 7;
-        Buffer.BlockCopy(disk, srcEntryOff, disk, dstEntryOff, 7);
-      }
-      // Footer entry_type = SUM_TYPE_NODE = 1 at offset 4091.
-      disk[nodeSumBlockOff + 4091] = 1;
-    }
-  }
-
-  // ────────────────────────────────────────────────────────────────────────
-  // Checkpoint writer: stamp header fields + recompute CRC.
+  // Checkpoint writer: the whole pack, from the tables just written.
   // ────────────────────────────────────────────────────────────────────────
 
   private static void WriteCheckpoint(byte[] disk, Superblock sb, CheckpointState cp) {
-    var packBase = sb.CpBlkAddr + cp.SlotIndex * BlocksPerSeg;
-    var cpBlk0Off = packBase * BlockSize;
-    var cpBlk5Off = (packBase + 5) * BlockSize;
+    var pack = (sb.CpBlkAddr + cp.SlotIndex * BlocksPerSeg) * BlockSize;
+    var checkpoint = disk.AsSpan((sb.CpBlkAddr + cp.ActiveSlotIndex * BlocksPerSeg) * BlockSize, BlockSize).ToArray();
+    Array.Clear(disk, pack, NormalPackBlocks * BlockSize);
 
-    // Update header fields in cp_page_1.
-    BinaryPrimitives.WriteUInt64LittleEndian(disk.AsSpan(cpBlk0Off), cp.CheckpointVersion);
-    BinaryPrimitives.WriteUInt64LittleEndian(disk.AsSpan(cpBlk0Off + 16), cp.ValidBlockCount);
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(cpBlk0Off + 32), cp.FreeSegments);
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(cpBlk0Off + 144), cp.ValidNodeCount);
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(cpBlk0Off + 148), cp.ValidInodeCount);
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(cpBlk0Off + 152), cp.NextFreeNid);
-
-    // Curseg segnos + blkoffs: data 0..2 at 84/116, node 0..2 at 36/68 (writer convention).
+    // The open segments: 0..2 hold data, 3..5 nodes (hot, warm, cold).
+    var compact = cp.CurBlkoffs[0] + cp.CurBlkoffs[1] + cp.CurBlkoffs[2] <= CompactSummaryCapacity;
+    var blocks = compact ? CompactPackBlocks : NormalPackBlocks;
+    if (compact) {
+      var at = pack + BlockSize + 2 * F2fsWriter.SumJournalSize;
+      for (var i = 0; i < 3; ++i) {
+        Summaries(i).CopyTo(disk.AsSpan(at));
+        at += Summaries(i).Length;
+      }
+    } else
+      for (var i = 0; i < 3; ++i) Summaries(i).CopyTo(disk.AsSpan(pack + (1 + i) * BlockSize));
     for (var i = 0; i < 3; ++i) {
-      BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(cpBlk0Off + 84 + i * 4), (uint)cp.CurSegnos[i]);
-      BinaryPrimitives.WriteUInt16LittleEndian(disk.AsSpan(cpBlk0Off + 116 + i * 2), (ushort)cp.CurBlkoffs[i]);
-      BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(cpBlk0Off + 36 + i * 4), (uint)cp.CurSegnos[3 + i]);
-      BinaryPrimitives.WriteUInt16LittleEndian(disk.AsSpan(cpBlk0Off + 68 + i * 2), (ushort)cp.CurBlkoffs[3 + i]);
+      var block = pack + (blocks - 4 + i) * BlockSize;
+      Summaries(3 + i).CopyTo(disk.AsSpan(block));
+      disk[block + BlockSize - F2fsWriter.SumFooterSize] = 1; // SUM_TYPE_NODE
     }
 
-    // Mirror the per-block summary entries into the CP pack's data + node
-    // summary blocks so fsck's curseg->sum_blk seeding agrees with the
-    // on-disk SSA we wrote per-add.
-    WriteCompactDataSummaries(disk, sb, cp);
-    WriteNodeSummaries(disk, sb, cp);
+    BinaryPrimitives.WriteUInt64LittleEndian(checkpoint, cp.CheckpointVersion);
+    BinaryPrimitives.WriteUInt64LittleEndian(checkpoint.AsSpan(16), cp.ValidBlockCount);
+    BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(32), (uint)Enumerable.Range(0, sb.SegmentCountMain)
+      .Count(segment => ReadSitOnDisk(disk, sb, segment).Vblocks == 0 && !cp.CurSegnos.AsSpan(0, 6).Contains(segment)));
+    for (var i = 0; i < 3; ++i) {
+      BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(84 + i * 4), (uint)cp.CurSegnos[i]);
+      BinaryPrimitives.WriteUInt16LittleEndian(checkpoint.AsSpan(116 + i * 2), (ushort)cp.CurBlkoffs[i]);
+      BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(36 + i * 4), (uint)cp.CurSegnos[3 + i]);
+      BinaryPrimitives.WriteUInt16LittleEndian(checkpoint.AsSpan(68 + i * 2), (ushort)cp.CurBlkoffs[3 + i]);
+    }
+    BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(132), F2fsWriter.CpUmountFlag | (compact ? F2fsWriter.CpCompactSumFlag : 0));
+    BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(136), (uint)blocks);
+    BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(144), cp.ValidNodeCount);
+    BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(148), cp.ValidInodeCount);
+    BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(152), cp.NextFreeNid);
 
-    // Recompute CRC over [0, 4092) with F2FS_SUPER_MAGIC seed (matches writer).
+    // CRC over [0, 4092) with F2FS_SUPER_MAGIC as seed (matches writer).
     const int checksumOffset = 4092;
-    var crc = F2fsWriter.F2fsCrc32(F2fsMagic, new ReadOnlySpan<byte>(disk, cpBlk0Off, checksumOffset));
-    BinaryPrimitives.WriteUInt32LittleEndian(disk.AsSpan(cpBlk0Off + checksumOffset), crc);
+    BinaryPrimitives.WriteUInt32LittleEndian(checkpoint.AsSpan(checksumOffset), F2fsWriter.F2fsCrc32(F2fsMagic, checkpoint.AsSpan(0, checksumOffset)));
+    checkpoint.CopyTo(disk, pack);
+    checkpoint.CopyTo(disk, pack + (blocks - 1) * BlockSize);
 
-    // Mirror cp_page_1 → cp_page_2 (block 5 of the pack). Same content per writer convention.
-    Buffer.BlockCopy(disk, cpBlk0Off, disk, cpBlk5Off, BlockSize);
+    // What the summary area says about the blocks an open segment has given out.
+    ReadOnlySpan<byte> Summaries(int open)
+      => disk.AsSpan((sb.SsaBlkAddr + cp.CurSegnos[open]) * BlockSize, cp.CurBlkoffs[open] * SummaryEntryBytes);
   }
 }

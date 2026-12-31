@@ -6,7 +6,7 @@ namespace Compression.Tests.F2fs;
 /// <summary>
 /// Exercises the F2FS modifier paths that the post-leaf-only iteration unlocked:
 /// regular (block-based) dentry blocks after inline-region overflow, NAT/SIT
-/// journal overflow falling through to on-disk entries, and mixed add/remove
+/// journal capacity exceeded in one volume, and mixed add/remove
 /// patterns across both storage layouts. Self-round-trip only — external
 /// <c>fsck.f2fs</c> validation lives in <see cref="F2fsPostMutationExternalTests"/>.
 /// </summary>
@@ -180,5 +180,118 @@ public class F2fsFullScopeMutationTests {
         Assert.That(files[n], Is.EqualTo(new byte[] { (byte)i, 0x22 }));
       }
     });
+  }
+
+  private static byte[] Noise(int length, int seed) {
+    var result = new byte[length];
+    new Random(seed).NextBytes(result);
+    return result;
+  }
+
+  /// <summary>Reads everything as a test of the volume does, which holds each file against the tables.</summary>
+  private static void AssertWhole(MemoryStream image) {
+    var target = Directory.CreateTempSubdirectory("cwb_f2fs_own_").FullName;
+    try {
+      image.Position = 0;
+      Assert.DoesNotThrow(() => new F2fsFormatDescriptor().Extract(image, target, null, null));
+    } finally {
+      Directory.Delete(target, recursive: true);
+    }
+  }
+
+  private static int BlocksInUse(MemoryStream image) {
+    using var reader = new F2fsReader(new MemoryStream(image.ToArray()));
+    return reader.Volume.BlocksInUse().Count();
+  }
+
+  // The file fills one segment and goes on in the next.
+  [Test]
+  public void Add_FileOverSeveralSegments_KeepsItsBlocksInUse() {
+    using var img = BuildImage(("seed.txt", "s"u8.ToArray()));
+    var before = BlocksInUse(img);
+
+    new F2fsFormatDescriptor().Add(img, [ArchiveInputInfo.InMemory("three-megabytes.bin", Noise(3_000_000, 1))]);
+
+    AssertWhole(img);
+    Assert.That(BlocksInUse(img), Is.EqualTo(before + 1 + 733));
+  }
+
+  // The summaries of more than 439 blocks in open segments do not fit in one block.
+  [Test]
+  public void Add_ManyBlocksAtOnce_KeepsTheirOwners() {
+    using var img = BuildImage(("seed.txt", "s"u8.ToArray()));
+
+    new F2fsFormatDescriptor().Add(img, [.. Enumerable.Range(0, 5).Select(i => ArchiveInputInfo.InMemory($"part{i}", Noise(400_000, i)))]);
+
+    AssertWhole(img);
+  }
+
+  // A lookup searches one bucket on each level of a folder and nothing else.
+  [Test]
+  public void Add_ManyNames_PutsEachWhereItsHashLeads() {
+    using var img = BuildImage(("seed.txt", "s"u8.ToArray()));
+
+    new F2fsFormatDescriptor().Add(img, [.. Enumerable.Range(0, 900).Select(i => ArchiveInputInfo.InMemory($"a-name-of-some-length-{i}", [1]))]);
+
+    AssertWhole(img);
+    using var reader = new F2fsReader(img);
+    foreach (var block in new F2fsInode(reader.Volume, F2fsWriter.RootIno).Blocks().Where(b => !b.IsNode)) {
+      var bytes = reader.Volume.ReadBlock(block.Address)!;
+      for (var slot = 0; slot < F2fsWriter.NrDentryInBlock; ++slot) {
+        var hash = BitConverter.ToUInt32(bytes, 30 + slot * 11);
+        if (hash == 0) continue;
+        var level = 0;
+        while (F2fsWriter.DirBlockIndex(level + 1, 0) <= block.Index) ++level;
+        var first = F2fsWriter.DirBlockIndex(level, (int)(hash % (uint)F2fsWriter.DirBuckets(level)));
+        Assert.That(block.Index, Is.InRange(first, first + F2fsWriter.BucketBlocks(level) - 1), $"slot {slot}");
+      }
+    }
+  }
+
+  // 5 MB take a node besides the inode, 20 MB a node of nodes.
+  [TestCase(5_000_000)]
+  [TestCase(20_000_000)]
+  public void Remove_FileWithNodes_FreesAllItsBlocks(int length) {
+    using var without = BuildImage(("seed.txt", "s"u8.ToArray()));
+    using var img = BuildImage(("seed.txt", "s"u8.ToArray()), ("large.bin", Noise(length, 1)));
+
+    new F2fsFormatDescriptor().Remove(img, ["large.bin"]);
+
+    AssertWhole(img);
+    Assert.That(BlocksInUse(img), Is.EqualTo(BlocksInUse(without)));
+  }
+
+  [Test]
+  public void Add_FileThatNeedsNodes_IsRefusedAndChangesNothing() {
+    using var img = BuildImage(("seed.txt", "s"u8.ToArray()));
+    var before = img.ToArray();
+
+    Assert.Throws<NotSupportedException>(() => new F2fsFormatDescriptor().Add(img, [ArchiveInputInfo.InMemory("large.bin", Noise(5_000_000, 1))]));
+
+    Assert.That(img.ToArray().AsSpan().SequenceEqual(before));
+  }
+
+  // Until now the writer named the inode as the owner of every block. Such volumes are still read.
+  [TestCase(false)]
+  [TestCase(true)]
+  public void BlocksBehindANode_BelongToTheNode(bool asBefore) {
+    var data = Noise(5_000_000, 1);
+    using var img = BuildImage(("large.bin", data));
+    var image = img.ToArray();
+    using (var reader = new F2fsReader(new MemoryStream(image))) {
+      var inode = new F2fsInode(reader.Volume, reader.Entries.Single().NodeId);
+      foreach (var block in inode.Blocks().Where(b => b.Index >= F2fsWriter.AddrsPerInode)) {
+        var place = (int)(block.Address - reader.Volume.MainBlock);
+        var summary = (int)(reader.Volume.SummaryBlock + place / 512) * 4096 + place % 512 * 7;
+        Assert.That(BitConverter.ToUInt32(image, summary), Is.Not.EqualTo(inode.Nid));
+        Assert.That(BitConverter.ToUInt16(image, summary + 5), Is.EqualTo((block.Index - F2fsWriter.AddrsPerInode) % F2fsWriter.AddrsPerBlock));
+        if (!asBefore) continue;
+        BitConverter.TryWriteBytes(image.AsSpan(summary), inode.Nid);
+        BitConverter.TryWriteBytes(image.AsSpan(summary + 5), (ushort)block.Index);
+      }
+    }
+
+    using var result = new F2fsReader(new MemoryStream(image));
+    Assert.That(result.Extract(result.Entries.Single()).AsSpan().SequenceEqual(data));
   }
 }

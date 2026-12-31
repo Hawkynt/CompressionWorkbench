@@ -8,11 +8,9 @@ namespace Compression.Tests.F2fs;
 /// <summary>
 /// F2FS is R/W via log-structured append (<see cref="F2fsModifier"/>). Add lands new
 /// data + node blocks in the open WARM_DATA/WARM_NODE current segments, updates
-/// on-disk NAT/SIT, mirrors the NAT update in the compact summary block's NAT journal,
-/// and stamps a fresh checkpoint into the alternate pack. Remove clears the inline
-/// dentry, invalidates NAT, and clears SIT valid_map bits + wipes the bytes. When
-/// the NAT journal would overflow, the operation falls back honestly with
-/// <see cref="NotSupportedException"/> so the caller can rebuild from scratch.
+/// on-disk NAT/SIT, and writes a checkpoint built from them, with empty journals, into
+/// the alternate pack. Remove clears the inline dentry, invalidates NAT, and clears SIT
+/// valid_map bits + wipes the bytes.
 /// </summary>
 [TestFixture]
 public class F2fsModifyTests {

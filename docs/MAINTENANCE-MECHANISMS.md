@@ -239,6 +239,13 @@ checksums of data nor trees of several blocks. `wipe-empty` takes what is free f
 tree and refuses a volume that is damaged or has a log; before, it erased the extent tree of
 volumes made by `mkfs.btrfs`.
 
+F2FS takes what is free from the segment table of the newest checkpoint, its journal included, and
+refuses a volume that is damaged, lies on several devices or has files synced after that
+checkpoint; before, `wipe-empty` erased the files of volumes Linux had written to. Edits and
+defragmentation are refused on volumes this library did not write: they know only the first copy
+of the tables, and neither links nor attributes. Each edit writes a checkpoint built from the
+tables, with empty journals, because an entry left behind in a journal overrides the table.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,

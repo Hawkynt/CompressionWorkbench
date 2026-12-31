@@ -238,6 +238,10 @@
     <EmbeddedResource Include="Erofs\ReferenceVectors\*.gz">
       <LogicalName>ErofsVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Volumes the Linux F2FS driver wrote; see F2fs/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="F2fs\ReferenceVectors\*.gz;F2fs\ReferenceVectors\*.manifest">
+      <LogicalName>F2fsVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="SymbianSis\ReferenceVectors\*.sis;SymbianSis\ReferenceVectors\*.sisx;SymbianSis\ReferenceVectors\oracle.tsv">
       <LogicalName>SymbianSisVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
