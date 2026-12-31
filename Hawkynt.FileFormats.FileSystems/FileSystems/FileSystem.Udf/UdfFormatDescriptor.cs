@@ -37,11 +37,8 @@ public sealed class UdfFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   ];
 
   /// <summary>
-  /// Walks AVDP@LBA 256 → VDS → FSD → root FE, then recurses through
-  /// directory File Entries and decodes short_ad / long_ad allocation
-  /// descriptors. The 32 KiB system area, VRS, AVDP, every VDS sector, the
-  /// FSD, and every File Entry sector surface as MetadataReserved; file
-  /// data extents surface as Used. Adjacent same-run extents are coalesced.
+  /// Every used range of the volume, as <see cref="UdfExtentMap"/> describes it: structures as
+  /// MetadataReserved, folders and file data as Used.
   /// </summary>
   public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image) {
     RefuseRemapped(image);
@@ -60,58 +57,67 @@ public sealed class UdfFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   }
 
   /// <summary>
-  /// Zeros all unused space in a UDF image: every sector not claimed by the
-  /// system area, VRS, AVDP, VDS, FSD, a File Entry, or a file's allocated data
-  /// run. Driven by the generic <see cref="UnusedSpaceWiper"/> over the UDF
-  /// extent map.
-  ///
-  /// <para>Cluster tips are wiped: a UDF allocation descriptor records the
-  /// file's logical byte length, so a file's Used extent ends exactly at its
-  /// real size. The sector padding between that size and the next 2048-byte
-  /// boundary is left uncovered and is zeroed as ordinary free space. A
-  /// file-size lookup keyed on the entry name is also supplied so the wiper can
-  /// trim any tail explicitly; only contiguous file-data extents (whose
-  /// <c>FileName</c> matches a non-directory entry) are affected — metadata and
-  /// directory File Entries are skipped, so live data and on-disk structures
-  /// are never touched.</para>
+  /// The editors, the block mover and the rebuild know only what <see cref="UdfWriter"/> writes:
+  /// 2048-byte blocks, no space set, no links, attributes or streams.
+  /// </summary>
+  private static void RequireOwnLayout(Stream image, bool geometryOnly = false) {
+    RefuseRemapped(image);
+    if (UdfReader.FindEditObstacle(image, geometryOnly) is { } obstacle)
+      throw new NotSupportedException($"UDF: the volume was left unchanged: {obstacle}.");
+  }
+
+  /// <summary>
+  /// Zeros every block the volume counts as free, and the rest of each file's last block unless
+  /// <paramref name="wipeClusterTips"/> is false. What is free comes from the space bitmap or
+  /// table; a volume without one is only wiped when this library wrote it. A volume that is
+  /// damaged, was not unmounted cleanly or also holds an ISO 9660 file system is refused.
   /// </summary>
   public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
     ArgumentNullException.ThrowIfNull(image);
     RefuseRemapped(image);
-    image.Position = 0;
-    var imageSize = image.Length;
-
-    Func<string, long>? fileSizeLookup = null;
-    if (wipeClusterTips) {
-      try {
-        image.Position = 0;
-        var reader = new UdfReader(image);
-        var sizeMap = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var entry in reader.Entries)
-          if (!entry.IsDirectory)
-            sizeMap[entry.Name] = entry.Size;
-        fileSizeLookup = name => sizeMap.TryGetValue(name, out var s) ? s : -1;
-      } catch {
-        fileSizeLookup = null;
+    IEnumerable<DefragBlockInfo> used;
+    using (var reader = new UdfReader(image, leaveOpen: true)) {
+      if (reader.WipeObstacle is { } obstacle)
+        throw new NotSupportedException($"UDF: the volume was left unchanged: {obstacle}.");
+      used = reader.Layout();
+      if (!wipeClusterTips) {
+        long block = reader.LogicalBlockSize;
+        used = used.Select(e => e with { Length = (e.Offset + e.Length + block - 1) / block * block - e.Offset });
       }
     }
+    return UnusedSpaceWiper.Wipe(image, used, image.Length, wipeClusterTips);
+  }
 
-    image.Position = 0;
-    var extents = UdfExtentMap.Enumerate(image);
-    return UnusedSpaceWiper.Wipe(image, extents, imageSize, wipeClusterTips, fileSizeLookup);
+  /// <summary>
+  /// Rebuilds a volume of this library as small as its files allow. Any other is passed on as it
+  /// is, because the writer knows neither links nor free space nor attributes.
+  /// </summary>
+  public void Shrink(Stream input, Stream output) {
+    ArgumentNullException.ThrowIfNull(input);
+    ArgumentNullException.ThrowIfNull(output);
+    try {
+      RequireOwnLayout(input);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+      input.Position = 0;
+      output.Position = 0;
+      output.SetLength(0);
+      input.CopyTo(output);
+      return;
+    }
+    ((IArchiveShrinkable)this).ShrinkDefault(input, output);
   }
 
   // ── IFilesystemBlockMover delegation ───────────────────────────────────
 
   /// <inheritdoc />
   public void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false) {
-    RefuseRemapped(image);
+    RequireOwnLayout(image, geometryOnly: true);
     new UdfBlockMover().MoveExtent(image, srcOffset, dstOffset, length, zeroSource);
   }
 
   /// <inheritdoc />
   public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length) {
-    RefuseRemapped(image);
+    RequireOwnLayout(image, geometryOnly: true);
     new UdfBlockMover().UpdateAllocationAfterMove(image, fileName, oldOffset, newOffset, length);
   }
 
@@ -183,7 +189,7 @@ public sealed class UdfFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// The 32 KiB system area, VRS, AVDP, LVD, and FSD are left untouched.
   /// </summary>
   public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
-    RefuseRemapped(archive);
+    RequireOwnLayout(archive);
     foreach (var (name, data) in FilesOnly(inputs))
       UdfModifier.AddFile(archive, name, data);
   }
@@ -196,7 +202,7 @@ public sealed class UdfFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// extents are zero-wiped.
   /// </summary>
   public void Remove(Stream archive, string[] entryNames) {
-    RefuseRemapped(archive);
+    RequireOwnLayout(archive);
     foreach (var name in entryNames)
       UdfModifier.RemoveFile(archive, name, wipeData: true);
   }
@@ -255,18 +261,50 @@ public sealed class UdfFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   }
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every file and folder that can be read whole, then names what is damaged or not
+  /// supported. A link is written as a file that holds its target.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     using var r = new UdfReader(stream, leaveOpen: true);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      var target = Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-      using var output = File.Create(target);
+    var selected = files == null ? r.Entries : r.Entries.Where(e => MatchesFilter(e.Name, files)).ToList();
+    Exception? damaged = null, unsupported = null;
+    var damagedCount = 0;
+    var unsupportedCount = 0;
+    foreach (var e in selected) {
+      if (e.IsDirectory) {
+        CreateEntryDirectory(outputDir, e.Name);
+        continue;
+      }
+      try {
+        UdfReader.EnsureReadable(e);
+      } catch (InvalidDataException ex) {
+        damaged ??= ex;
+        ++damagedCount;
+        continue;
+      } catch (NotSupportedException ex) {
+        unsupported ??= ex;
+        ++unsupportedCount;
+        continue;
+      }
+      using var output = CreateEntryFile(outputDir, e.Name);
       r.ExtractTo(e, output);
     }
+
+    // Somebody who asked for some files only hears of the rest of the image when it may be
+    // the reason that one of them was not found.
+    var concernsTree = files == null || selected.Count == 0;
+    if (concernsTree)
+      r.Verify();
+    if (concernsTree && r.Damage is { } damage)
+      throw new InvalidDataException($"UDF: the image is damaged: {damage}. {Count(damagedCount)} not written.", damaged);
+    if (damaged is not null)
+      throw new InvalidDataException($"{damaged.Message.TrimEnd('.')}. {Count(damagedCount)} not written.", damaged);
+    if (concernsTree && r.Unsupported is { } part)
+      throw new NotSupportedException($"UDF: {part}. {Count(unsupportedCount)} not written.", unsupported);
+    if (unsupported is not null)
+      throw new NotSupportedException($"{unsupported.Message.TrimEnd('.')}. {Count(unsupportedCount)} not written.", unsupported);
+
+    static string Count(int count) => count == 1 ? "1 listed file was" : $"{count} listed files were";
   }
 
   /// <summary>
@@ -404,9 +442,9 @@ public sealed class UdfFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// + root FE and a packed file-data region.
   /// </summary>
   public void Defragment(Stream archive, DefragOptions options) {
-    RefuseRemapped(archive);
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(options);
+    RequireOwnLayout(archive);
 
     // Moving what is out of place beats writing the volume out again: a file's
     // extents are named by allocation descriptors in its file entry, so a move

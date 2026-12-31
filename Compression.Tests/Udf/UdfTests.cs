@@ -166,7 +166,23 @@ public class UdfTests {
     BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(rootFeOff + 176), (uint)fidData.Length);
     BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(rootFeOff + 180), (uint)rootDirDataLbn);
 
+    // Every descriptor names the block it is recorded in and carries a checksum.
+    for (var sector = 32; sector <= 34; ++sector)
+      Seal(sector * sectorSize, sector);
+    Seal(fsdOff, 0);
+    Seal(rootFeOff, 1);
+    for (var at = fidDataOff; at < fidDataOff + fidData.Length; at += (38 + img[at + 19] + 3) & ~3) {
+      Seal((partitionStartSector + (int)BinaryPrimitives.ReadUInt32LittleEndian(img.AsSpan(at + 24))) * sectorSize,
+        (int)BinaryPrimitives.ReadUInt32LittleEndian(img.AsSpan(at + 24)));
+      Seal(at, rootDirDataLbn);
+    }
+
     return img;
+
+    void Seal(int offset, int block) {
+      BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(offset + 12), (uint)block);
+      SealTagChecksum(img, offset);
+    }
   }
 
   /// <summary>

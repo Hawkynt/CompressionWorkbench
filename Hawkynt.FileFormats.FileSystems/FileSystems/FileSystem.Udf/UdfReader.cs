@@ -2,6 +2,8 @@
 using System.Buffers.Binary;
 using Compression.Core.DiskImage;
 using System.Text;
+using Compression.Core.Checksums;
+using Compression.Registry;
 
 namespace FileSystem.Udf;
 
@@ -10,10 +12,11 @@ namespace FileSystem.Udf;
 /// Type-1 ECMA-167 partition references are resolved through the Logical Volume
 /// Descriptor's ordered partition-map table instead of assuming partition reference 0.
 /// </summary>
-public sealed class UdfReader : IDisposable {
+public sealed partial class UdfReader : IDisposable {
   private const int SectorSize = 2048;
   private const uint ExtentLengthMask = 0x3FFFFFFF;
   private const int ExtentTypeShift = 30;
+  private const int MaxDirectoryDepth = 512;
 
   private readonly ImageAccessor _img;
   private readonly long _len;
@@ -97,12 +100,43 @@ public sealed class UdfReader : IDisposable {
     if (BinaryPrimitives.ReadUInt32LittleEndian(tag.AsSpan(12)) != expectedLocation)
       return false;
 
+    return HasTagChecksum(tag);
+  }
+
+  private static bool HasTagChecksum(ReadOnlySpan<byte> tag) {
     byte sum = 0;
     for (var i = 0; i < 16; ++i)
       if (i != 4)
-        sum = (byte)(sum + tag[i]);
-
+        sum += tag[i];
     return sum == tag[4];
+  }
+
+  /// <summary>Whether the CRC of a descriptor fits as many of its bytes as its tag says it covers.</summary>
+  private static bool HasTagCrc(ReadOnlySpan<byte> descriptor) {
+    int length = BinaryPrimitives.ReadUInt16LittleEndian(descriptor[10..]);
+    return length <= descriptor.Length - 16
+      && (length == 0 || Crc16Ccitt.Compute(descriptor.Slice(16, length)) == BinaryPrimitives.ReadUInt16LittleEndian(descriptor[8..]));
+  }
+
+  /// <summary>
+  /// What is wrong with the descriptor recorded in one block, or null: its checksum, its CRC
+  /// (UDF 2.60 2.2.1.2) or the place it says it was written to (2.3.1.3).
+  /// </summary>
+  private string? TagFault(long offset, uint expectedLocation) {
+    if (offset < 0 || offset > _len - _blockSize)
+      return "lies outside the image";
+    var block = _img.Read(offset, _blockSize);
+    if (!HasTagChecksum(block.AsSpan(0, 16)) || !HasTagCrc(block))
+      return "has a wrong checksum";
+    var location = BinaryPrimitives.ReadUInt32LittleEndian(block.AsSpan(12));
+    return location == expectedLocation ? null : $"was written for block {location}";
+  }
+
+  private void RequireTag(long offset, uint expectedLocation, string what, params ReadOnlySpan<ushort> identifiers) {
+    if (offset >= 0 && offset <= _len - _blockSize && !identifiers.Contains(U16(offset)))
+      throw new InvalidDataException($"UDF: {what} has descriptor tag {U16(offset)}, expected {identifiers[0]}.");
+    if (TagFault(offset, expectedLocation) is { } fault)
+      throw new InvalidDataException($"UDF: {what} {fault}.");
   }
 
   private long FindAnchor() {
@@ -117,7 +151,8 @@ public sealed class UdfReader : IDisposable {
         var offset = block * blockSize;
         if (!IsTagAt(offset, 2, (uint)block))
           continue;
-        if (!SequenceDeclaresBlockSize(U32(offset + 20), U32(offset + 16), blockSize))
+        if (!SequenceDeclaresBlockSize(U32(offset + 20), U32(offset + 16), blockSize)
+            && !SequenceDeclaresBlockSize(U32(offset + 28), U32(offset + 24), blockSize))
           continue;
 
         _blockSize = blockSize;
@@ -150,68 +185,113 @@ public sealed class UdfReader : IDisposable {
       throw new InvalidDataException("UDF: image too small.");
 
     var foundNsr = false;
-    for (var sector = 16L; sector < 24 && sector * SectorSize + 6 < _len; ++sector) {
+    for (var sector = 16L; sector < 64 && sector * SectorSize + 6 < _len; ++sector) {
       var off = sector * SectorSize;
       var id = Encoding.ASCII.GetString(_img.Read(off + 1, 5));
-      if (id is "NSR02" or "NSR03") {
+      if (id is "NSR02" or "NSR03")
         foundNsr = true;
-        break;
-      }
+      else if (id is "CD001")
+        _sharesIso9660 = true;
+      else if (id is not ("BEA01" or "TEA01" or "BOOT2"))
+        continue;
+      Claim(off, SectorSize, $"UDF VRS:{id}");
     }
     if (!foundNsr)
       throw new InvalidDataException("UDF: no NSR02/NSR03 descriptor found.");
 
     var avdpOff = FindAnchor();
-    var mainVdsLoc = U32(avdpOff + 20);
-    var mainVdsLen = U32(avdpOff + 16);
-    long lvdOffset = -1;
+    Claim(0, 16L * SectorSize, "UDF system area");
+    var totalBlocks = _len / _blockSize;
+    foreach (var block in new[] { 256L, 512L, totalBlocks - 257, totalBlocks - 1 }.Distinct())
+      if (block >= 256 && IsTagAt(block * _blockSize, 2, (uint)block))
+        Claim(block * _blockSize, _blockSize, "UDF AVDP");
 
-    var vdsSectors = checked((int)Math.Min(mainVdsLen / (uint)_blockSize, 64));
-    for (var i = 0; i < vdsSectors; ++i) {
-      var off = ((long)mainVdsLoc + i) * _blockSize;
-      if (off + 512 > _len)
-        throw new InvalidDataException("UDF: volume descriptor sequence runs outside the image.");
+    // The reserve sequence is a copy of the main one, there for when the main one is damaged.
+    var main = ReadVolumeDescriptors(U32(avdpOff + 20), U32(avdpOff + 16), "UDF VDS");
+    var reserve = ReadVolumeDescriptors(U32(avdpOff + 28), U32(avdpOff + 24), "UDF reserve VDS");
+    var volume = main.IsComplete || !reserve.IsComplete ? main : reserve;
+    Damage = main.Damage ?? reserve.Damage;
+    if (volume.LogicalVolume < 0)
+      throw new InvalidDataException(Damage is { } reason ? $"UDF: {reason}." : "UDF: no Logical Volume Descriptor found.");
+    if (volume.Partitions.Count == 0)
+      throw new InvalidDataException(Damage is { } reason ? $"UDF: {reason}." : "UDF: no Partition Descriptor found.");
 
-      var tagId = U16(off);
-      if (tagId == 5) {
-        var partitionNumber = U16(off + 22);
-        var start = U32(off + 188);
-        var length = U32(off + 192);
-        if (!_partitions.TryAdd(partitionNumber, new(start, length)))
-          throw new InvalidDataException($"UDF: duplicate Partition Descriptor number {partitionNumber}.");
-      } else if (tagId == 6) {
-        var declared = checked((int)U32(off + 212));
-        if (declared != _blockSize)
-          throw new InvalidDataException(
-            $"UDF: Logical Volume Descriptor block size {declared} disagrees with anchor geometry {_blockSize}.");
-        lvdOffset = off;
-      } else if (tagId == 8) {
-        break;
-      }
-    }
-
-    if (lvdOffset < 0)
-      throw new InvalidDataException("UDF: no Logical Volume Descriptor found.");
-    if (_partitions.Count == 0)
-      throw new InvalidDataException("UDF: no Partition Descriptor found.");
+    var lvdOffset = volume.LogicalVolume;
+    if (U32(lvdOffset + 212) != (uint)_blockSize)
+      throw new InvalidDataException(
+        $"UDF: Logical Volume Descriptor block size {U32(lvdOffset + 212)} disagrees with anchor geometry {_blockSize}.");
+    foreach (var (number, offset) in volume.Partitions)
+      _partitions.Add(number, new(U32(offset + 188), U32(offset + 192), offset));
 
     ParsePartitionMaps(lvdOffset);
+    // UDF maps LogicalVolumeContentsUse to a long_ad naming the File Set Descriptor.
+    _fileSetBlock = U32(lvdOffset + 252);
     if (_partitionMapsOnly)
       return;
 
-    // UDF maps LogicalVolumeContentsUse to a long_ad naming the File Set Descriptor.
-    var fsdLbn = U32(lvdOffset + 252);
-    var fsdPartitionReference = U16(lvdOffset + 256);
-    var fsdOffset = PartitionOffset(fsdPartitionReference, fsdLbn);
-    if (fsdOffset < 0 || fsdOffset + 512 > _len)
-      throw new InvalidDataException("UDF: File Set Descriptor lies outside the image.");
-    if (U16(fsdOffset) != 256)
-      throw new InvalidDataException("UDF: Logical Volume Contents Use does not reference a File Set Descriptor.");
+    ReadIntegrity(U32(lvdOffset + 436), U32(lvdOffset + 432));
 
-    var rootIcbLen = U32(fsdOffset + 400);
-    var rootIcbLbn = U32(fsdOffset + 404);
-    var rootPartitionReference = U16(fsdOffset + 408);
-    ReadDirectory(rootPartitionReference, rootIcbLbn, checked((int)rootIcbLen), "");
+    var fsdPartitionReference = U16(lvdOffset + 256);
+    var fsdOffset = PartitionOffset(fsdPartitionReference, _fileSetBlock);
+    RequireTag(fsdOffset, _fileSetBlock, "the File Set Descriptor", 256);
+    ClaimExtent(fsdPartitionReference, _fileSetBlock, Math.Max(U32(lvdOffset + 248) & ExtentLengthMask, 1), "UDF FSD");
+    if ((U32(fsdOffset + 448) & ExtentLengthMask) != 0)
+      Unsupported = "it names a further file set, which is not read";
+
+    var root = ReadLongAd(fsdOffset + 400);
+    _rootBlock = root.Block;
+    ReadDirectory(root, "", 0);
+    ClaimHidden(ReadLongAd(fsdOffset + 464), "UDF system streams");
+  }
+
+  /// <summary>What one volume descriptor sequence says (ECMA-167 3/8.4.2): where its prevailing descriptors are.</summary>
+  private sealed class VolumeDescriptors {
+    public long LogicalVolume = -1;
+    public readonly Dictionary<ushort, long> Partitions = [];
+    public string? Damage;
+    public bool IsComplete => this.LogicalVolume >= 0 && this.Partitions.Count > 0;
+  }
+
+  /// <summary>
+  /// Reads a volume descriptor sequence through its pointers to further extents. Of several
+  /// descriptors for the same thing the one with the highest sequence number prevails (3/8.4.3).
+  /// </summary>
+  private VolumeDescriptors ReadVolumeDescriptors(uint location, uint byteLength, string name) {
+    var result = new VolumeDescriptors();
+    var visited = new HashSet<uint>();
+    while (byteLength >= _blockSize && visited.Add(location)) {
+      (uint Location, uint Length) next = default;
+      for (var i = 0u; i < Math.Min(byteLength / (uint)_blockSize, 256); ++i) {
+        var block = location + (long)i;
+        var offset = block * _blockSize;
+        if (offset + _blockSize > _len) {
+          result.Damage ??= $"the image ends after {_len:N0} bytes, before the volume descriptor at block {block}";
+          return result;
+        }
+        var tag = U16(offset);
+        Claim(offset, _blockSize, $"{name} tag={tag}");
+        if (tag == 0)
+          continue;
+        if (TagFault(offset, (uint)block) is { } fault) {
+          result.Damage ??= $"the volume descriptor at block {block} {fault}";
+          continue;
+        }
+        if (tag == 8)
+          break;
+        if (tag == 3) {
+          next = (U32(offset + 24), U32(offset + 20));
+          break;
+        }
+        if (tag == 5) {
+          var number = U16(offset + 22);
+          if (!result.Partitions.TryGetValue(number, out var known) || U32(offset + 16) > U32(known + 16))
+            result.Partitions[number] = offset;
+        } else if (tag == 6 && (result.LogicalVolume < 0 || U32(offset + 16) > U32(result.LogicalVolume + 16)))
+          result.LogicalVolume = offset;
+      }
+      (location, byteLength) = next;
+    }
+    return result;
   }
 
   /// <summary>Whether any partition map remaps blocks (virtual, sparable or metadata): such volumes are read-only here.</summary>
@@ -384,9 +464,12 @@ public sealed class UdfReader : IDisposable {
       var size = U64(offset + 56);
       if (size > 64L * 1024 * 1024)
         continue;
-      var data = ReadFileEntryData(physical, offset, (long)size);
-      if (data == null)
+      byte[] data;
+      try {
+        data = ReadData(ReadEntryHeader(offset, physical, (uint)(absolute - partition.StartBlock)), "the VAT");
+      } catch (InvalidDataException) {
         continue;
+      }
       if (fileType == 248 && data.Length >= 152) {
         int headerLength = BinaryPrimitives.ReadUInt16LittleEndian(data);
         if (headerLength < 152 || headerLength > data.Length)
@@ -420,11 +503,10 @@ public sealed class UdfReader : IDisposable {
     foreach (var location in new[] { map.MetadataFileLocation, map.MetadataMirrorLocation }) {
       try {
         var feOffset = PartitionOffset(physical, location);
-        var tag = U16(feOffset);
-        if (tag is not (261 or 266) || U8(feOffset + 27) is not (250 or 251))
+        RequireTag(feOffset, location, "the metadata file", 261, 266);
+        if (U8(feOffset + 27) is not (250 or 251))
           throw new InvalidDataException("UDF: the metadata file location does not hold a metadata file.");
-        var size = (long)U64(feOffset + 56);
-        var layout = GetFileDataLayout(physical, location, size);
+        var layout = GetFileDataLayout(ReadEntryHeader(feOffset, physical, location), null);
         if (layout.Limitation is { } limitation)
           throw new InvalidDataException(limitation);
         var runs = new List<(long, long, long)>();
@@ -437,23 +519,6 @@ public sealed class UdfReader : IDisposable {
       }
     }
     throw new InvalidDataException("UDF: neither the metadata file nor its mirror can be read: " + last?.Message);
-  }
-
-  /// <summary>The contents of the File Entry at absolute byte <paramref name="feOffset"/>, or null when they cannot be read safely.</summary>
-  private byte[]? ReadFileEntryData(ushort containingPartitionReference, long feOffset, long size) {
-    var tag = U16(feOffset);
-    int lEa, lAd;
-    long adStart;
-    if (tag == 261) {
-      lEa = checked((int)U32(feOffset + 168));
-      lAd = checked((int)U32(feOffset + 172));
-      adStart = checked(feOffset + 176L + lEa);
-    } else {
-      lEa = checked((int)U32(feOffset + 208));
-      lAd = checked((int)U32(feOffset + 212));
-      adStart = checked(feOffset + 216L + lEa);
-    }
-    return ReadAllocData(containingPartitionReference, adStart, lAd, U16(feOffset + 34) & 0x07, size);
   }
 
   /// <summary>Translates one logical block of a partition reference to its absolute byte offset.</summary>
@@ -566,129 +631,254 @@ public sealed class UdfReader : IDisposable {
     }
   }
 
-  private void ReadDirectory(ushort partitionReference, uint icbLbn, int icbLen, string basePath) {
-    if (!_visitedDirectories.Add((partitionReference, icbLbn)))
-      throw new InvalidDataException($"UDF: directory '{basePath}' forms a cycle or reuses an already visited ICB.");
+  /// <summary>Where an ICB is, as a long_ad names it (ECMA-167 4/14.14.2).</summary>
+  private readonly record struct IcbAddress(uint Length, uint Block, ushort PartitionReference);
 
-    var feOffset = PartitionOffset(partitionReference, icbLbn);
-    if (feOffset + 216 > _len)
-      throw new InvalidDataException($"UDF: directory '{basePath}' File Entry lies outside the image.");
+  private IcbAddress ReadLongAd(long offset) => new(U32(offset) & ExtentLengthMask, U32(offset + 4), U16(offset + 8));
 
-    var feTag = U16(feOffset);
-    if (feTag is not (261 or 266))
-      throw new InvalidDataException($"UDF: directory '{basePath}' ICB has unsupported descriptor tag {feTag}.");
+  /// <summary>The fields of a File Entry (tag 261) or Extended File Entry (tag 266) that are the same in both.</summary>
+  private readonly record struct EntryHeader(
+    long Offset, IcbAddress Icb, byte FileType, int DescriptorType, long Size,
+    long DescriptorsAt, int DescriptorsLength, IcbAddress Attributes, IcbAddress Streams, bool IsPlain);
 
-    int lEa, lAd;
-    long adStart;
-    var icbFlags = U16(feOffset + 34);
-    var fileType = U8(feOffset + 27);
-    var infoLengthRaw = U64(feOffset + 56);
-    if (infoLengthRaw > int.MaxValue)
-      throw new NotSupportedException("UDF: directories larger than the managed directory-buffer limit are not yet mountable.");
-    var infoLength = (long)infoLengthRaw;
+  private EntryHeader ReadEntryHeader(long offset, ushort partitionReference, uint block) {
+    var extended = U16(offset) == 266;
+    var headerLength = extended ? 216 : 176;
+    long attributesLength = U32(offset + headerLength - 8);
+    long descriptorsLength = U32(offset + headerLength - 4);
+    if (headerLength + attributesLength + descriptorsLength > _blockSize)
+      throw new InvalidDataException($"UDF: the File Entry at block {block} is longer than its block.");
+    var size = U64(offset + 56);
+    if (size > long.MaxValue)
+      throw new InvalidDataException("UDF: file information length exceeds supported signed range.");
+    var descriptorType = U16(offset + 34) & 0x07;
+    var attributes = ReadLongAd(offset + (extended ? 136 : 112));
+    return new(offset, new((uint)_blockSize, block, partitionReference), U8(offset + 27), descriptorType, (long)size,
+      offset + headerLength + attributesLength, (int)descriptorsLength, attributes,
+      extended ? ReadLongAd(offset + 152) : default,
+      !extended && attributesLength == 0 && attributes.Length == 0 && descriptorType == 0 && U16(offset + 20) == 4);
+  }
 
-    if (feTag == 261) {
-      lEa = checked((int)U32(feOffset + 168));
-      lAd = checked((int)U32(feOffset + 172));
-      adStart = checked(feOffset + 176L + lEa);
-    } else {
-      lEa = checked((int)U32(feOffset + 208));
-      lAd = checked((int)U32(feOffset + 212));
-      adStart = checked(feOffset + 216L + lEa);
-    }
-
-    if (fileType != 4)
-      throw new InvalidDataException($"UDF: directory '{basePath}' ICB has file type {fileType}, expected directory type 4.");
-
-    var dirData = ReadAllocData(partitionReference, adStart, lAd, icbFlags & 0x07, infoLength)
-      ?? throw new InvalidDataException($"UDF: directory '{basePath}' allocation descriptors cannot be decoded safely.");
-
-    var pos = 0;
-    while (pos + 38 <= dirData.Length) {
-      var fidTag = BinaryPrimitives.ReadUInt16LittleEndian(dirData.AsSpan(pos));
-      if (fidTag != 257) {
-        var nextBlock = ((pos / _blockSize) + 1) * _blockSize;
-        if (nextBlock <= pos)
-          break;
-        pos = nextBlock;
-        continue;
-      }
-
-      var lIu = BinaryPrimitives.ReadUInt16LittleEndian(dirData.AsSpan(pos + 36));
-      var fidIdLen = dirData[pos + 19];
-      var fidLen = (38 + lIu + fidIdLen + 3) & ~3;
-      if (fidLen <= 0 || pos > dirData.Length - fidLen)
-        throw new InvalidDataException($"UDF: directory '{basePath}' contains a truncated File Identifier Descriptor.");
-
-      var fidFlags = dirData[pos + 18];
-      var isParent = (fidFlags & 0x08) != 0;
-      var isDeleted = (fidFlags & 0x04) != 0;
-      var isDir = (fidFlags & 0x02) != 0;
-      var childIcbLen = BinaryPrimitives.ReadUInt32LittleEndian(dirData.AsSpan(pos + 20));
-      var childIcbLbn = BinaryPrimitives.ReadUInt32LittleEndian(dirData.AsSpan(pos + 24));
-      var childPartitionReference = BinaryPrimitives.ReadUInt16LittleEndian(dirData.AsSpan(pos + 28));
-
-      if (!isParent && !isDeleted && fidIdLen > 0) {
-        var nameStart = pos + 38 + lIu;
-        if (nameStart > dirData.Length - fidIdLen)
-          throw new InvalidDataException($"UDF: directory '{basePath}' contains a truncated file identifier name.");
-
-        var name = OstaCompressedUnicode.Decode(dirData.AsSpan(nameStart, fidIdLen));
-        var fullPath = string.IsNullOrEmpty(basePath) ? name : $"{basePath}/{name}";
-        if (isDir) {
-          _entries.Add(new UdfEntry { Name = fullPath, IsDirectory = true });
-          ReadDirectory(childPartitionReference, childIcbLbn, checked((int)childIcbLen), fullPath);
-        } else {
-          var childSize = GetFileSize(childPartitionReference, childIcbLbn);
-          var layout = GetFileDataLayout(childPartitionReference, childIcbLbn, childSize);
-          var contiguousOffset = layout.Segments is [{ ZeroFill: false } only] ? only.PhysicalOffset : 0;
-          _entries.Add(new UdfEntry {
-            Name = fullPath,
-            Size = childSize,
-            DataOffset = contiguousOffset,
-            DataLength = childSize,
-            DataSegments = layout.Segments,
-            MountLimitation = layout.Limitation,
-          });
+  /// <summary>
+  /// Finds the entry an ICB holds and claims the blocks passed on the way. Strategy 4 records one
+  /// entry; strategy 4096 (UDF 2.60 6.6) records an entry and behind it, once the file has been
+  /// written again, an Indirect Entry naming the ICB with the newer one.
+  /// </summary>
+  private EntryHeader OpenIcb(IcbAddress icb, string what, string claimName, bool isDirectory) {
+    var visited = new HashSet<(ushort, uint)>();
+    while (true) {
+      if (!visited.Add((icb.PartitionReference, icb.Block)))
+        throw new InvalidDataException($"UDF: the ICBs of {what} form a cycle.");
+      var offset = PartitionOffset(icb.PartitionReference, icb.Block);
+      RequireTag(offset, icb.Block, what, 261, 266);
+      ClaimExtent(icb.PartitionReference, icb.Block, Math.Max(icb.Length, 1), claimName, isDirectory);
+      if (U16(offset + 20) == 4096 && icb.Length >= 2L * _blockSize) {
+        var next = PartitionOffset(icb.PartitionReference, icb.Block + 1L);
+        if (U16(next) == 259) {
+          RequireTag(next, icb.Block + 1, $"the Indirect Entry of {what}", 259);
+          icb = ReadLongAd(next + 36);
+          continue;
         }
       }
-
-      pos += fidLen;
+      return ReadEntryHeader(offset, icb.PartitionReference, icb.Block);
     }
   }
 
-  private long GetFileSize(ushort partitionReference, uint icbLbn) {
-    var off = PartitionOffset(partitionReference, icbLbn);
-    if (off + 64 > _len)
-      throw new InvalidDataException("UDF: file ICB lies outside the image.");
-    var tag = U16(off);
-    if (tag is not (261 or 266))
-      throw new InvalidDataException($"UDF: file ICB has unsupported descriptor tag {tag}.");
-    var size = U64(off + 56);
-    if (size > long.MaxValue)
-      throw new InvalidDataException("UDF: file information length exceeds supported signed range.");
-    return (long)size;
+  /// <summary>
+  /// Lists a directory and all below it. What cannot be read is noted in <see cref="Damage"/> or
+  /// <see cref="Unsupported"/> and left out; only an unreadable root ends the reading.
+  /// </summary>
+  private void ReadDirectory(IcbAddress icb, string basePath, int depth) {
+    var what = $"the folder '/{basePath}'";
+    if (depth > MaxDirectoryDepth)
+      throw new NotSupportedException($"UDF: {what} is nested deeper than {MaxDirectoryDepth} folders.");
+    if (!_visitedDirectories.Add((icb.PartitionReference, icb.Block)))
+      throw new InvalidDataException($"UDF: {what} contains itself or has two names.");
+
+    var isRoot = depth == 0;
+    var header = OpenIcb(icb, what, isRoot ? "UDF root FE" : $"FE:{basePath}", isDirectory: true);
+    if (header.FileType != 4)
+      throw new InvalidDataException($"UDF: {what} has file type {header.FileType}, expected 4.");
+    _isPlain &= header.IsPlain;
+    ClaimHidden(header.Attributes, $"EA:{basePath}");
+    ClaimHidden(header.Streams, $"Streams:{basePath}");
+
+    foreach (var identifier in ReadIdentifiers(ReadData(header, what, isRoot ? "UDF root FID data" : $"FID:{basePath}"), what)) {
+      if (identifier.Name.Length == 0)
+        continue;
+      var path = isRoot ? identifier.Name : $"{basePath}/{identifier.Name}";
+      if (!identifier.IsDirectory) {
+        _entries.Add(ReadFile(identifier.Icb, path));
+        continue;
+      }
+      _entries.Add(new UdfEntry { Name = path, IsDirectory = true });
+      Attempt(() => ReadDirectory(identifier.Icb, path, depth + 1));
+    }
+  }
+
+  private void Attempt(Action read) {
+    try {
+      read();
+    } catch (NotSupportedException e) {
+      Unsupported ??= Reason(e);
+    } catch (Exception e) when (e is InvalidDataException or OverflowException) {
+      Damage ??= Reason(e);
+    }
+  }
+
+  private static string Reason(Exception e) {
+    var text = e.Message.StartsWith("UDF: ", StringComparison.Ordinal) ? e.Message[5..] : e.Message;
+    return text.TrimEnd('.', ' ');
+  }
+
+  private UdfEntry ReadFile(IcbAddress icb, string path) {
+    var what = $"'{path}'";
+    EntryHeader header;
+    try {
+      header = OpenIcb(icb, what, $"FE:{path}", isDirectory: false);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException or OverflowException) {
+      return new() { Name = path, MountLimitation = Reason(e), IsDamaged = e is not NotSupportedException };
+    }
+
+    // A second name of the same file adds neither blocks nor streams.
+    var isFirstName = _visitedFiles.Add((icb.PartitionReference, icb.Block));
+    _isPlain &= header.IsPlain && isFirstName;
+    if (isFirstName) {
+      ClaimHidden(header.Attributes, $"EA:{path}");
+      ClaimHidden(header.Streams, $"Streams:{path}");
+    }
+    var layout = GetFileDataLayout(header, isFirstName ? path : null);
+    string? target = null;
+    if (header.FileType == 12 && layout.Limitation is null)
+      try {
+        target = DecodePath(ReadData(header, what), what);
+      } catch (InvalidDataException e) {
+        layout = new(layout.Segments, Reason(e));
+      }
+
+    return new() {
+      Name = path,
+      Size = target is null ? header.Size : Encoding.UTF8.GetByteCount(target),
+      DataOffset = layout.Segments is [{ ZeroFill: false } only] ? only.PhysicalOffset : 0,
+      DataLength = header.Size,
+      DataSegments = layout.Segments,
+      MountLimitation = layout.Limitation,
+      IsDamaged = layout is { Limitation: not null, IsDamaged: true },
+      LinkTarget = target,
+    };
+  }
+
+  /// <summary>The target of a symbolic link, from its path components (ECMA-167 4/14.16.1).</summary>
+  private static string DecodePath(byte[] components, string what) {
+    var path = new StringBuilder();
+    for (var pos = 0; pos < components.Length;) {
+      var length = pos + 4 <= components.Length ? components[pos + 1] : 0;
+      if (pos + 4 + length > components.Length)
+        throw new InvalidDataException($"UDF: the target of the link {what} is cut short.");
+      switch (components[pos]) {
+        case 1 or 2:
+          path.Clear().Append('/');
+          break;
+        case 3:
+          path.Append("../");
+          break;
+        case 4:
+          path.Append("./");
+          break;
+        case 5:
+          path.Append(OstaCompressedUnicode.Decode(components.AsSpan(pos + 4, length))).Append('/');
+          break;
+        default:
+          throw new InvalidDataException($"UDF: the target of the link {what} has a component of unknown type {components[pos]}.");
+      }
+      pos += 4 + length;
+    }
+    return path.Length > 1 && path[^1] == '/' ? path.ToString(0, path.Length - 1) : path.ToString();
+  }
+
+  private readonly record struct FileIdentifier(string Name, bool IsDirectory, IcbAddress Icb);
+
+  /// <summary>
+  /// The File Identifier Descriptors of a directory, without its parent and deleted ones. They
+  /// follow each other without a gap. Volumes of early versions of this library fill a block up
+  /// with zeros; any other gap is damage, and reading goes on at the next sound descriptor.
+  /// </summary>
+  private IEnumerable<FileIdentifier> ReadIdentifiers(byte[] data, string what) {
+    for (var pos = 0; pos + 38 <= data.Length;) {
+      var length = IdentifierLength(data, pos);
+      if (length == 0) {
+        var gap = pos;
+        do
+          pos += 4;
+        while (pos + 38 <= data.Length && IdentifierLength(data, pos) == 0);
+        if (pos + 38 > data.Length)
+          pos = data.Length;
+        var isFill = gap % _blockSize != 0 && (pos % _blockSize == 0 || pos == data.Length) && pos - gap < _blockSize
+          && !data.AsSpan(gap, pos - gap).ContainsAnyExcept((byte)0);
+        if (!isFill)
+          Damage ??= $"{what} has unreadable entries";
+        continue;
+      }
+
+      var flags = data[pos + 18];
+      if ((flags & 0x0C) == 0) {
+        int implementationUse = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos + 36));
+        var name = data[pos + 19] == 0 ? "" : OstaCompressedUnicode.Decode(data.AsSpan(pos + 38 + implementationUse, data[pos + 19]));
+        if (name.Length == 0)
+          Damage ??= $"{what} has an entry without a name";
+        if (!HasTagCrc(data.AsSpan(pos, length)))
+          Damage ??= $"the entry '{name}' of {what} has a wrong checksum, so its name or its content may be wrong";
+        yield return new(name, (flags & 0x02) != 0, new(
+          BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 20)) & ExtentLengthMask,
+          BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 24)),
+          BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos + 28))));
+      }
+      pos += length;
+    }
+  }
+
+  /// <summary>Length of the File Identifier Descriptor at <paramref name="pos"/>, or 0 when there is none that is sound.</summary>
+  private static int IdentifierLength(byte[] data, int pos) {
+    if (BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos)) != 257 || !HasTagChecksum(data.AsSpan(pos, 16)))
+      return 0;
+    var length = (38 + BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos + 36)) + data[pos + 19] + 3) & ~3;
+    return pos + length <= data.Length ? length : 0;
+  }
+
+  /// <summary>
+  /// Claims the blocks of a file nobody lists: extended attributes, or a stream directory with its
+  /// streams (ECMA-167 4/9.1, 4/9.2). They are kept, but not shown.
+  /// </summary>
+  private void ClaimHidden(IcbAddress icb, string name) {
+    if (icb.Length == 0 || !_visitedFiles.Add((icb.PartitionReference, icb.Block)))
+      return;
+    _isPlain = false;
+    Attempt(() => {
+      var what = $"the hidden file '{name}'";
+      var header = OpenIcb(icb, what, name, isDirectory: false);
+      if (header.FileType == 13)
+        foreach (var identifier in ReadIdentifiers(ReadData(header, what, name), what))
+          ClaimHidden(identifier.Icb, $"{name}:{identifier.Name}");
+      else if (GetFileDataLayout(header, name) is { Limitation: { } limitation } layout)
+        throw layout.IsDamaged ? new InvalidDataException($"UDF: {what}: {limitation}") : new NotSupportedException($"UDF: {what}: {limitation}");
+    });
   }
 
   private readonly record struct AllocationDescriptor(int ExtentType, long Length, uint Block, ushort PartitionReference);
 
+  /// <summary>
+  /// The allocation descriptors of a field, through all continuation extents. A length of zero
+  /// ends them (ECMA-167 4/12). With <paramref name="claimName"/> the blocks that hold
+  /// continued descriptors are claimed.
+  /// </summary>
   private IEnumerable<AllocationDescriptor> EnumerateAllocationDescriptors(
-      ushort containingPartitionReference,
-      long adStart,
-      int lAd,
-      int adType) {
-    if (adType is not (0 or 1))
-      yield break;
-
+      ushort containingPartitionReference, long adStart, int lAd, int adType, string? claimName) {
     var stride = adType == 0 ? 8 : 16;
     var visited = new HashSet<(ushort PartitionReference, uint Block)>();
     var pos = adStart;
     var end = checked(adStart + lAd);
 
     while (true) {
-      if (pos < 0 || end > _len || end < pos)
-        yield break;
-
       (ushort PartitionReference, uint Block)? continuation = null;
       while (pos + stride <= end) {
         var raw = U32(pos);
@@ -699,180 +889,119 @@ public sealed class UdfReader : IDisposable {
         pos += stride;
 
         if (length == 0)
-          continue;
-
+          yield break;
         if (extentType == 3) {
+          if (claimName is not null)
+            ClaimExtent(partitionReference, block, length, claimName);
           continuation = (partitionReference, block);
           break;
         }
-
         yield return new(extentType, length, block, partitionReference);
       }
 
       if (continuation is not { } next)
         yield break;
+      _isPlain = false;
       if (!visited.Add(next))
         throw new InvalidDataException("UDF: allocation-descriptor continuation chain contains a cycle.");
 
       var nextOffset = PartitionOffset(next.PartitionReference, next.Block);
-      if (nextOffset < 0 || nextOffset + 24 > _len)
-        throw new InvalidDataException("UDF: Allocation Extent Descriptor lies outside the image.");
-      if (U16(nextOffset) != 258)
-        throw new InvalidDataException("UDF: allocation-descriptor continuation does not reference an Allocation Extent Descriptor.");
-
+      RequireTag(nextOffset, next.Block, "the Allocation Extent Descriptor", 258);
       var nextLength = U32(nextOffset + 20);
+      if (nextLength > _blockSize - 24)
+        throw new InvalidDataException("UDF: an Allocation Extent Descriptor is longer than its block.");
+      containingPartitionReference = next.PartitionReference;
       pos = nextOffset + 24;
-      end = checked(pos + nextLength);
-      if (end > _len)
-        throw new InvalidDataException("UDF: Allocation Extent Descriptor payload lies outside the image.");
+      end = pos + nextLength;
     }
   }
 
-  private UdfFileDataLayout GetFileDataLayout(
-      ushort containingPartitionReference,
-      uint icbLbn,
-      long informationLength) {
-    if (informationLength < 0)
-      return new([], "UDF file has a negative logical length.");
-    if (informationLength == 0)
-      return new([], null);
-
-    long off;
-    try {
-      off = PartitionOffset(containingPartitionReference, icbLbn);
-    } catch (Exception e) when (e is InvalidDataException or NotSupportedException or OverflowException) {
-      return new([], e.Message);
-    }
-    if (off < 0 || off > _len - 216)
-      return new([], "UDF File Entry lies outside the image.");
-
-    var tag = U16(off);
-    if (tag is not (261 or 266))
-      return new([], $"UDF file ICB has unsupported descriptor tag {tag}.");
-
-    int lEa, lAd;
-    long adStart;
-    var adType = U16(off + 34) & 0x07;
-    if (tag == 261) {
-      lEa = checked((int)U32(off + 168));
-      lAd = checked((int)U32(off + 172));
-      adStart = checked(off + 176L + lEa);
-    } else {
-      lEa = checked((int)U32(off + 208));
-      lAd = checked((int)U32(off + 212));
-      adStart = checked(off + 216L + lEa);
-    }
-
-    long adEnd;
-    try {
-      adEnd = checked(adStart + lAd);
-    } catch (OverflowException) {
-      return new([], "UDF allocation descriptor range overflows the image address space.");
-    }
-    if (adStart < 0 || adStart > _len || adEnd > _len)
-      return new([], "UDF allocation descriptor range lies outside the image.");
-
-    if (adType == 3) {
-      if (lAd < informationLength || adStart > _len - informationLength)
-        return new([], "UDF embedded file body is shorter than its information length.");
-      return new([new(0, informationLength, adStart, ZeroFill: false)], null);
-    }
-
-    if (adType is not (0 or 1))
-      return new([], $"UDF allocation descriptor type {adType} is not yet supported for mounted reads.");
+  /// <summary>Resolves where a file's bytes are; with <paramref name="claimName"/> its blocks are claimed under that name.</summary>
+  private UdfFileDataLayout GetFileDataLayout(EntryHeader header, string? claimName, bool isDirectory = false) {
+    if (header.DescriptorType == 3)
+      return header.DescriptorsLength < header.Size
+        ? new([], "UDF embedded file body is shorter than its information length.")
+        : new(header.Size == 0 ? [] : [new(0, header.Size, header.DescriptorsAt, ZeroFill: false)], null);
+    if (header.DescriptorType is not (0 or 1))
+      return new([], $"UDF allocation descriptor type {header.DescriptorType} is not supported.", IsDamaged: false);
 
     var segments = new List<UdfDataSegment>();
+    var claimed = new List<(long Offset, long Length)>();
     long logicalOffset = 0;
+    string? limitation = null;
+    var isDamaged = true;
     try {
-      foreach (var ad in EnumerateAllocationDescriptors(containingPartitionReference, adStart, lAd, adType)) {
-        if (logicalOffset >= informationLength)
+      foreach (var ad in EnumerateAllocationDescriptors(header.Icb.PartitionReference, header.DescriptorsAt,
+                 header.DescriptorsLength, header.DescriptorType, claimName)) {
+        // Allocated blocks behind the end belong to the file too, but hold none of its bytes.
+        var logicalLength = Math.Min(ad.Length, header.Size - logicalOffset);
+        List<(long Offset, long Length)> runs = [];
+        if (ad.ExtentType != 2 && !TryPartitionRange(ad.PartitionReference, ad.Block, ad.Length, out runs, out limitation)) {
+          isDamaged = ad.PartitionReference >= _partitionMaps.Count || _partitionMaps[ad.PartitionReference].Limitation is null;
           break;
-
-        var logicalLength = Math.Min(ad.Length, informationLength - logicalOffset);
-        if (ad.ExtentType == 0) {
-          if (!TryPartitionRange(ad.PartitionReference, ad.Block, logicalLength, out var runs, out var limitation))
-            return new(segments, limitation);
-          var runLogical = logicalOffset;
-          foreach (var (physicalOffset, runLength) in runs) {
-            segments.Add(new(runLogical, runLength, physicalOffset, ZeroFill: false));
-            runLogical += runLength;
-          }
-        } else if (ad.ExtentType is 1 or 2) {
-          segments.Add(new(logicalOffset, logicalLength, 0, ZeroFill: true));
-        } else {
-          return new(segments, $"UDF allocation descriptor has unsupported extent type {ad.ExtentType}.");
         }
+        foreach (var run in runs)
+          if (claimed.Count > 0 && claimed[^1].Offset + claimed[^1].Length == run.Offset)
+            claimed[^1] = (claimed[^1].Offset, claimed[^1].Length + run.Length);
+          else
+            claimed.Add(run);
 
-        logicalOffset += logicalLength;
+        if (ad.ExtentType != 0) {
+          if (logicalLength > 0)
+            segments.Add(new(logicalOffset, logicalLength, 0, ZeroFill: true));
+          logicalOffset += logicalLength;
+          continue;
+        }
+        foreach (var (physicalOffset, runLength) in runs) {
+          var take = Math.Min(runLength, header.Size - logicalOffset);
+          if (take <= 0)
+            break;
+          segments.Add(new(logicalOffset, take, physicalOffset, ZeroFill: false));
+          logicalOffset += take;
+        }
       }
     } catch (Exception e) when (e is InvalidDataException or NotSupportedException or OverflowException) {
-      // Say both what went wrong and how much of the file it costs: the cause alone
-      // does not tell a caller whether anything is still addressable.
-      return new(segments,
-        $"{e.Message} UDF allocation descriptors cover {logicalOffset} of {informationLength} logical file bytes.");
+      limitation = e.Message;
+      isDamaged = e is not NotSupportedException;
     }
 
-    if (logicalOffset != informationLength)
-      return new(segments, $"UDF allocation descriptors cover {logicalOffset} of {informationLength} logical file bytes.");
+    if (claimName is not null)
+      foreach (var (offset, length) in claimed)
+        Claim(offset, length, claimName, DefragBlockKind.Used, isDirectory);
 
-    return new(segments, null);
+    // Say both what went wrong and how much of the file it costs: the cause alone
+    // does not tell a caller whether anything is still addressable.
+    if (logicalOffset != header.Size)
+      limitation = $"{limitation} UDF allocation descriptors cover {logicalOffset} of {header.Size} logical file bytes.".TrimStart();
+    return new(segments, limitation, isDamaged);
   }
 
-  private byte[]? ReadAllocData(
-      ushort containingPartitionReference,
-      long adStart,
-      int lAd,
-      int adType,
-      long infoLength) {
-    if (infoLength < 0 || infoLength > int.MaxValue)
-      return null;
+  /// <summary>The bytes of a directory, a link or a system file.</summary>
+  private byte[] ReadData(EntryHeader header, string what, string? claimName = null) {
+    if (header.Size > 1 << 30)
+      throw new NotSupportedException($"UDF: {what} is larger than a gigabyte.");
+    var layout = GetFileDataLayout(header, claimName, isDirectory: header.FileType == 4);
+    if (layout.Limitation is { } limitation)
+      throw layout.IsDamaged ? new InvalidDataException($"UDF: {what}: {limitation}") : new NotSupportedException($"UDF: {what}: {limitation}");
+    var data = new byte[header.Size];
+    foreach (var segment in layout.Segments)
+      if (!segment.ZeroFill)
+        _img.Read(segment.PhysicalOffset, (int)segment.Length).CopyTo(data, segment.LogicalOffset);
+    return data;
+  }
 
-    if (adType == 3) {
-      if (lAd < infoLength || adStart < 0 || adStart > _len - infoLength)
-        return null;
-      return _img.Read(adStart, checked((int)infoLength));
-    }
-
-    if (adType is not (0 or 1))
-      return null;
-
-    using var ms = new MemoryStream(checked((int)infoLength));
-    if (adStart < 0 || adStart + lAd > _len)
-      return null;
-
-    var zeroBuffer = new byte[8192];
-    foreach (var ad in EnumerateAllocationDescriptors(containingPartitionReference, adStart, lAd, adType)) {
-      if (ms.Length >= infoLength)
-        break;
-
-      var take = Math.Min(ad.Length, infoLength - ms.Length);
-      if (take <= 0)
-        continue;
-
-      if (ad.ExtentType == 0) {
-        if (!TryPartitionRange(ad.PartitionReference, ad.Block, take, out var runs, out _))
-          return null;
-        foreach (var (physical, runLength) in runs)
-          _img.CopyTo(physical, ms, runLength);
-      } else if (ad.ExtentType is 1 or 2) {
-        var remaining = take;
-        while (remaining > 0) {
-          var chunk = checked((int)Math.Min(zeroBuffer.Length, remaining));
-          ms.Write(zeroBuffer, 0, chunk);
-          remaining -= chunk;
-        }
-      } else {
-        return null;
-      }
-    }
-
-    return ms.Length == infoLength ? ms.ToArray() : null;
+  /// <summary>Throws when the bytes of <paramref name="entry"/> cannot all be read.</summary>
+  internal static void EnsureReadable(UdfEntry entry) {
+    if (entry.MountLimitation is not { } limitation)
+      return;
+    var message = $"UDF: '{entry.Name}' cannot be read: {limitation}";
+    throw entry.IsDamaged ? new InvalidDataException(message) : new NotSupportedException(message);
   }
 
   /// <summary>Decodes the supplied entry into one byte array.</summary>
   public byte[] Extract(UdfEntry entry) {
     ArgumentNullException.ThrowIfNull(entry);
-    if (entry.IsDirectory || entry.Size <= 0)
+    if (entry.IsDirectory)
       return [];
     if (entry.Size > Array.MaxLength)
       throw new IOException($"UDF: '{entry.Name}' is {entry.Size:N0} bytes, past the array limit; use ExtractTo.");
@@ -886,10 +1015,14 @@ public sealed class UdfReader : IDisposable {
   public long ExtractTo(UdfEntry entry, Stream destination) {
     ArgumentNullException.ThrowIfNull(entry);
     ArgumentNullException.ThrowIfNull(destination);
-    if (entry.IsDirectory || entry.Size <= 0)
+    if (entry.IsDirectory)
       return 0;
-    if (entry.MountLimitation is { } limitation)
-      throw new NotSupportedException($"UDF: '{entry.Name}' cannot be decoded safely: {limitation}");
+    EnsureReadable(entry);
+    if (entry.LinkTarget is { } target) {
+      var bytes = Encoding.UTF8.GetBytes(target);
+      destination.Write(bytes);
+      return bytes.Length;
+    }
 
     var zeroBuffer = new byte[64 * 1024];
     long written = 0;
@@ -920,7 +1053,7 @@ public sealed class UdfReader : IDisposable {
   /// <summary>Releases resources held by this instance.</summary>
   public void Dispose() => _img.Dispose();
 
-  private readonly record struct PartitionDescriptorInfo(uint StartBlock, uint BlockCount);
+  private readonly record struct PartitionDescriptorInfo(uint StartBlock, uint BlockCount, long DescriptorOffset);
 
   private enum PartitionKind { Physical, Virtual, Sparable, Metadata }
 
@@ -939,8 +1072,10 @@ public sealed class UdfReader : IDisposable {
     public List<(long Logical, long Length, long Physical)>? MetadataRuns { get; set; }
   }
 
+  /// <summary>Where a file's bytes are, why they cannot all be read, and whether that is damage or a missing feature.</summary>
   private sealed record UdfFileDataLayout(
     IReadOnlyList<UdfDataSegment> Segments,
-    string? Limitation
+    string? Limitation,
+    bool IsDamaged = true
   );
 }

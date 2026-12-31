@@ -139,6 +139,7 @@ public sealed class UdfFilesystemDriverTests {
     BinaryPrimitives.WriteUInt32LittleEndian(
       bytes.AsSpan(adStart),
       0xC0000000u | (uint)SectorSize);
+    Reseal(bytes, fe);
     using var image = new MemoryStream(bytes, writable: false);
 
     var profile = new UdfFilesystemDriverAdapter().ProbeFilesystem(image);
@@ -215,6 +216,7 @@ public sealed class UdfFilesystemDriverTests {
     BinaryPrimitives.WriteUInt32LittleEndian(
       image.AsSpan(adStart + 12),
       originalLbn + checked((uint)(firstLength / SectorSize)));
+    Reseal(image, fe);
   }
 
   private static void RewriteSingleFileWithSparsePrefix(byte[] image, int fileLength, int sparseLength) {
@@ -233,7 +235,12 @@ public sealed class UdfFilesystemDriverTests {
     BinaryPrimitives.WriteUInt32LittleEndian(
       image.AsSpan(adStart + 12),
       originalLbn + checked((uint)(sparseLength / SectorSize)));
+    Reseal(image, fe);
   }
+
+  /// <summary>Renews the checksums of a patched File Entry, without which it is damaged.</summary>
+  private static void Reseal(byte[] image, int fileEntry)
+    => UdfDescriptors.FinalizeTag(image, fileEntry, 160 + (int)BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(fileEntry + 172)));
 
   private static int FindRegularFileEntry(byte[] image, int logicalLength) {
     for (var offset = 257 * SectorSize; offset <= image.Length - SectorSize; offset += SectorSize) {

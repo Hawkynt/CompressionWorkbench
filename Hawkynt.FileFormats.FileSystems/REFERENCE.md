@@ -20548,11 +20548,11 @@ Represents a UDF filesystem entry.
 
 #### `UdfExtentMap`
 
-Walks a UDF (ECMA-167) image and yields its actual on-disk byte layout — the 32 KiB system area, NSR02/03 VRS sector, AVDP (LBA 256), the Volume Descriptor Sequence (PD/LVD/etc.), the FSD, the root File Entry, and every file's allocation descriptors as Used extents. Each File Entry's short_ad / long_ad descriptor list yields one extent per descriptor — already-coalesced as the ECMA-167 spec mandates contiguous physical blocks per descriptor. Streaming: reads only the volume descriptor sectors, the FSD, and each File Entry as it is traversed — all through a `SectorCache`. A 100 GB BD-R UDF image needs only ~256 MB of cache regardless of size.
+Names what every block of a UDF (ECMA-167) image is used for: the volume structures, the File Set Descriptor, every File Entry, directory and file extent, the blocks that hold continued allocation descriptors, hidden files (extended attributes, streams) and the space sets. Blocks the volume counts as used but nothing names, and everything outside the partitions, are reported as reserved, so that what is left really is free.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Single-pass walker. Locates AVDP@LBA 256 → VDS → FSD → root FE, then recurses through directory File Entries, decoding short_ad (8-byte) / long_ad (16-byte) allocation descriptors. |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Lists the used byte ranges as `UdfReader` found them. A file's extent ends with the file, not with its block. An image that is not a readable UDF volume has none. |
 
 #### `UdfFilesystemDriverAdapter`
 
@@ -20601,15 +20601,16 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Performs the create operation. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
 | `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Mode-aware UDF 2.01 defragmentor via read-extract-rebuild dispatch through `DefragRebuilder`. The writer always emits a fresh contiguous-from-start image with system area + VRS + AVDP + VDS + FSD + root FE and a packed file-data region. |
-| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Walks AVDP@LBA 256 → VDS → FSD → root FE, then recurses through directory File Entries and decodes short_ad / long_ad allocation descriptors. The 32 KiB system area, VRS, AVDP, every VDS sector, the FSD, and every File Entry sector surface as MetadataReserved; file data extents surface as Used. Adjacent same-run extents are coalesced. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Every used range of the volume, as `UdfExtentMap` describes it: structures as MetadataReserved, folders and file data as Used. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Native in-memory single-entry extraction. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file and folder that can be read whole, then names what is damaged or not supported. A link is written as a file that holds its target. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a single UDF file entry as a bounded read-only `Stream`. UDF stores file data in extents pointed to by File Entries — the reader's extract follows those allocation descriptors and returns the assembled bytes; they are wrapped in a `BoundedEntryStream` sized to the entry's logical size. |
 | `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries from an existing UDF image. Uses `UdfModifier` for O(touched bytes) random-access I/O — the FID's deleted flag (ECMA-167 §14.4.3 bit 2) is set, its identifier bytes are zeroed, the tag is re-CRC'd, and the file's FE and data extents are zero-wiped. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` | Rebuilds a volume of this library as small as its files allow. Any other is passed on as it is, because the writer knows neither links nor free space nor attributes. |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zeros all unused space in a UDF image: every sector not claimed by the system area, VRS, AVDP, VDS, FSD, a File Entry, or a file's allocated data run. Driven by the generic `UnusedSpaceWiper` over the UDF extent map. Cluster tips are wiped: a UDF allocation descriptor records the file's logical byte length, so a file's Used extent ends exactly at its real size. The sector padding between that size and the next 2048-byte boundary is left uncovered and is zeroed as ordinary free space. A file-size lookup keyed on the entry name is also supplied so the wiper can trim any tail explicitly; only contiguous file-data extents (whose `FileName` matches a non-directory entry) are affected — metadata and directory File Entries are skipped, so live data and on-disk structures are never touched. |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zeros every block the volume counts as free, and the rest of each file's last block unless `wipeClusterTips` is false. What is free comes from the space bitmap or table; a volume without one is only wiped when this library wrote it. A volume that is damaged, was not unmounted cleanly or also holds an ISO 9660 file system is refused. |
 
 #### `UdfModifier`
 

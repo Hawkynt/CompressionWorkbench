@@ -31,6 +31,10 @@ public sealed class UdfFilesystemDriverAdapter :
       if (limitations.Count != 0)
         return Unsupported(string.Join("; ", limitations));
 
+      reader.Verify();
+      if ((reader.Damage ?? reader.Unsupported) is { } obstacle)
+        return Unsupported($"UDF: {obstacle}.");
+
       ValidateNamespace(reader.Entries);
       return new FilesystemDriverProfile(
         FormatId,
@@ -40,6 +44,7 @@ public sealed class UdfFilesystemDriverAdapter :
         FilesystemDriverCapabilities.RandomAccess |
         FilesystemDriverCapabilities.StableNodeIds |
         FilesystemDriverCapabilities.CasePreservingNames |
+        FilesystemDriverCapabilities.SymbolicLinks |
         FilesystemDriverCapabilities.SparseFiles,
         FilesystemMutationModel.None,
         CanMount: true,
@@ -245,12 +250,14 @@ internal sealed class UdfReadOnlyFilesystemSession : IFilesystemSession {
         nodeId,
         parent,
         name,
-        entry.IsDirectory ? FilesystemNodeKind.Directory : FilesystemNodeKind.RegularFile,
+        entry.IsDirectory ? FilesystemNodeKind.Directory
+          : entry.LinkTarget is null ? FilesystemNodeKind.RegularFile : FilesystemNodeKind.SymbolicLink,
         entry.IsDirectory ? 0 : entry.Size,
         entry.IsDirectory ? 0 : allocated,
         LinkCount: entry.IsDirectory ? 2U : 1U,
         Modified: ToOffset(entry.LastModified),
-        OpenReadHandle: entry.IsDirectory
+        SymbolicLinkTarget: entry.LinkTarget,
+        OpenReadHandle: entry.IsDirectory || entry.LinkTarget is not null
           ? null
           : () => new UdfPositionalFileHandle(nodeId, _image, _ioGate, entry.Size, segments)));
     }
