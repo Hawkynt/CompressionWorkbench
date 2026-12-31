@@ -1,47 +1,45 @@
-#pragma warning disable CS1591
-using System.Buffers.Binary;
-using Compression.Core.DiskImage;
-using System.Text;
+using System.Numerics;
+using Compression.Registry;
 
 namespace FileSystem.Jfs;
 
 /// <summary>
-/// Reads IBM JFS1 aggregate images produced by <see cref="JfsWriter"/> or by
-/// real <c>mkfs.jfs</c>. Decodes the superblock, FILESYSTEM_I aggregate inode
-/// (#16), fileset inode table, and the inline dtree root directory (UCS-2 names).
+/// Reads JFS volumes as <c>mkfs.jfs</c>, Linux and <see cref="JfsWriter"/> make them: files and
+/// folders of any size, holes, links, and the format of OS/2.
 /// </summary>
+/// <remarks>
+/// JFS has no checksums. <see cref="Verify"/> therefore compares what the volume records twice:
+/// the blocks and names every inode counts, the block map and the inode map.
+/// </remarks>
 public sealed class JfsReader : IDisposable {
-  private const uint JfsMagic = 0x3153464A; // "JFS1"
-  private const int SuperblockOffset = 0x8000;
-  private const int InodeSize = 512;
-  private const int FilesetIno = 16;
-  private const int RootIno = 2;
-  private const int XtreeDataOffset = 224;
-  private const int DiDataSize = 288;
-
-  private readonly ImageAccessor _img;
-  private readonly long _len;
+  private readonly JfsVolume _volume;
   private readonly List<JfsEntry> _entries = [];
-  private int _blockSize;
+  private readonly Dictionary<uint, List<string>> _names = [];
+  private readonly Dictionary<uint, JfsFolder> _folders = [];
+  private readonly Dictionary<uint, string> _problems = [];
+  private bool _isVerified;
+  private string? _foreignContent;
 
   /// <summary>Block size in bytes, as the superblock records it.</summary>
-  public int BlockSize => this._blockSize;
-  private long _filesetInodeTableOffset;
+  public int BlockSize => JfsVolume.BlockSize;
 
   /// <summary>
   /// Gets the entries.
   /// </summary>
-  public IReadOnlyList<JfsEntry> Entries => _entries;
-
-  private ushort U16(long off) => this._len >= off + 2 ? this._img.ReadUInt16(off) : (ushort)0;
-  private uint U32(long off) => this._len >= off + 4 ? this._img.ReadUInt32(off) : 0u;
-  private ulong U64(long off) => this._len >= off + 8 ? this._img.ReadUInt64(off) : 0UL;
-  private byte B(long off) => off >= 0 && off < this._len ? this._img.ReadByte(off) : (byte)0;
-  private string StrU(long off, int len) => Encoding.Unicode.GetString(this._img.Read(off, len));
-  private string StrA(long off, int len) => Encoding.ASCII.GetString(this._img.Read(off, len));
+  public IReadOnlyList<JfsEntry> Entries => this._entries;
 
   /// <summary>Total size of the backing image in bytes.</summary>
-  public long Length => this._len;
+  public long Length => this._volume.Length;
+
+  /// <summary>Blocks of the volume itself; the workspace of <c>fsck</c> and the log lie behind them.</summary>
+  internal long VolumeBlocks => this._volume.Blocks;
+
+  /// <summary>The first thing found to be wrong with the volume, or null. Complete after <see cref="Verify"/>.</summary>
+  internal string? Damage => this._volume.Damage;
+
+  /// <summary>What of a sound volume cannot be judged, or null.</summary>
+  internal string? Unsupported => this._volume.IsClean ? null
+    : "the volume was not unmounted cleanly; its log can hold later changes, which are not replayed";
 
   /// <summary>
   /// Initializes a new instance of <see cref="JfsReader"/>.
@@ -49,228 +47,107 @@ public sealed class JfsReader : IDisposable {
   public JfsReader(Stream stream, bool leaveOpen = true) {
     ArgumentNullException.ThrowIfNull(stream);
     if (stream.CanSeek) stream.Position = 0;
-    // Blocks are pulled on demand: the metadata is a small fraction of an
-    // aggregate whose data extents may run to gigabytes.
-    _img = new ImageAccessor(stream, leaveOpen);
-    _len = _img.Length;
-    Parse();
+    try {
+      this._volume = new(stream, leaveOpen);
+      this.ReadFolders();
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException && !e.Message.StartsWith("JFS", StringComparison.Ordinal)) {
+      this._volume?.Dispose();
+      throw e is NotSupportedException ? new NotSupportedException($"JFS: {e.Message}.", e) : new InvalidDataException($"JFS: {e.Message}.", e);
+    }
   }
 
-  private void Parse() {
-    if (_len < SuperblockOffset + 200)
-      throw new InvalidDataException("JFS: image too small.");
+  /// <summary>
+  /// Releases resources held by this instance.
+  /// </summary>
+  public void Dispose() => this._volume.Dispose();
 
-    var magic = U32((SuperblockOffset));
-    if (magic != JfsMagic)
-      throw new InvalidDataException("JFS: invalid superblock magic.");
+  internal static uint ReadPxdLength(ReadOnlySpan<byte> pxd) => (uint)JfsVolume.ReadRun(pxd).Count;
 
-    // s_bsize is at superblock offset 16 (le32).
-    _blockSize = (int)U32((SuperblockOffset + 16));
-    if (_blockSize <= 0 || _blockSize > 64 * 1024) _blockSize = 4096;
+  internal static ulong ReadPxdAddress(ReadOnlySpan<byte> pxd) => (ulong)JfsVolume.ReadRun(pxd).Address;
 
-    // Kernel jfs_filsys.h fixed physical block address: AITBL_OFF = 0xB000 (block 11 @ 4 KB).
-    // s_ait2 is SECONDARY (recovery); the primary AIT lives at this fixed byte offset.
-    // Fall back to the secondary pxd if the primary bytes look empty (e.g. test images
-    // written by older versions of this library that mis-used s_ait2 as primary).
-    ulong aitAddr = 0xB000UL / (ulong)_blockSize;
-    // Safety: if this fixed location is outside the image, try the secondary pxd as a fallback.
-    if ((long)aitAddr * _blockSize >= _len) {
-      aitAddr = ReadPxdAddress(_img.Read(SuperblockOffset + 48, 8));
-      if (aitAddr == 0 || (long)aitAddr * _blockSize >= _len)
-        aitAddr = 9; // legacy fallback
-    }
+  // ── the tree ───────────────────────────────────────────────────────────
 
-    var aitByteOff = (long)aitAddr * _blockSize;
-    // FILESYSTEM_I = inode 16 of the aggregate inode table.
-    var fsinoOff = aitByteOff + FilesetIno * InodeSize;
-    if (fsinoOff + InodeSize > _len)
-      throw new InvalidDataException("JFS: aggregate inode table truncated.");
+  private void ReadFolders() {
+    var root = this._volume.ReadInode(JfsVolume.RootInode);
+    if (!root.IsDirectory) throw new InvalidDataException("JFS: the root folder is damaged.");
 
-    // FILESYSTEM_I's xtree root at di_data offset 224. First xad_t points to
-    // the fileset inode allocation map (AIM = 2 blocks: dinomap page + first IAG).
-    // The IAG's inoext[0] (offset 3072 in the IAG page) holds the pxd_t address
-    // of the fileset inode table (4 blocks). Walk through:
-    //   FILESYSTEM_I.xtree[0] → fileset AIM block
-    //   fileset AIM block + 1 (IAG #0) at offset 3072 → inoext[0] pxd → FSIT block
-    var xtRootOff = (int)fsinoOff + XtreeDataOffset;
-    var filesetAimByteOff = ReadFirstExtentByteOffset(_img.Read(xtRootOff, 64), _blockSize);
-    if (filesetAimByteOff <= 0 || filesetAimByteOff + 2L * _blockSize > _len) {
-      // Legacy images where FILESYSTEM_I directly addresses the FSIT.
-      _filesetInodeTableOffset = filesetAimByteOff;
-    } else {
-      // Try indirect path (real mkfs.jfs layout): IAG #0 at AIM + 1 block.
-      var iagOff = filesetAimByteOff + _blockSize;
-      // inoext[0] at IAG offset 3072.
-      var inoextPxd = _img.Read(iagOff + 3072, 8);
-      var inoextLen = ReadPxdLength(inoextPxd);
-      var inoextAddr = ReadPxdAddress(inoextPxd);
-      if (inoextLen >= 4 && inoextAddr > 0 && (long)inoextAddr * _blockSize < _len) {
-        _filesetInodeTableOffset = (long)inoextAddr * _blockSize;
-      } else {
-        // Fall back to legacy direct-pointer behaviour.
-        _filesetInodeTableOffset = filesetAimByteOff;
+    var pending = new Stack<(string Path, uint Inode, uint Parent)>();
+    this.Open(root, "", root.Number, pending);
+    while (pending.TryPop(out var name)) {
+      if (!this._names.TryGetValue(name.Inode, out var names)) this._names.Add(name.Inode, names = []);
+      names.Add(name.Path);
+      JfsInode inode;
+      try {
+        inode = this._volume.ReadInode(name.Inode);
+      } catch (InvalidDataException e) {
+        this._volume.Note($"'{name.Path}': {e.Message}");
+        this._problems.TryAdd(name.Inode, e.Message);
+        this._entries.Add(new() { Name = name.Path, InodeNumber = name.Inode });
+        continue;
       }
-    }
-    if (_filesetInodeTableOffset <= 0 || _filesetInodeTableOffset >= _len)
-      throw new InvalidDataException("JFS: fileset inode table not reachable.");
-
-    ReadDirectory(RootIno, "");
-  }
-
-  private long InodeOffset(int ino) => _filesetInodeTableOffset + (long)ino * InodeSize;
-
-  // dtree flag bits (jfs_btree.h).
-  private const byte BtRoot = 0x01;
-  private const byte BtLeaf = 0x02;
-  private const byte BtInternal = 0x04;
-
-  private void ReadDirectory(int ino, string basePath) {
-    var inodeOff = InodeOffset(ino);
-    if (inodeOff < 0 || inodeOff + InodeSize > _len) return;
-    var ioff = (int)inodeOff;
-
-    // di_mode (le32) at 52
-    var mode = U32((ioff + 52));
-    if ((mode & 0xF000) != 0x4000) return; // not directory
-
-    // Directory data: inline dtroot at di_data offset +224. First 32 bytes = header:
-    //   DASD(16) + flag(1) + nextindex(1) + freecnt(1) + freelist(1) + idotdot(le32) + stbl[8]
-    var dtOff = ioff + XtreeDataOffset;
-    if (dtOff + 32 > _len) return;
-
-    var flag = B(dtOff + 16);
-    var nextIndex = B(dtOff + 17);
-
-    if ((flag & BtInternal) != 0 && (flag & BtLeaf) == 0) {
-      // Router root: each stbl idtentry addresses an external dtree page.
-      // idtentry: pxd xd(8) + next(s8) + namlen(u8) + name[11]. Follow the
-      // pxd to the child page and walk the subtree.
-      var stblOff = dtOff + 24;
-      for (var i = 0; i < nextIndex && i < 8; i++) {
-        var slotIdx = (sbyte)B(stblOff + i);
-        if (slotIdx <= 0 || slotIdx > 8) continue;
-        var slotOff = dtOff + slotIdx * 32;
-        if (slotOff + 8 > _len) continue;
-        var childBlock = (long)ReadPxdAddress(_img.Read(slotOff, 64));
-        ReadExternalDtreePage(childBlock, basePath);
+      if (inode.IsDirectory && (name.Inode == root.Number || names.Count > 1)) {
+        this._volume.Note($"the folder '{name.Path}' has more than one name");
+        continue;
       }
-      return;
-    }
 
-    // Inline leaf dtroot: stbl slots are ldtentry heads directly in di_data.
-    var inlineStblOff = dtOff + 24;
-    for (var i = 0; i < nextIndex && i < 8; i++) {
-      var slotIdx = (sbyte)B(inlineStblOff + i);
-      if (slotIdx <= 0 || slotIdx > 8) continue;
-      var slotOff = dtOff + slotIdx * 32;
-      if (slotOff + 32 > _len) continue;
-      AddLeafEntry(dtOff, slotOff, basePath);
+      this._entries.Add(new() {
+        Name = name.Path,
+        Size = inode.IsFile || inode.IsLink ? inode.Size : 0,
+        IsDirectory = inode.IsDirectory,
+        InodeNumber = name.Inode,
+        LastModified = inode.Modified == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(inode.Modified).UtcDateTime,
+      });
+      if (inode.IsDirectory) this.Open(inode, name.Path, name.Parent, pending);
     }
   }
 
-  // Walks one external dtree page (and, for internal pages, the subtree it
-  // routes to). Leaf pages add their ldtentry children; internal pages follow
-  // each idtentry's pxd to the next page. The stbl is located via the page
-  // header's stblindex field.
-  private void ReadExternalDtreePage(long pageBlock, string basePath) {
-    var pageOff = pageBlock * _blockSize;
-    if (pageOff <= 0 || pageOff + _blockSize > _len) return;
-    var p = (int)pageOff;
+  private void Open(JfsInode inode, string path, uint parent, Stack<(string, uint, uint)> pending) {
+    if (JfsVolume.ParentOf(inode) != parent) this._volume.Note($"the folder '{path}' belongs to another one");
+    var folder = this._volume.ReadFolder(inode, path);
+    this._folders.Add(inode.Number, folder);
+    for (var i = folder.Names.Count - 1; i >= 0; --i)
+      pending.Push((path.Length == 0 ? folder.Names[i].Text : $"{path}/{folder.Names[i].Text}", folder.Names[i].Inode, inode.Number));
+  }
 
-    var flag = B(p + 16);
-    var nextIndex = B(p + 17);
-    var stblIndex = B(p + 21);
-    var stblOff = p + stblIndex * 32;
-    var isLeaf = (flag & BtLeaf) != 0;
+  // ── contents ───────────────────────────────────────────────────────────
 
-    var guard = 0;
-    for (var i = 0; i < nextIndex && i < 128 && guard < 4096; i++, guard++) {
-      var slotIdx = (byte)B(stblOff + i);
-      if (slotIdx == 0 || slotIdx >= 128) continue;
-      var slotOff = p + slotIdx * 32;
-      if (slotOff + 32 > _len) continue;
+  /// <summary>Throws when an entry cannot be read as it was written, as far as is known.</summary>
+  /// <exception cref="InvalidDataException">It is damaged.</exception>
+  /// <exception cref="NotSupportedException">It is sound, but uses something this library cannot read.</exception>
+  internal void EnsureReadable(JfsEntry entry) => this.Contents(entry);
 
-      if (isLeaf) {
-        AddLeafEntry(p, slotOff, basePath);
-      } else {
-        // idtentry: pxd xd(8) at slot start → child page block.
-        var childBlock = (long)ReadPxdAddress(_img.Read(slotOff, 64));
-        if (childBlock > 0) ReadExternalDtreePage(childBlock, basePath);
+  /// <summary>The inode and the extents of a file, checked.</summary>
+  private (JfsInode? Inode, JfsExtentTree Tree) Contents(JfsEntry entry) {
+    var none = new JfsExtentTree([], []);
+    if (entry.IsDirectory) return (null, none);
+    try {
+      if (this._problems.TryGetValue(entry.InodeNumber, out var problem)) throw new InvalidDataException(problem);
+      var inode = this._volume.ReadInode(entry.InodeNumber);
+      if (this._names[inode.Number].Count > inode.Links) throw new InvalidDataException("its inode has more names than it counts");
+      if (!inode.HasExtents) {
+        this.CheckExtents(inode, none); // a file whose kind or size has changed still counts its blocks
+        return (inode, none);
       }
+      var tree = this._volume.ReadExtents(inode);
+      this.CheckExtents(inode, tree);
+      foreach (var extent in tree.Extents)
+        if (extent.IsRecorded && !this._volume.Holds(extent.Address, extent.Count))
+          throw new InvalidDataException("it lies past the end of the image");
+      return (inode, tree);
+    } catch (InvalidDataException e) {
+      throw new InvalidDataException($"JFS: '{entry.Name}' is damaged: {e.Message}.", e);
+    } catch (NotSupportedException e) {
+      throw new NotSupportedException($"JFS: '{entry.Name}': {e.Message}.", e);
     }
   }
 
-  // Reads one ldtentry head slot (inline dtroot or external leaf page), adds
-  // the entry, and recurses into subdirectories. <paramref name="pageBase"/>
-  // is the byte offset of the slot array's owning page/area so name
-  // continuation slots resolve as pageBase + index*32.
-  private void AddLeafEntry(int pageBase, int slotOff, string basePath) {
-    // ldtentry (head): inumber(le32) + next(s8) + namlen(u8) +
-    //   name[DTLHDRDATALEN=11] UCS-2 LE + index(le32). Names longer than 11
-    //   UCS-2 units spill into continuation dtslots chained by the `next` byte.
-    var childIno = (int)U32((slotOff));
-    if (childIno < 2) return;
-    var namLen = B(slotOff + 5);
-    if (namLen == 0) return;
-
-    var name = ReadDtreeName(pageBase, slotOff, namLen);
-    if (name.Length == 0 || name == "." || name == "..") return;
-
-    var fullPath = string.IsNullOrEmpty(basePath) ? name : $"{basePath}/{name}";
-    var childInodeOff = InodeOffset(childIno);
-    var isDir = false;
-    long childSize = 0;
-    DateTime? mtime = null;
-
-    if (childInodeOff >= 0 && childInodeOff + InodeSize <= _len) {
-      var cioff = (int)childInodeOff;
-      var childMode = U32((cioff + 52));
-      isDir = (childMode & 0xF000) == 0x4000;
-      childSize = (long)U64((cioff + 24));
-      var ts = U32((cioff + 80));  // di_mtime sec
-      if (ts != 0) mtime = DateTimeOffset.FromUnixTimeSeconds(ts).UtcDateTime;
-    }
-
-    _entries.Add(new JfsEntry {
-      Name = fullPath,
-      Size = isDir ? 0 : childSize,
-      IsDirectory = isDir,
-      InodeNumber = childIno,
-      LastModified = mtime,
-    });
-
-    if (isDir) ReadDirectory(childIno, fullPath);
-  }
-
-  // Reassembles a directory-entry name from its head ldtentry slot and any
-  // chained continuation dtslots. <paramref name="dtBase"/> is the dtree-area
-  // byte offset (so slot index → byte offset = dtBase + index*32).
-  private string ReadDtreeName(int dtBase, int headSlotOff, int namLen) {
-    const int DtHeadNameChars = 11;   // DTLHDRDATALEN
-    const int DtSlotNameChars = 15;   // DTSLOTDATALEN
-    // The slot array spans at most 128 slots: an inline dtroot uses 1..8, an
-    // external dtpage uses 1..127. Continuation slots are chained by the head's
-    // `next` byte; bound the walk by the maximum slot count.
-    var maxSlot = (dtBase + 128 * 32 <= _len) ? 127 : 8;
-    var sb = new StringBuilder(namLen);
-
-    var headChars = Math.Min(namLen, DtHeadNameChars);
-    if (headSlotOff + 6 + headChars * 2 > _len) return "";
-    sb.Append(StrU(headSlotOff + 6, headChars * 2));
-
-    var next = (sbyte)B(headSlotOff + 4);
-    var remaining = namLen - headChars;
-    var guard = 0;
-    while (remaining > 0 && next > 0 && next <= maxSlot && guard++ < 128) {
-      var contOff = dtBase + next * 32;
-      if (contOff + 32 > _len) break;
-      var contChars = Math.Min(remaining, DtSlotNameChars);
-      sb.Append(StrU(contOff + 2, contChars * 2));
-      remaining -= contChars;
-      next = (sbyte)B(contOff);
-    }
-
-    return sb.ToString();
+  private void CheckExtents(JfsInode inode, JfsExtentTree tree) {
+    // Earlier versions of this library gave an empty file a block when they added it.
+    var isOldEmptyFile = inode.Size == 0 && inode.BlockCount == 1 && this._volume.HasStampOfThisLibrary;
+    if (!isOldEmptyFile && tree.Extents.Count > 0 && tree.Extents[^1] is var last && last.Logical + last.Count > (inode.Size + this.BlockSize - 1) / this.BlockSize)
+      throw new InvalidDataException("it has blocks past its end");
+    if (tree.Extents.Sum(e => e.Count) + tree.Pages.Count + JfsVolume.AttributeRuns(inode).Sum(r => r.Count) != inode.BlockCount)
+      throw new InvalidDataException("it does not have the blocks it counts");
   }
 
   /// <summary>
@@ -278,43 +155,52 @@ public sealed class JfsReader : IDisposable {
   /// </summary>
   public byte[] Extract(JfsEntry entry) {
     ArgumentNullException.ThrowIfNull(entry);
-    if (entry.IsDirectory) return [];
-
-    var inodeOff = InodeOffset(entry.InodeNumber);
-    if (inodeOff < 0 || inodeOff + InodeSize > _len) return [];
-
-    var size = (long)U64(inodeOff + 24);
-    if (size <= 0) return [];
-    if (size > Array.MaxLength)
+    if (entry.Size > Array.MaxLength)
       throw new IOException(
-        $"JFS: '{entry.Name}' is {size:N0} bytes, past the array limit; use ExtractTo.");
-
-    // xtree root at di_data offset +256
-    var xtOff = inodeOff + XtreeDataOffset;
-    if (xtOff + 32 > _len) return [];
-
-    using var ms = new MemoryStream();
-    this.WriteExtents(xtOff, size, ms);
-    return ms.ToArray();
+        $"JFS: '{entry.Name}' is {entry.Size:N0} bytes, past the array limit; use ExtractTo.");
+    using var contents = new MemoryStream();
+    this.ExtractTo(entry, contents);
+    return contents.ToArray();
   }
 
   /// <summary>
-  /// Writes <paramref name="entry" />'s contents into <paramref name="destination" />,
-  /// one xtree extent at a time. Returns the number of bytes written.
+  /// Writes <paramref name="entry" />'s contents into <paramref name="destination" />, one extent
+  /// at a time; a link is its target. Returns the number of bytes written.
   /// </summary>
   public long ExtractTo(JfsEntry entry, Stream destination) {
     ArgumentNullException.ThrowIfNull(entry);
     ArgumentNullException.ThrowIfNull(destination);
-    if (entry.IsDirectory) return 0;
+    var (inode, tree) = this.Contents(entry);
+    if (inode is not { IsFile: true } and not { IsLink: true }) return 0;
+    if (inode.IsShortLink) {
+      destination.Write(inode.Bytes, JfsVolume.InlineLinkOffset, (int)inode.Size);
+      return inode.Size;
+    }
 
-    var inodeOff = InodeOffset(entry.InodeNumber);
-    if (inodeOff < 0 || inodeOff + InodeSize > _len) return 0;
-    var size = (long)U64(inodeOff + 24);
-    if (size <= 0) return 0;
+    var written = 0L;
+    foreach (var extent in tree.Extents) {
+      WriteHole(destination, extent.Logical * this.BlockSize - written);
+      written = extent.Logical * this.BlockSize;
+      var length = Math.Min(extent.Count * this.BlockSize, inode.Size - written);
+      if (extent.IsRecorded) this._volume.CopyTo(extent.Address * this.BlockSize, destination, length);
+      else WriteHole(destination, length);
+      written += length;
+    }
+    WriteHole(destination, inode.Size - written);
+    return inode.Size;
+  }
 
-    var xtOff = inodeOff + XtreeDataOffset;
-    if (xtOff + 32 > _len) return 0;
-    return this.WriteExtents(xtOff, size, destination);
+  /// <summary>Zeros; in a file they take no space where the host can leave them out.</summary>
+  private static void WriteHole(Stream destination, long length) {
+    if (length <= 0) return;
+    if (destination is FileStream file && file.Position == file.Length) {
+      file.SetLength(file.Position + length);
+      file.Seek(0, SeekOrigin.End);
+      return;
+    }
+    var zeros = new byte[(int)Math.Min(length, 81920)];
+    for (; length > 0; length -= zeros.Length)
+      destination.Write(zeros, 0, (int)Math.Min(length, zeros.Length));
   }
 
   /// <summary>
@@ -330,94 +216,211 @@ public sealed class JfsReader : IDisposable {
   /// </remarks>
   public IEnumerable<(long Offset, long Length, long DescriptorOffset)> EnumerateDataExtents(JfsEntry entry) {
     ArgumentNullException.ThrowIfNull(entry);
-    if (entry.IsDirectory) yield break;
-
-    var inodeOff = InodeOffset(entry.InodeNumber);
-    if (inodeOff < 0 || inodeOff + InodeSize > _len) yield break;
-    var size = (long)U64(inodeOff + 24);
-    if (size <= 0) yield break;
-
-    var xtOff = inodeOff + XtreeDataOffset;
-    if (xtOff + 32 > _len) yield break;
-
-    var nextIdx = U16(xtOff + 18);
-    var maxEntry = U16(xtOff + 20);
-    const int XtentryStart = 2;
-
-    var covered = 0L;
-    for (var i = XtentryStart; i < nextIdx && i < maxEntry; i++) {
-      var xadOff = xtOff + i * 16;
-      if (xadOff + 16 > _len) yield break;
-      var pxd = _img.Read(xadOff + 8, 8);
-      var extLen = (int)ReadPxdLength(pxd);
-      var extAddr = (long)ReadPxdAddress(pxd);
-      if (extLen == 0 || extAddr == 0) continue;
-
-      var dataOff = extAddr * _blockSize;
-      var remaining = size - covered;
-      if (remaining <= 0) yield break;
-      var len = Math.Min((long)extLen * _blockSize, remaining);
-      if (dataOff < 0 || dataOff + len > _len || len <= 0) continue;
-
-      yield return (dataOff, len, xadOff + 8);
-      covered += len;
+    var (inode, tree) = this.Contents(entry);
+    foreach (var extent in tree.Extents) {
+      var length = Math.Min(extent.Count * this.BlockSize, inode!.Size - extent.Logical * this.BlockSize);
+      if (length > 0) yield return (extent.Address * this.BlockSize, length, extent.DescriptorOffset);
     }
   }
 
-  /// <summary>Copies the extents an xtree root names, up to <paramref name="size" /> bytes.</summary>
-  private long WriteExtents(long xtOff, long size, Stream destination) {
-    var nextIdx = U16(xtOff + 18);
-    var maxEntry = U16(xtOff + 20);
-    const int XtentryStart = 2;
+  // ── what the volume records twice ──────────────────────────────────────
 
-    long written = 0;
-    for (var i = XtentryStart; i < nextIdx && i < maxEntry; i++) {
-      var xadOff = xtOff + i * 16;
-      if (xadOff + 16 > _len) break;
-      var pxd = _img.Read(xadOff + 8, 8);
-      var extLen = (int)ReadPxdLength(pxd);
-      var extAddr = (long)ReadPxdAddress(pxd);
-      if (extLen == 0 || extAddr == 0) continue;
-
-      var dataOff = extAddr * _blockSize;
-      var remaining = size - written;
-      if (remaining <= 0) break;
-      var len = Math.Min((long)extLen * _blockSize, remaining);
-      if (dataOff < 0 || dataOff + len > _len || len <= 0) continue;
-      _img.CopyTo(dataOff, destination, len);
-      written += len;
+  /// <summary>
+  /// Compares every inode, the inode map and the block map with one another. Afterwards
+  /// <see cref="Damage"/> is complete, and files whose blocks cannot be theirs are refused.
+  /// </summary>
+  internal void Verify() {
+    if (this._isVerified) return;
+    this._isVerified = true;
+    var owned = this._volume.Reserved.Select(r => (r.Address, r.Count, Owner: 0u)).ToList();
+    var unnamed = 0L;
+    for (var group = 0L; group < this._volume.GroupCount; ++group) {
+      List<(int Index, long Address)> pieces;
+      try {
+        pieces = this._volume.InodeExtents(group);
+      } catch (InvalidDataException e) {
+        this._volume.Note(e.Message);
+        continue;
+      }
+      var free = 0;
+      foreach (var (index, address) in pieces) {
+        owned.Add((address, JfsVolume.BlocksPerInodeExtent, 0));
+        var used = this._volume.UsedInodes(group, index);
+        free += JfsVolume.InodesPerExtent - BitOperations.PopCount(used);
+        for (var i = 0; i < JfsVolume.InodesPerExtent; ++i) {
+          if ((used & 0x80000000u >> i) == 0) continue;
+          var number = (uint)(group * JfsVolume.InodesPerGroup + index * JfsVolume.InodesPerExtent + i);
+          if (!this.VerifyInode(number, owned)) ++unnamed;
+        }
+      }
+      if (free != this._volume.CountedFreeInodes(group)) this.Contradiction($"inode group {group} does not count its inodes right");
     }
-    return written;
+    if (unnamed > 0) this.Contradiction(unnamed == 1 ? "a file or folder has lost its name" : $"{unnamed:N0} files and folders have lost their names");
+    this.VerifyBlocks(owned);
+  }
+
+  /// <summary>Notes what is only wrong when nothing is left in the log.</summary>
+  private void Contradiction(string damage) {
+    if (this._volume.IsClean) this._volume.Note(damage);
+  }
+
+  /// <summary>Collects what an inode owns; false when it should have a name and has none.</summary>
+  private bool VerifyInode(uint number, List<(long Address, long Count, uint Owner)> owned) {
+    const uint FirstOrdinary = 4;
+    var names = this._names.GetValueOrDefault(number);
+    var called = names is null ? $"inode {number}" : $"'{names[0]}'";
+    try {
+      var inode = this._volume.ReadInode(number);
+      var blocks = 0L;
+      void Claim(long address, long count) {
+        blocks += count;
+        owned.Add((address, count, number));
+      }
+      foreach (var (address, count) in JfsVolume.AttributeRuns(inode)) Claim(address, count);
+      if (inode.HasExtents || inode.IsDirectory) {
+        var tree = inode.IsDirectory ? this._volume.ReadFolderIndex(inode) : this._volume.ReadExtents(inode);
+        foreach (var extent in tree.Extents) Claim(extent.Address, extent.Count);
+        foreach (var page in tree.Pages) Claim(page, 1);
+        if (!inode.IsDirectory) this.CheckExtents(inode, tree);
+      }
+      if (this._folders.TryGetValue(number, out var folder))
+        foreach (var page in folder.Pages) Claim(page, 1);
+      else if (inode.IsDirectory)
+        return false; // what it owns is unknown, but that it is lost is said
+      if (blocks != inode.BlockCount) this.Contradiction($"{called} does not have the blocks it counts");
+
+      if (inode.IsDirectory) {
+        var folders = folder!.Names.Count(n => this._folders.ContainsKey(n.Inode));
+        // Earlier versions of this library left the count alone when they removed a folder.
+        if (inode.Links != folders + 2 && !this._volume.HasStampOfThisLibrary) this.Contradiction($"{called} does not count its folders right");
+      } else if (number >= FirstOrdinary && names != null && names.Count != inode.Links) {
+        this.Contradiction($"{called} does not count its names right");
+      }
+      this.NoteForeignContent(inode, names);
+      return names != null || number < FirstOrdinary;
+    } catch (InvalidDataException e) {
+      this._volume.Note($"{called}: {e.Message}");
+      this._problems.TryAdd(number, e.Message);
+      return true;
+    } catch (NotSupportedException) {
+      this._foreignContent ??= $"{called} is compressed";
+      return true; // said when it is read
+    }
+  }
+
+  private void VerifyBlocks(List<(long Address, long Count, uint Owner)> owned) {
+    owned.Sort();
+    (long End, uint Owner) last = (0, 0);
+    foreach (var (address, count, owner) in owned) {
+      if (address < last.End) {
+        this.Suspect(owner, "it shares blocks with something else");
+        this.Suspect(last.Owner, "it shares blocks with something else");
+      }
+      if (address + count > last.End) last = (address + count, owner);
+    }
+
+    try {
+      var next = 0;
+      var orphans = 0L;
+      foreach (var (first, words, countsAreRight) in this._volume.ReadBlockMap()) {
+        if (!countsAreRight) this.Contradiction("the block map does not count its blocks right");
+        var end = Math.Min(first + JfsVolume.BlocksPerMapPage, this._volume.Blocks);
+        var expected = new uint[words.Length];
+        for (; next < owned.Count && owned[next].Address < end; ++next) {
+          var (address, count, owner) = owned[next];
+          for (var block = Math.Max(address, first); block < Math.Min(address + count, end); ++block) {
+            var at = (int)(block - first);
+            var bit = 0x80000000u >> at % 32;
+            expected[at / 32] |= bit;
+            if ((words[at / 32] & bit) != 0) continue;
+            // A page that counts right was not changed; then it is the file that points elsewhere.
+            if (countsAreRight) { if (this._volume.IsClean) this.Suspect(owner, "it lies in blocks that count as free"); }
+            else this.Contradiction("blocks in use count as free");
+          }
+          if (address + count > end) break;
+        }
+        for (var i = 0; i < words.Length; ++i) orphans += BitOperations.PopCount(words[i] & ~expected[i]);
+      }
+      if (orphans > 0) this.Contradiction($"{orphans:N0} blocks in use belong to nothing");
+    } catch (InvalidDataException e) {
+      this._volume.Note(e.Message);
+    }
+  }
+
+  private void Suspect(uint owner, string problem) {
+    var name = this._names.GetValueOrDefault(owner)?[0];
+    this.Contradiction(name == null ? "structures of the volume share blocks or count as free" : $"'{name}': {problem}");
+    if (owner != 0) this._problems.TryAdd(owner, problem);
+  }
+
+  // ── what may be changed ────────────────────────────────────────────────
+
+  /// <summary>Why the free blocks of this volume are not known well enough to erase them, or null.</summary>
+  internal string? FindWipeObstacle() {
+    this.Verify();
+    return this.Damage ?? this.Unsupported;
   }
 
   /// <summary>
-  /// Releases resources held by this instance.
+  /// Why the editors and the rebuild would lose something of this volume, or null: they know only
+  /// what <see cref="JfsWriter"/> writes.
   /// </summary>
-  public void Dispose() => this._img.Dispose();
+  internal string? FindEditObstacle()
+    => !this._volume.HasStampOfThisLibrary ? "only volumes this library wrote can be edited"
+      : this.FindWipeObstacle() ?? (this._foreignContent is { } content ? $"{content}, which this library cannot write" : null);
 
-  // ── pxd_t helpers ─────────────────────────────────────────────────────
-  // len_addr (le32): bits 0..23 = length, bits 24..31 = high 8 bits of address
-  // addr2    (le32): low 32 bits of address
-  internal static uint ReadPxdLength(ReadOnlySpan<byte> pxd) {
-    var lenAddr = BinaryPrimitives.ReadUInt32LittleEndian(pxd);
-    return lenAddr & 0xFFFFFFu;
+  /// <summary>Whether <see cref="JfsMutator"/> can edit the volume where it is.</summary>
+  internal bool HasFixedPlaces => this._volume.HasFixedPlaces;
+
+  private void NoteForeignContent(JfsInode inode, List<string>? names) {
+    if (this._foreignContent != null) return;
+    var name = names?[0] ?? "the root folder";
+    this._foreignContent = JfsVolume.HasAttributes(inode) ? $"'{name}' has attributes"
+      : inode.IsDirectory ? inode.NextIndex > 2 ? $"'{name}' has an index" : null
+      : inode.IsLink ? $"'{name}' is a link"
+      : !inode.IsFile ? $"'{name}' is a device, a pipe or a socket"
+      : inode.Links > 1 ? $"'{name}' has several names"
+      : this._volume.ReadExtents(inode) is var tree && (tree.Pages.Count > 0 || tree.Extents.Any(e => !e.IsRecorded)
+        || inode.Size > 0 && tree.Extents.Sum(e => e.Count) != (inode.Size + this.BlockSize - 1) / this.BlockSize) ? $"'{name}' has holes or many pieces"
+      : null;
   }
 
-  internal static ulong ReadPxdAddress(ReadOnlySpan<byte> pxd) {
-    var lenAddr = BinaryPrimitives.ReadUInt32LittleEndian(pxd);
-    var addr2 = BinaryPrimitives.ReadUInt32LittleEndian(pxd[4..]);
-    var hi = (ulong)(lenAddr >> 24);
-    return (hi << 32) | addr2;
-  }
+  /// <summary>
+  /// Every range in use: the extents of the files under their names, everything else the block map
+  /// counts, and all that lies behind the volume, as structures.
+  /// </summary>
+  internal List<DefragBlockInfo> Layout() {
+    var result = new List<DefragBlockInfo>();
+    var seen = new HashSet<uint>();
+    foreach (var entry in this._entries) {
+      if (entry.IsDirectory || !seen.Add(entry.InodeNumber)) continue;
+      try {
+        foreach (var (offset, length, _) in this.EnumerateDataExtents(entry))
+          result.Add(new(offset, length, DefragBlockKind.Used, entry.Name));
+      } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+        // Its blocks stay without an owner.
+      }
+    }
+    var files = result.Select(r => (Start: r.Offset / this.BlockSize, End: (r.Offset + r.Length + this.BlockSize - 1) / this.BlockSize)).ToList();
+    files.Sort();
 
-  private static long ReadFirstExtentByteOffset(ReadOnlySpan<byte> xtreeRoot, int blockSize) {
-    if (xtreeRoot.Length < 48) return 0;
-    var nextIdx = BinaryPrimitives.ReadUInt16LittleEndian(xtreeRoot[18..]);
-    const int XtentryStart = 2;
-    if (nextIdx <= XtentryStart) return 0;
-    // First entry at xad slot [2] → byte offset 32
-    var xad = xtreeRoot.Slice(XtentryStart * 16, 16);
-    var addr = ReadPxdAddress(xad[8..]);
-    return (long)addr * blockSize;
+    var next = 0;
+    var run = -1L;
+    foreach (var (first, words, _) in this._volume.ReadBlockMap()) {
+      var end = Math.Min(first + JfsVolume.BlocksPerMapPage, this._volume.Blocks);
+      for (var block = first; block < end; ++block) {
+        while (next < files.Count && files[next].End <= block) ++next;
+        var at = (int)(block - first);
+        var isStructure = (words[at / 32] & 0x80000000u >> at % 32) != 0 && (next == files.Count || block < files[next].Start);
+        if (isStructure == run >= 0) continue;
+        if (!isStructure) result.Add(new(run * this.BlockSize, (block - run) * this.BlockSize, DefragBlockKind.MetadataReserved));
+        run = isStructure ? block : -1;
+      }
+    }
+    var volumeEnd = this._volume.Blocks * this.BlockSize;
+    if (run >= 0) result.Add(new(run * this.BlockSize, volumeEnd - run * this.BlockSize, DefragBlockKind.MetadataReserved));
+    if (this.Length > volumeEnd)
+      result.Add(new(volumeEnd, this.Length - volumeEnd, DefragBlockKind.MetadataReserved, "fsck workspace and log"));
+    return result;
   }
 }

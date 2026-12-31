@@ -5,9 +5,9 @@ using static Compression.Registry.FormatHelpers;
 namespace FileSystem.Jfs;
 
 /// <summary>
-/// Descriptor for IBM JFS1 aggregate images. Reader walks the kernel-fixed AIT
-/// (block 11), the indirect fileset AIM → IAG → FSIT path, and the inline
-/// dtree root + xtree extents. Writer emits a complete WORM image with
+/// Descriptor for IBM JFS1 aggregate images. The reader takes volumes of any
+/// JFS driver, see <see cref="JfsReader"/>; edits are only made to volumes of
+/// this library. Writer emits a complete WORM image with
 /// FILESYSTEM_I → AIM → IAG → FSIT, dual superblocks, dmap+dmapctl with
 /// canonical <c>ujfs_adjtree</c> buddy tree, both AIT/AIM copies, and an
 /// inline-dtroot root directory with up to 8 user files. Validated clean
@@ -147,18 +147,48 @@ public sealed class JfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   }
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every file and folder that can be read whole, then names what is damaged or not
+  /// supported. A link is written as a file that holds its target.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     using var r = new JfsReader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      var target = Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-      using var output = File.Create(target);
+    r.Verify();
+    var selected = files == null ? r.Entries : r.Entries.Where(e => MatchesFilter(e.Name, files)).ToList();
+    Exception? damaged = null, unsupported = null;
+    int damagedCount = 0, unsupportedCount = 0;
+    foreach (var e in selected) {
+      if (e.IsDirectory) {
+        CreateEntryDirectory(outputDir, e.Name);
+        continue;
+      }
+      try {
+        r.EnsureReadable(e);
+      } catch (InvalidDataException ex) {
+        damaged ??= ex;
+        ++damagedCount;
+        continue;
+      } catch (NotSupportedException ex) {
+        unsupported ??= ex;
+        ++unsupportedCount;
+        continue;
+      }
+      using var output = CreateEntryFile(outputDir, e.Name);
       r.ExtractTo(e, output);
     }
+
+    // Somebody who asked for some files only hears of the rest of the volume when it may be
+    // the reason that one of them was not found.
+    var concernsTree = files == null || selected.Count == 0;
+    if (concernsTree && r.Damage is { } damage)
+      throw new InvalidDataException($"JFS: the volume is damaged: {damage}. {Count(damagedCount)} not written.", damaged);
+    if (damaged is not null)
+      throw new InvalidDataException($"{damaged.Message.TrimEnd('.')}. {Count(damagedCount)} not written.", damaged);
+    if (concernsTree && r.Unsupported is { } part)
+      throw new NotSupportedException($"JFS: {part}. {Count(unsupportedCount)} not written.", unsupported);
+    if (unsupported is not null)
+      throw new NotSupportedException($"{unsupported.Message.TrimEnd('.')}. {Count(unsupportedCount)} not written.", unsupported);
+
+    static string Count(int count) => count == 1 ? "1 listed file was" : $"{count} listed files were";
   }
 
   /// <summary>
@@ -177,9 +207,18 @@ public sealed class JfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     foreach (var e in r.Entries) {
       if (e.IsDirectory) continue;
       if (!string.Equals(e.Name, entryName, StringComparison.OrdinalIgnoreCase)) continue;
-      var bytes = r.Extract(e);
-      return new Compression.Registry.Streaming.BoundedEntryStream(
-        new MemoryStream(bytes, writable: false), bytes.Length, leaveOpen: false);
+      // Spilled to scratch that deletes itself on close, so an entry larger than
+      // memory still opens as an ordinary stream.
+      var scratch = new FileStream(Path.GetTempFileName(), FileMode.Create, FileAccess.ReadWrite,
+        FileShare.None, 81920, FileOptions.DeleteOnClose);
+      try {
+        var written = r.ExtractTo(e, scratch);
+        scratch.Position = 0;
+        return new Compression.Registry.Streaming.BoundedEntryStream(scratch, written, leaveOpen: false);
+      } catch {
+        scratch.Dispose();
+        throw;
+      }
     }
     return new Compression.Registry.Streaming.BoundedEntryStream(
       new MemoryStream(System.Array.Empty<byte>(), writable: false), 0, leaveOpen: false);
@@ -264,6 +303,7 @@ public sealed class JfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   public void Defragment(Stream archive, DefragOptions options) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(options);
+    RequireOwnVolume(archive);
 
     // Moving what is out of place beats writing the aggregate out again: a
     // file's bytes are addressed by the extent descriptors in its inode's
@@ -331,14 +371,14 @@ public sealed class JfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// </summary>
   public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
     // The in-place modifier walks the volume in memory, which a volume past two
-    // gigabytes does not fit in — and where it can still edit, it has no room
-    // to grow a full volume. Above that the edit unpacks and relays it out.
-    if (ModifyRebuilder.NeedsLargeVolumePath(archive)) {
+    // gigabytes does not fit in, and knows only the places the structures have on
+    // a small one. Above that the edit unpacks and relays it out.
+    ArgumentNullException.ThrowIfNull(archive);
+    if (!RequireOwnVolume(archive) || ModifyRebuilder.NeedsLargeVolumePath(archive)) {
       ModifyRebuilder.AddLargeVolume(archive, inputs, this, this);
       return;
     }
 
-    ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(inputs);
     var image = ReadAll(archive);
     foreach (var input in inputs) {
@@ -355,13 +395,13 @@ public sealed class JfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
   /// Removes the specified entry from the target container.
   /// </summary>
   public void Remove(Stream archive, string[] entryNames) {
-    // See Add: past two gigabytes the volume cannot be walked in memory.
-    if (ModifyRebuilder.NeedsLargeVolumePath(archive)) {
+    // See Add.
+    ArgumentNullException.ThrowIfNull(archive);
+    if (!RequireOwnVolume(archive) || ModifyRebuilder.NeedsLargeVolumePath(archive)) {
       ModifyRebuilder.RemoveLargeVolume(archive, entryNames, this, this);
       return;
     }
 
-    ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(entryNames);
     var image = ReadAll(archive);
     foreach (var name in entryNames) {
@@ -371,6 +411,37 @@ public sealed class JfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
       JfsMutator.RemoveRootEntry(image, name);
     }
     WriteAll(archive, image);
+  }
+
+  /// <summary>
+  /// The editors, the block mover and the rebuild know only what <see cref="JfsWriter"/> writes:
+  /// one inode group, no links, attributes, holes or folder indexes. Returns whether
+  /// <see cref="JfsMutator"/> can edit the volume in place.
+  /// </summary>
+  private static bool RequireOwnVolume(Stream image) {
+    using var reader = new JfsReader(image);
+    if (reader.FindEditObstacle() is { } obstacle)
+      throw new NotSupportedException($"JFS: the volume was left unchanged: {obstacle}.");
+    return reader.HasFixedPlaces;
+  }
+
+  /// <summary>
+  /// Rebuilds a volume of this library as small as its files allow. Any other is passed on as it
+  /// is, because the writer knows neither links nor attributes.
+  /// </summary>
+  public void Shrink(Stream input, Stream output) {
+    ArgumentNullException.ThrowIfNull(input);
+    ArgumentNullException.ThrowIfNull(output);
+    try {
+      RequireOwnVolume(input);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+      input.Position = 0;
+      output.Position = 0;
+      output.SetLength(0);
+      input.CopyTo(output);
+      return;
+    }
+    ((IArchiveShrinkable)this).ShrinkDefault(input, output);
   }
 
   private static byte[] ReadAll(Stream s) {
@@ -474,12 +545,17 @@ public sealed class JfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
 
   /// <summary>
   /// Zero-fills every block the allocation map reports as free — which is where
-  /// a removed file's bytes stay until something else claims them.
+  /// a removed file's bytes stay until something else claims them. A volume that is damaged or was
+  /// not unmounted cleanly is refused: there the map may be wrong.
   /// </summary>
   public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
     ArgumentNullException.ThrowIfNull(image);
-    var extents = JfsExtentMap.Enumerate(image).ToList();
-    if (extents.Count == 0) return 0;
+    List<DefragBlockInfo> extents;
+    using (var reader = new JfsReader(image)) {
+      if (reader.FindWipeObstacle() is { } obstacle)
+        throw new NotSupportedException($"JFS: the volume was left unchanged: {obstacle}.");
+      extents = reader.Layout();
+    }
     // The map is per block and says nothing about where a file ends inside its
     // last one, so there are no cluster tips to trim from it.
     image.Position = 0;

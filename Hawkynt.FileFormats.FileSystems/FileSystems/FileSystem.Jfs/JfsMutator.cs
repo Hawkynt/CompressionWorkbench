@@ -150,17 +150,19 @@ internal static class JfsMutator {
       throw new NotSupportedException("Jfs: fileset IAG #0 full — multi-week scope (would need new IAG extent).");
 
     // 2. Allocate data blocks via dmap.
-    var blocksNeeded = Math.Max(1, (data.Length + BlockSize - 1) / BlockSize);
-    var firstBlock = AllocateContiguousBlocks(ctx, blocksNeeded);
+    // An empty file has none: a block past the end of a file is what jfs_fsck calls corrupt.
+    var blocksNeeded = (data.Length + BlockSize - 1) / BlockSize;
+    var firstBlock = blocksNeeded == 0 ? 0 : AllocateContiguousBlocks(ctx, blocksNeeded);
     if (firstBlock < 0)
       throw new NotSupportedException("Jfs: contiguous block allocation failed across both dmaps — image too full.");
 
     // 3. Write file data.
-    if (data.Length > 0)
+    if (data.Length > 0) {
       data.CopyTo(image.AsSpan((int)((long)firstBlock * BlockSize)));
-    var tailStart = (long)firstBlock * BlockSize + data.Length;
-    var tailEnd = (long)(firstBlock + blocksNeeded) * BlockSize;
-    image.AsSpan((int)tailStart, (int)(tailEnd - tailStart)).Clear();
+      var tailStart = (long)firstBlock * BlockSize + data.Length;
+      var tailEnd = (long)(firstBlock + blocksNeeded) * BlockSize;
+      image.AsSpan((int)tailStart, (int)(tailEnd - tailStart)).Clear();
+    }
 
     // 4. Write the file dinode (xtree root with one inline xad).
     var dinodeOff = ctx.FsitOffset + (long)newIno * InodeSize;
@@ -227,8 +229,12 @@ internal static class JfsMutator {
     // Remove the entry from the parent directory's dtree.
     RemoveEntryFromDirectory(ctx, parentIno, leafName);
 
-    // Update parent mtime/ctime.
+    // Update parent mtime/ctime; a removed folder no longer links to it with its "..".
     var parentDinodeOff = (int)ctx.FsitOffset + parentIno * InodeSize;
+    if ((entryMode & 0xF000) == IfDir) {
+      var links = image.AsSpan(parentDinodeOff + 40);
+      BinaryPrimitives.WriteUInt32LittleEndian(links, BinaryPrimitives.ReadUInt32LittleEndian(links) - 1);
+    }
     UpdateInodeTimes(image, parentDinodeOff, ctx.WriteTimestamp);
   }
 
@@ -1118,7 +1124,7 @@ internal static class JfsMutator {
     data.Clear();
     var maxEntry = DiDataSize / 16;
     data[16] = 0x83;
-    BinaryPrimitives.WriteUInt16LittleEndian(data[18..], (ushort)(XtentryStart + 1));
+    BinaryPrimitives.WriteUInt16LittleEndian(data[18..], (ushort)(XtentryStart + (blockCount > 0 ? 1 : 0)));
     BinaryPrimitives.WriteUInt16LittleEndian(data[20..], (ushort)maxEntry);
     WritePxd(data[24..], 0, 0);
 
