@@ -251,6 +251,10 @@
     <EmbeddedResource Include="Jffs1\ReferenceVectors\*.gz;Jffs1\ReferenceVectors\*.manifest">
       <LogicalName>Jffs1Vectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Volumes the Linux JFS driver wrote; see Jfs/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Jfs\ReferenceVectors\*.gz;Jfs\ReferenceVectors\*.manifest">
+      <LogicalName>JfsVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="GameAssetCiphers\ReferenceVectors\*.ogg;GameAssetCiphers\ReferenceVectors\*.png;GameAssetCiphers\ReferenceVectors\*.jpg;GameAssetCiphers\ReferenceVectors\*.um3;GameAssetCiphers\ReferenceVectors\*.utage;GameAssetCiphers\ReferenceVectors\*.txt">
       <LogicalName>GameAssetCipherVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

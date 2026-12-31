@@ -13,9 +13,9 @@ namespace FileSystem.Jfs;
 /// inode's xtree root: each one is a length and a block address packed into
 /// eight bytes. Moving an extent is the copy plus that pair of words.</para>
 ///
-/// <para>The descriptor is found by the address it still names rather than by
-/// the file's name, so a file with several extents can be moved one extent at a
-/// time and two files sharing a leaf name cannot send the wrong one somewhere.</para>
+/// <para>The descriptor is found by the path of its file and the address it still
+/// names, so a file with several extents can be moved one extent at a time and two
+/// files sharing a leaf name cannot send the wrong one somewhere.</para>
 ///
 /// <para>The allocation map is not touched here. It records more than a bitmap
 /// — a free count per page and a tree of free-buddy exponents above it — so the
@@ -27,24 +27,20 @@ public sealed class JfsBlockMover : IFilesystemBlockMover {
   private int _blockSize;
   private long _firstDataByte;
   private int _usableBlocks;
+  private readonly HashSet<long> _moved = [];
 
   /// <summary>Reads the geometry and where file data may start.</summary>
+  /// <exception cref="NotSupportedException">Another tool wrote the volume, or it is not known to be whole.</exception>
   public void Init(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
+    this._moved.Clear();
 
     image.Position = 0;
     using var reader = new JfsReader(image);
     this._blockSize = reader.BlockSize;
-    if (this._blockSize <= 0)
-      throw new InvalidDataException("JFS: the superblock does not name a block size.");
-
-    var superblock = new byte[16];
-    image.Position = 0x8000;
-    image.ReadExactly(superblock);
-    var sizeInHardwareBlocks = (long)BinaryPrimitives.ReadUInt64LittleEndian(superblock.AsSpan(8));
-    var usable = sizeInHardwareBlocks / (this._blockSize / JfsWriter.SectorSize);
-    var volumeBlocks = image.Length / this._blockSize;
-    this._usableBlocks = (int)(usable > 0 && usable <= volumeBlocks ? usable : volumeBlocks);
+    if (reader.FindEditObstacle() is { } obstacle)
+      throw new NotSupportedException($"JFS: the volume was left unchanged: {obstacle}.");
+    this._usableBlocks = checked((int)reader.VolumeBlocks);
 
     var first = long.MaxValue;
     foreach (var entry in reader.Entries) {
@@ -87,6 +83,7 @@ public sealed class JfsBlockMover : IFilesystemBlockMover {
   /// </summary>
   public void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false) {
     if (length <= 0 || srcOffset == dstOffset) return;
+    if (this._blockSize == 0) this.Init(image);
 
     // Overlap-safe: a run shifted forward by less than its own length
     // overwrites its own tail, and copying that front to back reads bytes
@@ -110,18 +107,16 @@ public sealed class JfsBlockMover : IFilesystemBlockMover {
     var newBlock = newOffset / this._blockSize;
     if (oldOffset / this._blockSize == newBlock) return;
 
-    long descriptorOffset;
-    {
-      image.Position = 0;
-      using var reader = new JfsReader(image);
-      descriptorOffset = -1;
-      foreach (var entry in reader.Entries) {
-        if (entry.IsDirectory) continue;
+    // While a run is held outside the volume its descriptor still names the old place, where
+    // another run may lie by now. So the owner decides, and within one file the run that has
+    // not been moved yet.
+    var descriptorOffset = -1L;
+    image.Position = 0;
+    using (var reader = new JfsReader(image))
+      foreach (var entry in reader.Entries.Where(e => !e.IsDirectory && e.Name == fileName))
         foreach (var (offset, _, descriptor) in reader.EnumerateDataExtents(entry))
-          if (offset == oldOffset) { descriptorOffset = descriptor; break; }
-        if (descriptorOffset >= 0) break;
-      }
-    }
+          if (offset == oldOffset && (descriptorOffset < 0 || this._moved.Contains(descriptorOffset)))
+            descriptorOffset = descriptor;
 
     if (descriptorOffset < 0)
       throw new InvalidOperationException(
@@ -145,5 +140,6 @@ public sealed class JfsBlockMover : IFilesystemBlockMover {
     image.Position = descriptorOffset;
     image.Write(pxd);
     image.Flush();
+    this._moved.Add(descriptorOffset);
   }
 }

@@ -253,6 +253,13 @@ files of volumes with blocks other than 2048 bytes and the continued allocation 
 rest. Edits and defragmentation are refused on volumes this library did not write: they do not
 keep the bitmap up to date, and the rebuild kept neither links nor free space.
 
+JFS takes what is free from its block map, which is compared with everything the inodes own. As
+there are no checksums, a volume counts as damaged when the block map, the inode map, the folders
+and what each inode counts do not agree; such a volume is not wiped, nor is one that was not
+unmounted cleanly. Edits and defragmentation are refused on volumes this library did not write:
+they know only the places its own writer uses, and defragmentation left block maps `jfs_fsck`
+rejects. With more than about 30 MiB of files an edit lays the volume out again, for the same reason.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,

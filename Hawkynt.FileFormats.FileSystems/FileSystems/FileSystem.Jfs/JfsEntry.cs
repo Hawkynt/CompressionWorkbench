@@ -21,5 +21,5 @@ public sealed class JfsEntry {
   /// Gets or sets the last modified.
   /// </summary>
   public DateTime? LastModified { get; init; }
-  internal int InodeNumber { get; init; }
+  internal uint InodeNumber { get; init; }
 }
