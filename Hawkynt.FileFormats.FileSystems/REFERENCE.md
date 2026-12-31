@@ -15951,13 +15951,14 @@ Represents a nilfs 2 entry.
 | `Nilfs2Entry` | `Nilfs2Entry()` |  |
 | `Data` | `byte[] Data { get; init; }` | Gets or sets the data. |
 | `IsDirectory` | `bool IsDirectory { get; init; }` | Gets a value indicating whether is directory. |
+| `LastModified` | `DateTime? LastModified { get; init; }` | When the contents last changed, where the volume records it. |
 | `Name` | `string Name { get; init; }` | Gets or sets the name. |
 | `Offset` | `long Offset { get; init; }` | Where the entry's bytes live in the image, for entries the reader leaves in place rather than copying. -1 when `Data` carries them. |
 | `Size` | `long Size { get; init; }` | Gets or sets the size. |
 
 #### `Nilfs2FormatDescriptor`
 
-NILFS2 descriptor (continuous-snapshot log-structured filesystem, Linux mainline since 2.6.30). Magic 0x3434 sits at superblock+6 (file offset 1030). R/W scope. Create emits a spec-compliant superblock plus a writer-private compact directory at offset 2048 (the base checkpoint at cno=1). Add / Replace / Remove append a fresh log segment (an appended-segment magic header + cno + dirents + payload) at the tail of the volume and bump `s_last_cno` in the superblock — the only in-place edit, sanctioned by the NILFS2 spec for advancing the checkpoint pointer. Every byte of every prior segment stays byte-identical at its original offset, so the older state is byte-recoverable as a snapshot (continuous-snapshot semantic).Kernel-mountable. Create emits the full single-checkpoint log the Linux `nilfs2` driver needs to mount: a super root with the DAT / cpfile / sufile inodes (+ their CRC), a segment summary with the spec ss_sumsum / ss_datasum checksums, an ifile holding the root directory inode, a DAT (Disk Address Translation) table, and a flat root directory carrying the files. A real `mount -t nilfs2` mounts the image, lists the directory, and reads the files back (verified via the libguestfs appliance kernel). Subdirectories and files larger than a direct block map stay in the writer-private directory for the reader but are not materialised in the mountable tree; snapshots / multi-checkpoint chains remain out of scope. References: `https://nilfs.sourceforge.io/` — NILFS project home`https://www.kernel.org/doc/html/latest/filesystems/nilfs2.html` — kernel documentation`https://github.com/torvalds/linux/blob/master/include/uapi/linux/nilfs2_ondisk.h` — canonical on-disk structures`https://en.wikipedia.org/wiki/NILFS` — Wikipedia article
+NILFS2 descriptor (continuous-snapshot log-structured filesystem, Linux mainline since 2.6.30). Magic 0x3434 sits at superblock+6 (file offset 1030). The reader takes volumes of any NILFS2 driver, see `Nilfs2Reader`; edits are only made to volumes of this library.R/W scope. Create emits a spec-compliant superblock plus a writer-private compact directory at offset 2048 (the base checkpoint at cno=1). Add / Replace / Remove append a fresh log segment (an appended-segment magic header + cno + dirents + payload) at the tail of the volume and bump `s_last_cno` in the superblock — the only in-place edit, sanctioned by the NILFS2 spec for advancing the checkpoint pointer. Every byte of every prior segment stays byte-identical at its original offset, so the older state is byte-recoverable as a snapshot (continuous-snapshot semantic).Kernel-mountable. Create emits the full single-checkpoint log the Linux `nilfs2` driver needs to mount: a super root with the DAT / cpfile / sufile inodes (+ their CRC), a segment summary with the spec ss_sumsum / ss_datasum checksums, an ifile holding the root directory inode, a DAT (Disk Address Translation) table, and a flat root directory carrying the files. A real `mount -t nilfs2` mounts the image, lists the directory, and reads the files back (verified via the libguestfs appliance kernel). Subdirectories and files larger than a direct block map stay in the writer-private directory for the reader but are not materialised in the mountable tree; snapshots / multi-checkpoint chains remain out of scope. References: `https://nilfs.sourceforge.io/` — NILFS project home`https://www.kernel.org/doc/html/latest/filesystems/nilfs2.html` — kernel documentation`https://github.com/torvalds/linux/blob/master/include/uapi/linux/nilfs2_ondisk.h` — canonical on-disk structures`https://en.wikipedia.org/wiki/NILFS` — Wikipedia article
 
 Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `IFormatOptionsSchema`, `ILayoutOptimizable`, `IWipeEmpty`.
 
@@ -15982,13 +15983,14 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Emits a self-contained NILFS2 image (valid superblock + base private directory at cno=1). Round-trips through this descriptor's reader and serves as the substrate for in-place Add / Replace / Remove via `Nilfs2InPlaceModifier`. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
 | `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Performs the defragment operation. |
-| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Superblocks, the kernel log, the private directory and every appended segment's header are metadata; each live payload is the file that owns it. Superseded and tombstoned payloads are claimed by nothing, so a wipe reclaims exactly the bytes a segment cleaner would. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Superblocks, the kernel log, the private directory and every appended segment's header are metadata; each live payload is the file that owns it. On a volume of another driver everything the segments in use hold is claimed, earlier checkpoints included. Superseded and tombstoned payloads are claimed by nothing, so a wipe reclaims exactly the bytes a segment cleaner would. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file and folder that can be read whole, then names what is damaged or not supported. A link is written as a file that holds its target. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `PatchInPlace` | `void PatchInPlace(Stream image, LayoutPatch patch)` |  |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
 | `Remove` | `void Remove(Stream archive, string[] entryNames)` | Appends a tombstone dirent for each named entry in a fresh log segment and bumps `s_last_cno`. The reader's cno-merge drops the entry from the listing; the original data blocks stay byte-identical at their original offsets and remain addressable as a snapshot of the pre-Remove state. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` |  |
+| `Shrink` | `void Shrink(Stream input, Stream output)` | Rebuilds a volume of this library as small as its files allow. Any other is passed on as it is, because the writer knows neither links nor snapshots. |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zero-fills what no file and no checkpoint has a claim to. A volume that is damaged is refused: there the count of what is in use may be wrong. |
 
 #### `Nilfs2InPlaceModifier`
 
@@ -16002,7 +16004,7 @@ True in-place modifier for NILFS2 images emitted by `Nilfs2Writer`. Implements t
 
 #### `Nilfs2Reader`
 
-Reads NILFS2 superblock metadata (Linux's continuous-snapshot log-structured filesystem, mainline since 2.6.30). Full file traversal would require walking the DAT (Disk Address Translation) B-tree and replaying log segments — multi-week work. This reader surfaces the parsed superblock + checkpoint anchor as a structured metadata bundle plus the raw image, matching the pattern used by other research/proprietary read-only FSes in this project. Superblock layout (selected, little-endian, sits at file offset 1024): 0x00 u32 s_rev_level 0x04 u16 s_minor_rev_level 0x06 u16 s_magic (must be 0x3434 = NILFS_SUPER_MAGIC) 0x08 u16 s_bytes 0x0A u16 s_flags 0x0C u32 s_crc_seed 0x10 u32 s_sum 0x14 u32 s_log_block_size 0x18 u64 s_nsegments 0x20 u64 s_dev_size 0x28 u64 s_first_data_block 0x30 u32 s_blocks_per_segment 0x34 u32 s_r_segments_percentage 0x38 u64 s_last_cno (last checkpoint number) 0x40 u64 s_last_pseg (last partial segment) ...
+Reads NILFS2 volumes as Linux and `Nilfs2Writer` make them: the files and folders of the newest checkpoint, with holes and links.
 
 Implements `IDisposable`.
 
@@ -16030,7 +16032,7 @@ Implements `IDisposable`.
 | `ValidSuperblock` | `bool ValidSuperblock { get; }` | Gets a value indicating whether valid superblock. |
 | `VolumeLabel` | `string VolumeLabel { get; }` | Gets or sets the volume label. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `ExtractTo` | `long ExtractTo(Nilfs2Entry entry, Stream destination)` | Writes `entry`'s bytes into `destination`. |
+| `ExtractTo` | `long ExtractTo(Nilfs2Entry entry, Stream destination)` | Writes `entry`'s bytes into `destination`; a link is its target. |
 | `Extract` | `byte[] Extract(Nilfs2Entry entry)` | Decodes the supplied input. |
 
 #### `Nilfs2Superblock`

@@ -306,11 +306,10 @@ public sealed class Nilfs2Writer {
     // of gigabytes for a file of a few.
     var spare = Math.Max(MinSpareBytes, SpareSegments * segBytes);
     var minImageBytes = Math.Max(spare, payloadBase + payloadBytes + tailReserve + spare / 2);
-    // Round up to a whole number of segments so s_nsegments * blocks_per_segment
-    // describes the device exactly.
+    // A whole number of segments. The last of them is not offered to the driver, because the second
+    // superblock lies there: Linux leaves that one alone for good when a segment covers it.
     var imageBytes = ((minImageBytes + segBytes - 1) / segBytes) * segBytes;
-    var totalBlocks = (ulong)(imageBytes / blockSize);
-    var nSegments = Math.Max(1ul, totalBlocks / (ulong)segBlocks);
+    var nSegments = (ulong)Math.Max(1, (imageBytes - tailReserve) / segBytes);
 
     // ── metadata prefix: private directory + kernel log + primary superblock ──
     var head = new SparseBlockImage(blockSize, payloadBase);

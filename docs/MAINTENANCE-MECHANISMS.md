@@ -260,6 +260,14 @@ unmounted cleanly. Edits and defragmentation are refused on volumes this library
 they know only the places its own writer uses, and defragmentation left block maps `jfs_fsck`
 rejects. With more than about 30 MiB of files an edit lays the volume out again, for the same reason.
 
+NILFS2 takes what is in use from the usage counts of its segments, so earlier checkpoints and
+snapshots survive a wipe. No block is used before the checksum of the log it lies in was checked.
+A volume with a damaged log is not wiped, nor is one that holds data flushed after its newest
+checkpoint; before, Linux could not mount some of its own volumes any more after `wipe-empty`.
+Edits and defragmentation are refused on those volumes and on own ones that Linux has written to:
+they know only the directory of this library. Linux does not see such an edit, and one that adds
+more than a few KiB keeps it from mounting the volume.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,

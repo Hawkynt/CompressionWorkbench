@@ -30,6 +30,7 @@ public sealed class Nilfs2BlockMover : IFilesystemBlockMover {
   /// <summary>Reads the base segment once and notes which field names each payload.</summary>
   public void Init(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
+    Nilfs2FormatDescriptor.RequireOwnVolume(image);
     this._layout = Nilfs2Layout.Read(image);
     if (this._layout == null)
       throw new InvalidDataException("Nilfs2: the volume is not one this reads.");

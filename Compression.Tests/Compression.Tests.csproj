@@ -248,6 +248,10 @@
     <EmbeddedResource Include="Codecs\Nes2a03\ReferenceVectors\*.nsf;Codecs\Nes2a03\ReferenceVectors\*.tsv;Codecs\Nes2a03\ReferenceVectors\*.spec">
       <LogicalName>FdsVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Volumes the Linux NILFS2 driver wrote; see Nilfs2/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Nilfs2\ReferenceVectors\*.gz;Nilfs2\ReferenceVectors\*.manifest">
+      <LogicalName>Nilfs2Vectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Jffs1\ReferenceVectors\*.gz;Jffs1\ReferenceVectors\*.manifest">
       <LogicalName>Jffs1Vectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
