@@ -91,12 +91,31 @@ public static class Nilfs2Superblock {
   /// </summary>
   public static uint Crc32Le(uint seed, ReadOnlySpan<byte> data) {
     var crc = seed;
-    foreach (var b in data) {
-      crc ^= b;
-      for (var k = 0; k < 8; ++k)
-        crc = (crc >> 1) ^ (0xEDB88320u & (uint)(-(int)(crc & 1)));
+    var tables = CrcTables;
+    for (; data.Length >= 8; data = data[8..]) {
+      var low = BinaryPrimitives.ReadUInt32LittleEndian(data) ^ crc;
+      var high = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+      crc = tables[7 * 256 + (int)(low & 255)] ^ tables[6 * 256 + (int)(low >> 8 & 255)] ^ tables[5 * 256 + (int)(low >> 16 & 255)] ^ tables[4 * 256 + (int)(low >> 24)]
+        ^ tables[3 * 256 + (int)(high & 255)] ^ tables[2 * 256 + (int)(high >> 8 & 255)] ^ tables[256 + (int)(high >> 16 & 255)] ^ tables[(int)(high >> 24)];
     }
+    foreach (var b in data) crc = crc >> 8 ^ tables[(int)((crc ^ b) & 255)];
     return crc;
+  }
+
+  /// <summary>What a byte adds to the checksum when up to seven more follow it in the same step.</summary>
+  private static readonly uint[] CrcTables = BuildCrcTables();
+
+  private static uint[] BuildCrcTables() {
+    var tables = new uint[8 * 256];
+    for (var i = 0; i < tables.Length; ++i) {
+      var crc = i < 256 ? (uint)i : tables[i - 256];
+      if (i < 256)
+        for (var bit = 0; bit < 8; ++bit) crc = crc >> 1 ^ (0xEDB88320u & (uint)-(int)(crc & 1));
+      else
+        crc = crc >> 8 ^ tables[(int)(crc & 255)];
+      tables[i] = crc;
+    }
+    return tables;
   }
 
   /// <summary>

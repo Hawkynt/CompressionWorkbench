@@ -75,7 +75,8 @@ public class Nilfs2Tests {
     Directory.CreateDirectory(tmp);
     try {
       ms.Position = 0;
-      d.Extract(ms, tmp, null, null);
+      // There is nothing behind the superblock, so its description is all there is.
+      Assert.Throws<InvalidDataException>(() => d.Extract(ms, tmp, null, null));
       Assert.That(File.Exists(Path.Combine(tmp, "metadata.ini")), Is.True);
       var meta = File.ReadAllText(Path.Combine(tmp, "metadata.ini"));
       Assert.That(meta, Does.Contain("format=NILFS2"));

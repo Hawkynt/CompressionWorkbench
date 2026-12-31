@@ -7,32 +7,17 @@ using System.Text;
 namespace FileSystem.Nilfs2;
 
 /// <summary>
-/// Reads NILFS2 superblock metadata (Linux's continuous-snapshot
-/// log-structured filesystem, mainline since 2.6.30). Full file
-/// traversal would require walking the DAT (Disk Address Translation)
-/// B-tree and replaying log segments — multi-week work. This reader
-/// surfaces the parsed superblock + checkpoint anchor as a structured
-/// metadata bundle plus the raw image, matching the pattern used by
-/// other research/proprietary read-only FSes in this project.
-///
-/// Superblock layout (selected, little-endian, sits at file offset 1024):
-///   0x00 u32 s_rev_level
-///   0x04 u16 s_minor_rev_level
-///   0x06 u16 s_magic       (must be 0x3434 = NILFS_SUPER_MAGIC)
-///   0x08 u16 s_bytes
-///   0x0A u16 s_flags
-///   0x0C u32 s_crc_seed
-///   0x10 u32 s_sum
-///   0x14 u32 s_log_block_size
-///   0x18 u64 s_nsegments
-///   0x20 u64 s_dev_size
-///   0x28 u64 s_first_data_block
-///   0x30 u32 s_blocks_per_segment
-///   0x34 u32 s_r_segments_percentage
-///   0x38 u64 s_last_cno     (last checkpoint number)
-///   0x40 u64 s_last_pseg    (last partial segment)
-///   ...
+/// Reads NILFS2 volumes as Linux and <see cref="Nilfs2Writer"/> make them: the files and folders of
+/// the newest checkpoint, with holes and links.
 /// </summary>
+/// <remarks>
+/// <para>A volume of this library also has a directory of its own, behind the superblock. It is
+/// what later edits add to, and it is read for as long as no other driver has written to the
+/// volume. Such a volume lists the image, its superblock and a description of it beside the files;
+/// so does one whose files cannot be found.</para>
+/// <para>Every log of a volume has a checksum. <see cref="Verify"/> checks them all, and nothing is
+/// taken from one that is damaged.</para>
+/// </remarks>
 public sealed class Nilfs2Reader : IDisposable {
   private readonly ImageAccessor _img;
   private readonly long _len;
@@ -153,6 +138,25 @@ public sealed class Nilfs2Reader : IDisposable {
   /// </summary>
   public IReadOnlyList<(long Offset, long Length, string Name)> LogFileRegions => this._logFiles;
 
+  private Nilfs2Volume? _volume;
+  private readonly Dictionary<ulong, List<string>> _names = [];
+  private readonly Dictionary<ulong, string> _problems = [];
+  private (ulong Inode, List<Nilfs2Run> Runs) _lastRuns;
+  private string? _damage;
+  private bool _hasAppendedSegments, _isVerified;
+
+  /// <summary>Whether the directory of this library is what tells the files of the volume.</summary>
+  internal bool IsOwnVolume { get; private set; }
+
+  /// <summary>Whether the files were found through the log.</summary>
+  internal bool IsLinuxVolume => !this.IsOwnVolume && this._volume != null;
+
+  /// <summary>The first thing found to be wrong with the volume, or null. Complete after <see cref="Verify"/>.</summary>
+  internal string? Damage => this._damage ?? (this.IsOwnVolume && this._hasAppendedSegments ? null : this._volume?.Damage);
+
+  /// <summary>What of a sound volume cannot be read or judged, or null.</summary>
+  internal string? Unsupported { get; private set; }
+
   private void Parse() {
     if (_len < SuperblockOffset + 0x80)
       throw new InvalidDataException("Nilfs2: image too small for superblock.");
@@ -189,6 +193,25 @@ public sealed class Nilfs2Reader : IDisposable {
     this.VolumeLabel      = chosen.VolumeLabel;
     this.SuperblockSource = source;
 
+    try {
+      this._volume = new(this._img);
+    } catch (InvalidDataException e) {
+      this._damage = e.Message;
+    } catch (NotSupportedException e) {
+      this.Unsupported = e.Message;
+    }
+    var isOwn = this._len >= Nilfs2Writer.SegmentStart + Nilfs2Writer.PrivateHeaderBytes
+      && this._img.Read(Nilfs2Writer.SegmentStart, Nilfs2Writer.WriterMagic.Length).AsSpan().SequenceEqual(Nilfs2Writer.WriterMagic);
+    // Another driver knows nothing of the directory of this library: from its first checkpoint on
+    // only the log is right. The writer leaves the count of mounts at zero.
+    isOwn &= this._volume == null ? chosen.MountCount == 0 : this._volume is { Checkpoint: 1, HasFlushedData: false };
+    if (this._volume is { } volume && !isOwn) {
+      foreach (var (entry, _) in this.ReadFolders(volume)) this._entries.Add(entry);
+      if (volume.HasUnfinishedLog) this.Unsupported = "the last log is not whole, because a crash cut it short or it is damaged; the changes in it are left out";
+      return;
+    }
+    this.IsOwnVolume = isOwn;
+
     // Build the always-present surface entries: full image + parsed metadata + raw superblock
     var meta = BuildMetadata();
     var sbBytes = _img.Read(SuperblockOffset, (int)Math.Min(SuperblockSize, _len - SuperblockOffset));
@@ -203,8 +226,13 @@ public sealed class Nilfs2Reader : IDisposable {
     // drop the entry from the listing — matches the NILFS2 spec semantic of
     // walking the segment chain and surfacing the latest checkpoint state.
     var versions = new Dictionary<string, Record>(StringComparer.Ordinal);
-    var payloadEnd = TryParseWriterDirectory(versions);
+    var payloadEnd = isOwn ? TryParseWriterDirectory(versions) : -1;
     if (payloadEnd >= 0) ParseAppendedSegments(versions, payloadEnd);
+    // An edit leaves the log behind and the superblock without a right checksum, so then only this
+    // library's own directory counts.
+    if (isOwn && (this._hasAppendedSegments || chosen.LastPseg == 0)) this._damage = null;
+    if (isOwn && payloadEnd < 0) this._damage ??= "the directory is damaged";
+    if (isOwn && this._len < (long)Math.Min(this.DevSize, long.MaxValue)) this._damage ??= "the image is shorter than its volume";
 
     // The kernel checkpoint carries its own copy of every embedded file, so the
     // log is mapped block by block rather than claimed wholesale. If it cannot
@@ -265,14 +293,20 @@ public sealed class Nilfs2Reader : IDisposable {
     while (cursor + 4 <= dir.Length) {
       var nameLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(dir.AsSpan(cursor));
       cursor += 4;
-      if (nameLen <= 0 || cursor + nameLen + 16 > dir.Length) break;
+      if (nameLen <= 0 || cursor + nameLen + 16 > dir.Length) {
+        this._damage ??= "the directory is damaged";
+        break;
+      }
       var name = Encoding.UTF8.GetString(dir.AsSpan(cursor, nameLen));
       cursor += nameLen;
       var off = BinaryPrimitives.ReadInt64LittleEndian(dir.AsSpan(cursor));
       cursor += 8;
       var size = BinaryPrimitives.ReadInt64LittleEndian(dir.AsSpan(cursor));
       cursor += 8;
-      if (size < 0 || off < 0 || payloadBase + off + size > _len) break;
+      if (size < 0 || off < 0 || payloadBase + off + size > _len) {
+        this._damage ??= $"'{name}' lies past the end of the image";
+        break;
+      }
       // Base writer directory is the cno=1 checkpoint; later appended segments
       // can supersede with higher cno.
       versions[name] = new Record(Cno: 1ul, Tombstone: false, Offset: payloadBase + off, Size: size);
@@ -345,6 +379,7 @@ public sealed class Nilfs2Reader : IDisposable {
       // This segment's header and directory are structure; its payload bytes
       // are claimed by whichever records are still live.
       this._metadata.Add((p, payloadStart - p));
+      this._hasAppendedSegments = true;
       // Advance past this segment.
       p = payloadStart + consumedPayload;
     }
@@ -354,7 +389,7 @@ public sealed class Nilfs2Reader : IDisposable {
   private readonly record struct ParsedSb(
     ushort Magic, uint RevLevel, ushort SBytes, uint CrcSeed, uint StoredSum,
     bool ChecksumValid, uint LogBlockSize, ulong NumSegments, ulong DevSize,
-    uint BlocksPerSegment, ulong LastCno, ulong LastPseg, ushort State, string Uuid, string VolumeLabel);
+    uint BlocksPerSegment, ulong LastCno, ulong LastPseg, ushort MountCount, string Uuid, string VolumeLabel);
 
   /// <summary>
   /// Decodes the superblock at <paramref name="offset"/>, validating magic and
@@ -394,7 +429,7 @@ public sealed class Nilfs2Reader : IDisposable {
       BinaryPrimitives.ReadUInt32LittleEndian(sb[0x30..]),
       BinaryPrimitives.ReadUInt64LittleEndian(sb[0x38..]),
       sb.Length >= 0x48 ? BinaryPrimitives.ReadUInt64LittleEndian(sb[0x40..]) : 0ul,
-      sb.Length >= 0x76 ? BinaryPrimitives.ReadUInt16LittleEndian(sb[0x74..]) : (ushort)0,
+      sb.Length >= 0x76 ? BinaryPrimitives.ReadUInt16LittleEndian(sb[0x70..]) : (ushort)0,
       uuid, label);
   }
 
@@ -535,8 +570,162 @@ public sealed class Nilfs2Reader : IDisposable {
     bldr.Append(CultureInfo.InvariantCulture, $"superblock_source={this.SuperblockSource}\n");
     bldr.Append(CultureInfo.InvariantCulture, $"uuid={this.Uuid}\n");
     bldr.Append(CultureInfo.InvariantCulture, $"volume_label={this.VolumeLabel}\n");
-    bldr.Append("note=DAT/segment B-tree traversal not implemented (file listing via writer-private directory only).\n");
     return Encoding.UTF8.GetBytes(bldr.ToString());
+  }
+
+  // ── the files the log leads to ─────────────────────────────────────────
+
+  /// <summary>Walks the folders of the newest checkpoint; what cannot be read is noted.</summary>
+  private List<(Nilfs2Entry Entry, Nilfs2Inode? Inode)> ReadFolders(Nilfs2Volume volume) {
+    var found = new List<(Nilfs2Entry, Nilfs2Inode?)>();
+    var pending = new Stack<(string Path, ulong Inode)>();
+    var folders = new HashSet<ulong>();
+    void Open(Nilfs2Inode folder, string path) {
+      folders.Add(folder.Number);
+      var names = volume.ReadFolder(folder, path);
+      for (var i = names.Count - 1; i >= 0; --i) pending.Push((path.Length == 0 ? names[i].Name : $"{path}/{names[i].Name}", names[i].Inode));
+    }
+
+    this._names.Clear();
+    try {
+      var root = volume.ReadInode(Nilfs2Volume.RootInode);
+      if (!root.IsFolder) throw new InvalidDataException("it is not a folder");
+      Open(root, "");
+    } catch (InvalidDataException e) {
+      volume.Note($"the root folder is damaged: {e.Message}");
+    }
+    while (pending.TryPop(out var name)) {
+      if (!this._names.TryGetValue(name.Inode, out var names)) this._names.Add(name.Inode, names = []);
+      names.Add(name.Path);
+      Nilfs2Inode inode;
+      try {
+        inode = volume.ReadInode(name.Inode);
+        if (inode.Size < 0) throw new InvalidDataException("it has an impossible length");
+      } catch (InvalidDataException e) {
+        volume.Note($"'{name.Path}': {e.Message}");
+        this._problems.TryAdd(name.Inode, e.Message);
+        found.Add((new() { Name = name.Path, Inode = name.Inode }, null));
+        continue;
+      }
+      if (folders.Contains(name.Inode)) {
+        volume.Note($"the folder '{name.Path}' has more than one name");
+        continue;
+      }
+      found.Add((new() {
+        Name = name.Path,
+        Size = inode.HasContent ? inode.Size : 0,
+        IsDirectory = inode.IsFolder,
+        Inode = name.Inode,
+        LastModified = inode.Modified is > 0 and < 253_402_300_800 ? DateTimeOffset.FromUnixTimeSeconds(inode.Modified).UtcDateTime : null,
+      }, inode));
+      if (inode.IsFolder) Open(inode, name.Path);
+    }
+    return found;
+  }
+
+  /// <summary>Throws when a file cannot be read as it was written.</summary>
+  /// <exception cref="InvalidDataException">It is damaged.</exception>
+  internal void EnsureReadable(Nilfs2Entry entry) => this.Runs(entry);
+
+  /// <summary>The blocks of a file, each in a part of the log that is whole.</summary>
+  private List<Nilfs2Run> Runs(Nilfs2Entry entry) {
+    if (entry.Inode == 0 || entry.IsDirectory) return [];
+    if (this._lastRuns.Inode == entry.Inode) return this._lastRuns.Runs;
+    try {
+      if (this._problems.TryGetValue(entry.Inode, out var problem)) throw new InvalidDataException(problem);
+      var inode = this._volume!.ReadInode(entry.Inode);
+      var runs = inode.HasContent ? this._volume.Runs(inode) : [];
+      foreach (var run in runs) this._volume.RequireSound(run);
+      this._lastRuns = (entry.Inode, runs);
+      return runs;
+    } catch (InvalidDataException e) {
+      throw new InvalidDataException($"NILFS2: '{entry.Name}' is damaged: {e.Message}.", e);
+    }
+  }
+
+  /// <summary>Checks every log of the volume, and the files of this library against their copy in it.</summary>
+  internal void Verify() {
+    if (this._isVerified) return;
+    this._isVerified = true;
+    if (this._volume is not { } volume || this.IsOwnVolume && this._hasAppendedSegments) return;
+    try {
+      volume.VerifyLogs();
+    } catch (InvalidDataException e) {
+      volume.Note($"the usage of the segments is damaged: {e.Message}");
+    }
+    if (!this.IsOwnVolume || this.Damage != null) return;
+
+    var copies = new Dictionary<string, Nilfs2Entry>(StringComparer.Ordinal);
+    foreach (var (entry, inode) in this.ReadFolders(volume))
+      if (inode is { HasContent: true }) copies[entry.Name] = entry; // of two files with one name the last counts
+    foreach (var entry in this._entries) {
+      if (entry.Data.Length > 0 || !copies.TryGetValue(entry.Name.Trim('/'), out var copy)) continue;
+      if (copy.Size != entry.Size || !this.IsSame(entry, copy)) this._damage ??= $"'{entry.Name}' differs from its copy in the log";
+    }
+  }
+
+  private bool IsSame(Nilfs2Entry entry, Nilfs2Entry copy) {
+    const int Piece = 1 << 16;
+    var blockSize = this._volume!.BlockSize;
+    var compared = 0L;
+    foreach (var run in this.Runs(copy)) {
+      if (run.Logical * blockSize != compared) return false; // the writer leaves no holes
+      for (var end = Math.Min((run.Logical + run.Count) * blockSize, entry.Size); compared < end;) {
+        var length = (int)Math.Min(Piece, end - compared);
+        var place = (run.Physical - run.Logical) * blockSize + compared;
+        if (!this._img.Read(entry.Offset + compared, length).AsSpan().SequenceEqual(this._img.Read(place, length))) return false;
+        compared += length;
+      }
+    }
+    return compared == entry.Size;
+  }
+
+  /// <summary>Why the unused space cannot be told from the rest, or null.</summary>
+  internal string? FindWipeObstacle() {
+    this.Verify();
+    if (this.Damage is { } damage) return $"it is damaged: {damage}";
+    if (this.Unsupported is { } unsupported) return unsupported;
+    if (this.IsOwnVolume) return null;
+    return this._volume!.HasFlushedData ? "it was not unmounted, and files hold data that is newer than its last checkpoint" : null;
+  }
+
+  /// <summary>What lies where on a volume another driver wrote: files, and everything else in use.</summary>
+  internal List<Compression.Registry.DefragBlockInfo> Layout() {
+    var volume = this._volume!;
+    var files = new List<(long Offset, long Length, string Name)>();
+    foreach (var entry in this._entries) {
+      if (this._names[entry.Inode][0] != entry.Name) continue;
+      foreach (var run in this.Runs(entry)) files.Add((run.Physical * volume.BlockSize, run.Count * volume.BlockSize, entry.Name));
+    }
+    files.Sort();
+    var layout = new List<Compression.Registry.DefragBlockInfo>();
+    var next = 0;
+    foreach (var (offset, length) in volume.UsedParts()) {
+      var (at, end) = (offset, offset + length);
+      void Reserve(long until) {
+        if (until > at) layout.Add(new(at, until - at, Compression.Registry.DefragBlockKind.MetadataReserved));
+      }
+      for (; next < files.Count && files[next].Offset < end; ++next) {
+        Reserve(files[next].Offset);
+        layout.Add(new(files[next].Offset, files[next].Length, Compression.Registry.DefragBlockKind.Used, files[next].Name));
+        at = files[next].Offset + files[next].Length;
+      }
+      Reserve(end);
+    }
+    return layout;
+  }
+
+  /// <summary>Zeros; in a file they take no space where the host can leave them out.</summary>
+  private static void WriteHole(Stream destination, long length) {
+    if (length <= 0) return;
+    if (destination is FileStream file && file.Position == file.Length) {
+      file.SetLength(file.Position + length);
+      file.Seek(0, SeekOrigin.End);
+      return;
+    }
+    var zeros = new byte[(int)Math.Min(length, 81920)];
+    for (; length > 0; length -= zeros.Length)
+      destination.Write(zeros, 0, (int)Math.Min(length, zeros.Length));
   }
 
   /// <summary>
@@ -544,17 +733,34 @@ public sealed class Nilfs2Reader : IDisposable {
   /// </summary>
   public byte[] Extract(Nilfs2Entry entry) {
     ArgumentNullException.ThrowIfNull(entry);
-    if (entry.Offset < 0) return entry.Data;
+    if (entry.Offset < 0 && entry.Inode == 0) return entry.Data;
     if (entry.Size > Array.MaxLength)
       throw new IOException(
         $"Nilfs2: '{entry.Name}' is {entry.Size:N0} bytes, past the array limit; use ExtractTo.");
-    return _img.Read(entry.Offset, (int)entry.Size);
+    if (entry.Inode == 0) return _img.Read(entry.Offset, (int)entry.Size);
+    using var contents = new MemoryStream();
+    this.ExtractTo(entry, contents);
+    return contents.ToArray();
   }
 
-  /// <summary>Writes <paramref name="entry" />'s bytes into <paramref name="destination" />.</summary>
+  /// <summary>Writes <paramref name="entry" />'s bytes into <paramref name="destination" />; a link is its target.</summary>
   public long ExtractTo(Nilfs2Entry entry, Stream destination) {
     ArgumentNullException.ThrowIfNull(entry);
     ArgumentNullException.ThrowIfNull(destination);
+    if (entry.Inode != 0) {
+      var written = 0L;
+      var blockSize = this._volume!.BlockSize;
+      foreach (var run in this.Runs(entry)) {
+        var start = run.Logical * blockSize;
+        if (start >= entry.Size) break;
+        WriteHole(destination, start - written);
+        var length = Math.Min(run.Count * blockSize, entry.Size - start);
+        this._volume.CopyTo(run.Physical, length, destination);
+        written = start + length;
+      }
+      WriteHole(destination, entry.Size - written);
+      return entry.Size;
+    }
     if (entry.Offset < 0) {
       destination.Write(entry.Data);
       return entry.Data.Length;

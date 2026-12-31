@@ -1,0 +1,7 @@
+dir 0 folder
+dir 0 folder/deep
+7f8b1dfc466b6249f06cbe55c9174df2578e7754da793fded244ef5cba2a38f1 8 folder/changed.txt
+1ebf81d6631f26923dcbcec27bb2d896835751f52deb3eb9a55b392860f3d562 60000 folder/deep/data.bin
+78051faade059d70866df6a3fb83ef348721fd74a87e93ef95c493f87d0d236b 5 kept.txt
+d1d8992236aeedcba83a9f2376ea96f030143680df8c4fd3e9332224f0cfefa9 100001 noise.bin
+link folder/changed.txt link

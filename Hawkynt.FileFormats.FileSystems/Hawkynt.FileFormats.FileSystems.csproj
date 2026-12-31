@@ -25,6 +25,8 @@
           Pack="true" PackagePath="notices/Chfs/" />
     <None Update="FileSystems\FileSystem.Lfs\THIRD-PARTY-NOTICE.Lfs.txt"
           Pack="true" PackagePath="notices/Lfs/" />
+    <None Update="FileSystems\FileSystem.Nilfs2\THIRD-PARTY-NOTICE.NetBSD.txt"
+          Pack="true" PackagePath="notices/Nilfs2/" />
     <None Update="FileFormats\FileFormat.PartImage\THIRD-PARTY-NOTICE.imagebackup.txt"
           Pack="true" PackagePath="notices/PartImage/" />
     <None Update="FileFormats\FileFormat.BitLocker\THIRD-PARTY-NOTICE.cryptsetup.txt"

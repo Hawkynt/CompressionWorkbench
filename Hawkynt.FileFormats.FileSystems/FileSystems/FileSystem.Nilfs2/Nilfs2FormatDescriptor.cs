@@ -8,6 +8,9 @@ namespace FileSystem.Nilfs2;
 /// NILFS2 descriptor (continuous-snapshot log-structured filesystem, Linux mainline
 /// since 2.6.30). Magic 0x3434 sits at superblock+6 (file offset 1030).
 ///
+/// <para>The reader takes volumes of any NILFS2 driver, see <see cref="Nilfs2Reader"/>; edits are
+/// only made to volumes of this library.</para>
+///
 /// <para><b>R/W scope.</b> Create emits a spec-compliant superblock plus a
 /// writer-private compact directory at offset 2048 (the base checkpoint at
 /// cno=1). Add / Replace / Remove append a fresh log segment (an appended-segment magic
@@ -111,7 +114,7 @@ public sealed class Nilfs2FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   /// <summary>
   /// Gets the description.
   /// </summary>
-  public string Description => "NILFS2 continuous-snapshot log-structured filesystem — Create emits a kernel-mountable single-checkpoint image: a byte-accurate, CRC-valid superblock pair (primary at 1024 + backup before EOF, s_bytes=280, crc32_le-sealed s_sum, label at +0xA8) plus the full log (super root with DAT/cpfile/sufile inodes + CRC, segment summary with ss_sumsum/ss_datasum, ifile holding the root-dir inode, DAT table, flat root directory with the files). The real nilfs2 kernel driver mounts it and reads the files back (verified via the libguestfs appliance). Add/Replace/Remove append a fresh log segment at the tail and bump s_last_cno (spec-sanctioned in-place edit); prior segments stay byte-identical (continuous-snapshot invariant). The reader validates real mkfs.nilfs2 superblocks (checksum + dual-SB selection). Subdirectories / large files and multi-checkpoint snapshots remain out of scope.";
+  public string Description => "NILFS2 continuous-snapshot log-structured filesystem — Create emits a kernel-mountable single-checkpoint image: a byte-accurate, CRC-valid superblock pair (primary at 1024 + backup before EOF, s_bytes=280, crc32_le-sealed s_sum, label at +0xA8) plus the full log (super root with DAT/cpfile/sufile inodes + CRC, segment summary with ss_sumsum/ss_datasum, ifile holding the root-dir inode, DAT table, flat root directory with the files). The real nilfs2 kernel driver mounts it and reads the files back (verified via the libguestfs appliance). Add/Replace/Remove append a fresh log segment at the tail and bump s_last_cno; prior segments stay byte-identical, but Linux does not see such an edit, and a larger one keeps it from mounting the volume. Volumes that Linux wrote are read from their newest checkpoint, every log checked; they are not edited, and snapshots are kept but not listed.";
 
   /// <summary>
   /// Lists the entries in the supplied container.
@@ -119,22 +122,45 @@ public sealed class Nilfs2FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   public List<ArchiveEntryInfo> List(Stream stream, string? password) {
     var r = new Nilfs2Reader(stream);
     return r.Entries.Select((e, i) => new ArchiveEntryInfo(
-      i, e.Name, e.Size, e.Size, "Stored", e.IsDirectory, false, null)).ToList();
+      i, e.Name, e.Size, e.Size, "Stored", e.IsDirectory, false, e.LastModified)).ToList();
   }
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every file and folder that can be read whole, then names what is damaged or not
+  /// supported. A link is written as a file that holds its target.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     using var r = new Nilfs2Reader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      var target = Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-      using var output = File.Create(target);
+    r.Verify();
+    var selected = files == null ? r.Entries : r.Entries.Where(e => MatchesFilter(e.Name, files)).ToList();
+    InvalidDataException? damaged = null;
+    var damagedCount = 0;
+    foreach (var e in selected) {
+      if (e.IsDirectory) {
+        CreateEntryDirectory(outputDir, e.Name);
+        continue;
+      }
+      try {
+        r.EnsureReadable(e);
+      } catch (InvalidDataException ex) {
+        damaged ??= ex;
+        ++damagedCount;
+        continue;
+      }
+      using var output = CreateEntryFile(outputDir, e.Name);
       r.ExtractTo(e, output);
     }
+
+    // Somebody who asked for some files only hears of the rest of the volume when it may be
+    // the reason that one of them was not found.
+    var concernsTree = files == null || selected.Count == 0;
+    var missing = damagedCount == 1 ? "1 listed file was" : $"{damagedCount} listed files were";
+    if (concernsTree && r.Damage is { } damage)
+      throw new InvalidDataException($"NILFS2: the volume is damaged: {damage}. {missing} not written.", damaged);
+    if (damaged is not null)
+      throw new InvalidDataException($"{damaged.Message.TrimEnd('.')}. {missing} not written.", damaged);
+    if (concernsTree && r.Unsupported is { } unsupported)
+      throw new NotSupportedException($"NILFS2: {unsupported}.");
   }
 
   /// <summary>
@@ -189,6 +215,37 @@ public sealed class Nilfs2FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(inputs);
     Nilfs2InPlaceModifier.Add(archive, inputs);
+  }
+
+  /// <summary>
+  /// The editors, the block mover and the rebuild only know what <see cref="Nilfs2Writer"/> writes:
+  /// a directory of this library's own, no links, no holes, no earlier checkpoints.
+  /// </summary>
+  internal static void RequireOwnVolume(Stream image) {
+    var position = image.Position;
+    using (var reader = new Nilfs2Reader(image))
+      if (!reader.IsOwnVolume)
+        throw new NotSupportedException("NILFS2: the volume was left unchanged: only a volume that this library wrote, and no other driver has written to since, can be changed.");
+    image.Position = position;
+  }
+
+  /// <summary>
+  /// Rebuilds a volume of this library as small as its files allow. Any other is passed on as it
+  /// is, because the writer knows neither links nor snapshots.
+  /// </summary>
+  public void Shrink(Stream input, Stream output) {
+    ArgumentNullException.ThrowIfNull(input);
+    ArgumentNullException.ThrowIfNull(output);
+    try {
+      RequireOwnVolume(input);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+      input.Position = 0;
+      output.Position = 0;
+      output.SetLength(0);
+      input.CopyTo(output);
+      return;
+    }
+    ((IArchiveShrinkable)this).ShrinkDefault(input, output);
   }
 
   /// <summary>
@@ -279,6 +336,7 @@ public sealed class Nilfs2FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
   public void Defragment(Stream archive, DefragOptions options) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(options);
+    RequireOwnVolume(archive);
     // Moving what is out of place beats writing the volume out again, inside
     // the one area where it can be done: the base segment's own payloads. A
     // payload's position is an offset from the start of the segment describing
@@ -397,6 +455,7 @@ public sealed class Nilfs2FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
     ArgumentNullException.ThrowIfNull(target);
     ArgumentNullException.ThrowIfNull(options);
     if (source.CanSeek) source.Position = 0;
+    RequireOwnVolume(source);
     using var reader = new Nilfs2Reader(source);
     var w = new Nilfs2Writer();
     var fileSizes = new List<long>();
@@ -430,7 +489,8 @@ public sealed class Nilfs2FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
 
   /// <summary>
   /// Superblocks, the kernel log, the private directory and every appended
-  /// segment's header are metadata; each live payload is the file that owns it.
+  /// segment's header are metadata; each live payload is the file that owns it. On a volume of
+  /// another driver everything the segments in use hold is claimed, earlier checkpoints included.
   /// Superseded and tombstoned payloads are claimed by nothing, so a wipe
   /// reclaims exactly the bytes a segment cleaner would.
   /// </summary>
@@ -440,6 +500,7 @@ public sealed class Nilfs2FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
     try {
       if (image.CanSeek) image.Position = 0;
       using var reader = new Nilfs2Reader(image);
+      if (reader.IsLinuxVolume) return reader.Layout();
       foreach (var (offset, length) in reader.MetadataRegions)
         if (length > 0)
           result.Add(new DefragBlockInfo(offset, length, DefragBlockKind.MetadataReserved));
@@ -464,9 +525,16 @@ public sealed class Nilfs2FormatDescriptor : IFormatDescriptor, IArchiveFormatOp
     return result;
   }
 
-  /// <inheritdoc />
+  /// <summary>
+  /// Zero-fills what no file and no checkpoint has a claim to. A volume that is damaged is refused:
+  /// there the count of what is in use may be wrong.
+  /// </summary>
   public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
     ArgumentNullException.ThrowIfNull(image);
+    image.Position = 0;
+    using (var reader = new Nilfs2Reader(image))
+      if (reader.FindWipeObstacle() is { } obstacle)
+        throw new NotSupportedException($"NILFS2: the volume was left unchanged: {obstacle}.");
     var extents = this.EnumerateExtents(image).ToList();
     if (extents.Count == 0) return 0;
     // Records are packed to the byte, so there are no cluster tips to trim —

@@ -27,4 +27,10 @@ public sealed class Nilfs2Entry {
   /// place rather than copying. -1 when <see cref="Data" /> carries them.
   /// </summary>
   public long Offset { get; init; } = -1;
+
+  /// <summary>When the contents last changed, where the volume records it.</summary>
+  public DateTime? LastModified { get; init; }
+
+  /// <summary>The inode, for an entry that is read through the log, or 0.</summary>
+  internal ulong Inode { get; init; }
 }

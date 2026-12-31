@@ -125,6 +125,7 @@ public static class Nilfs2InPlaceModifier {
   private static void EnsureRwSeek(Stream image) {
     if (!image.CanRead || !image.CanWrite || !image.CanSeek)
       throw new ArgumentException("Nilfs2 in-place modify requires a read/write/seek stream.", nameof(image));
+    Nilfs2FormatDescriptor.RequireOwnVolume(image);
   }
 
   /// <summary>
