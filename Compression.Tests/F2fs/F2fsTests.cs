@@ -40,15 +40,20 @@ public class F2fsTests {
   }
 
   [Test, Category("HappyPath")]
-  public void Reader_ValidMagic_EmptyFs() {
-    var data = new byte[1024 * 1024]; // 1MB
+  public void Reader_EmptyVolume_HasNoEntries() {
+    var r = new F2fsReader(new MemoryStream(new F2fsWriter().Build()));
+    Assert.That(r.Entries, Is.Empty);
+  }
+
+  // Where anything lies is known from the checkpoint alone.
+  [Test, Category("ErrorHandling")]
+  public void Reader_MagicWithoutAVolume_Throws() {
+    var data = new byte[1024 * 1024];
     BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(1024), 0xF2F52010);
     BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(1024 + 16), 12); // log_blocksize = 12 => 4096
     BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(1024 + 84), 10); // nat_blkaddr
     BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(1024 + 92), 50); // main_blkaddr
-    using var ms = new MemoryStream(data);
-    var r = new F2fsReader(ms);
-    Assert.That(r.Entries, Has.Count.EqualTo(0));
+    Assert.Throws<InvalidDataException>(() => _ = new F2fsReader(new MemoryStream(data)));
   }
 
   // ------------------------------------------------------------------

@@ -11620,15 +11620,16 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Performs the defragment operation. |
 | `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Everything below the main area — superblocks, checkpoints, SIT, NAT and SSA — is structure, and inside the main area each live file claims both its data blocks and the node blocks that address them. Blocks nothing claims still hold whatever was last written to them. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Native in-memory single-entry extraction routed through the bounded `OpenEntry`. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every whole file and every folder, then reports what is damaged or not supported. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a single filesystem entry as a bounded read-only stream. The reader produces the decoded file bytes by walking the entry's extent or block chain; the matched bytes are wrapped in a `BoundedEntryStream` sized to the entry's logical length so cluster/extent slack past the entry's end is physically unreachable through this view. |
 | `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the specified entry from the target container. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` |  |
+| `Shrink` | `void Shrink(Stream input, Stream output)` | Rebuilds a volume of this library as small as its files allow. Any other is passed on as it is, because the writer knows neither links nor attributes. |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zeroes the blocks the volume counts as free. |
 
 #### `F2fsReader`
 
-Reads F2FS filesystem images using the on-disk layout defined by the Linux kernel header `include/linux/f2fs_fs.h`. Handles both traditional data-block dentries and inline dentries (i_inline F2FS_INLINE_DENTRY flag).
+Reads F2FS volumes in the state of their newest checkpoint: folders in inodes and in blocks, files in inodes, in blocks, with holes, and compressed (LZO, LZ4, zstd).
 
 Implements `IDisposable`.
 

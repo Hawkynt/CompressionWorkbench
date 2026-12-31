@@ -489,6 +489,10 @@ public sealed class F2fsWriter {
         f.DataBlocks.Add(blk);
         blockSummaries[blk] = new BlockSummary(f.Nid, (ushort)i, IsNode: false);
       }
+      // A block behind a node belongs to that node, and its place is counted there.
+      foreach (var node in f.Nodes)
+        for (var i = 0; i < node.DataCount; ++i)
+          blockSummaries[f.DataBlocks[node.FirstDataIndex + i]] = new BlockSummary(node.Nid, (ushort)i, IsNode: false);
     }
 
     // Warm-node inodes are the subdirectory inodes plus the regular-file inodes, laid out
@@ -1386,10 +1390,10 @@ public sealed class F2fsWriter {
   internal const int MaxDirHashDepth = 63;
   internal static int MaxDirBuckets => 1 << (MaxDirHashDepth / 2 - 1);
 
-  private static int DirBuckets(int level) =>
+  internal static int DirBuckets(int level) =>
     level < MaxDirHashDepth / 2 ? 1 << level : MaxDirBuckets;
 
-  private static int BucketBlocks(int level) => level < MaxDirHashDepth / 2 ? 2 : 4;
+  internal static int BucketBlocks(int level) => level < MaxDirHashDepth / 2 ? 2 : 4;
 
   // First logical block (pgofs) of the given level's bucket 0.
   private static int DirLevelBaseBlock(int level) {
@@ -1400,7 +1404,7 @@ public sealed class F2fsWriter {
   }
 
   // First logical block of a specific bucket at a level.
-  private static int DirBlockIndex(int level, int bucket) =>
+  internal static int DirBlockIndex(int level, int bucket) =>
     DirLevelBaseBlock(level) + bucket * BucketBlocks(level);
 
   /// <summary>
@@ -1509,7 +1513,7 @@ public sealed class F2fsWriter {
 
   // i_current_depth: the number of hash levels the directory's block span reaches into. A
   // directory that fits in level 0 (blocks 0..1) reports depth 1; each further level adds 1.
-  private static int DirCurrentDepth(int blockSpan) {
+  internal static int DirCurrentDepth(int blockSpan) {
     var depth = 1;
     for (var level = 0; level < MaxDirHashDepth; ++level) {
       var end = DirLevelBaseBlock(level) + DirBuckets(level) * BucketBlocks(level);
@@ -1573,14 +1577,23 @@ public sealed class F2fsWriter {
   /// caller-supplied initial seed). Matches f2fs-tools <c>lib/libf2fs.c:f2fs_cal_crc32</c>.
   /// </summary>
   internal static uint F2fsCrc32(uint seed, ReadOnlySpan<byte> data) {
-    const uint CrcPolyLe = 0xEDB88320u;
     var crc = seed;
-    for (var i = 0; i < data.Length; i++) {
-      crc ^= data[i];
+    foreach (var b in data) crc = crc >> 8 ^ CrcTable[(byte)(crc ^ b)];
+    return crc;
+  }
+
+  private static readonly uint[] CrcTable = BuildCrcTable();
+
+  private static uint[] BuildCrcTable() {
+    const uint CrcPolyLe = 0xEDB88320u;
+    var table = new uint[256];
+    for (var i = 0u; i < table.Length; ++i) {
+      var crc = i;
       for (var j = 0; j < 8; j++)
         crc = (crc >> 1) ^ ((crc & 1) != 0 ? CrcPolyLe : 0u);
+      table[i] = crc;
     }
-    return crc;
+    return table;
   }
 
   /// <summary>

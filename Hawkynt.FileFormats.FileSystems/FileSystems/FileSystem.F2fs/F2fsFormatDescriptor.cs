@@ -144,18 +144,50 @@ public sealed class F2fsFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   }
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every whole file and every folder, then reports what is damaged or not supported.
   /// </summary>
+  /// <exception cref="InvalidDataException">The volume or some of its files are damaged.</exception>
+  /// <exception cref="NotSupportedException">Nothing is damaged, but a part of the volume cannot be read.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     using var r = new F2fsReader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      var target = Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-      using var output = File.Create(target);
-      r.ExtractTo(e, output);
+    var selected = files == null ? r.Entries : r.Entries.Where(e => MatchesFilter(e.Name, files)).ToList();
+    Exception? damaged = null, unsupported = null;
+    var damagedCount = 0;
+    var unsupportedCount = 0;
+    foreach (var e in selected) {
+      // Folders are created too, so an empty one survives extraction.
+      if (e.IsDirectory) {
+        CreateEntryDirectory(outputDir, e.Name);
+        continue;
+      }
+      try {
+        r.EnsureReadable(e);
+      } catch (InvalidDataException ex) {
+        damaged ??= ex;
+        ++damagedCount;
+        continue;
+      } catch (NotSupportedException ex) {
+        unsupported ??= ex;
+        ++unsupportedCount;
+        continue;
+      }
+      using var target = CreateEntryFile(outputDir, e.Name);
+      r.ExtractTo(e, target);
     }
+
+    // Somebody who asked for some files only hears of the rest of the image when it may be
+    // the reason that one of them was not found.
+    var concernsTree = files == null || selected.Count == 0;
+    if (concernsTree && r.Damage is { } damage)
+      throw new InvalidDataException($"F2FS: the image is damaged: {damage}. {Count(damagedCount)} not written.", damaged);
+    if (damaged is not null)
+      throw new InvalidDataException($"{damaged.Message} {Count(damagedCount)} not written.", damaged);
+    if (concernsTree && r.Unsupported is { } part)
+      throw new NotSupportedException($"F2FS: {part}. {Count(unsupportedCount)} not written.", unsupported);
+    if (unsupported is not null)
+      throw new NotSupportedException($"{unsupported.Message} {Count(unsupportedCount)} not written.", unsupported);
+
+    static string Count(int count) => count == 1 ? "1 listed file was" : $"{count} listed files were";
   }
 
   /// <summary>
@@ -350,6 +382,8 @@ public sealed class F2fsFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(options);
 
+    RequireOwnLayout(archive);
+
     // Moving what is out of place beats writing the volume out again. A block's
     // address is one field, and the two structures that record the same fact —
     // the segment information table's bitmaps and counts, and the summary area
@@ -403,11 +437,9 @@ public sealed class F2fsFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   // F2FS is a log-structured FS: Add appends new data + node blocks to the
   // open WARM_DATA/WARM_NODE current segments, promotes a fresh free segment
   // of the right CURSEG_* type when the open one fills, updates on-disk
-  // NAT/SIT (the source of truth), best-effort mirrors NAT/SIT updates in
-  // the compact summary block's journals (skipping silently when full —
-  // f2fs-tools treats the journal as overrides over on-disk), and stamps a
-  // fresh checkpoint (version + CRC) into the older of the two CP packs so
-  // the previous pack stays as a roll-back snapshot. When the root
+  // NAT/SIT, and writes a checkpoint built from them, with empty journals,
+  // into the older of the two CP packs so the previous pack stays as a
+  // roll-back snapshot. When the root
   // inline-dentry region fills the directory is converted in place to a
   // regular block-based dentry directory and Adds continue against
   // HOT_DATA blocks. Remove clears the dentry (inline or regular block),
@@ -422,6 +454,8 @@ public sealed class F2fsFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// Adds the supplied entry to the target container.
   /// </summary>
   public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
+    ArgumentNullException.ThrowIfNull(archive);
+    if (archive.CanSeek) RequireOwnLayout(archive);
     // The in-place modifier walks the volume in memory, which a volume past two
     // gigabytes does not fit in. Above that the edit unpacks and relays it out.
     if (ModifyRebuilder.NeedsLargeVolumePath(archive)) {
@@ -448,6 +482,8 @@ public sealed class F2fsFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// Removes the specified entry from the target container.
   /// </summary>
   public void Remove(Stream archive, string[] entryNames) {
+    ArgumentNullException.ThrowIfNull(archive);
+    if (archive.CanSeek) RequireOwnLayout(archive);
     // See Add: past two gigabytes the volume cannot be walked in memory.
     if (ModifyRebuilder.NeedsLargeVolumePath(archive)) {
       ModifyRebuilder.RemoveLargeVolume(archive, entryNames, this, this);
@@ -502,68 +538,109 @@ public sealed class F2fsFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// </summary>
   public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
-    var result = new List<DefragBlockInfo>();
     try {
       if (image.CanSeek) image.Position = 0;
       using var reader = new F2fsReader(image);
-      var blockSize = (long)reader.BlockSize;
-      if (blockSize <= 0) return [];
-
-      result.Add(new DefragBlockInfo(0, Math.Min(reader.MainAreaStart, image.Length),
-        DefragBlockKind.MetadataReserved));
-
-      // The root directory is in the main area but in no listing, so it is
-      // claimed here — wiping it would take every name with it.
-      foreach (var block in reader.RootBlocks()) {
-        var offset = block * blockSize;
-        if (offset < 0 || offset >= image.Length) continue;
-        result.Add(new DefragBlockInfo(offset, Math.Min(blockSize, image.Length - offset),
-          DefragBlockKind.MetadataReserved));
-      }
-
-      foreach (var entry in reader.Entries)
-        foreach (var (block, isData) in reader.EnumerateBlocks(entry)) {
-          var offset = block * blockSize;
-          if (offset < 0 || offset >= image.Length) continue;
-          var length = Math.Min(blockSize, image.Length - offset);
-          result.Add(new DefragBlockInfo(offset, length,
-            isData ? DefragBlockKind.Used : DefragBlockKind.MetadataReserved,
-            isData ? entry.Name : null));
-        }
-
-      if (result.Count <= 1 && reader.Entries.Count > 0) return [];
-    } catch {
+      return MapExtents(reader, image.Length);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
       // A volume we cannot walk claims nothing; wiping it would zero live data.
       return [];
     }
-    return result;
   }
 
-  /// <inheritdoc />
-  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
-    ArgumentNullException.ThrowIfNull(image);
-    var extents = this.EnumerateExtents(image).ToList();
-    if (extents.Count == 0) return 0;
-
-    Func<string, long>? fileSizeLookup = null;
-    if (wipeClusterTips) {
+  /// <summary>
+  /// What is in use, by the volume's own account: the content of files under their names, and as
+  /// metadata everything else, which includes what no folder leads to (quota files, attributes).
+  /// </summary>
+  private static List<DefragBlockInfo> MapExtents(F2fsReader reader, long length) {
+    const long blockSize = F2fsVolume.BlockSize;
+    var volume = reader.Volume;
+    var result = new List<DefragBlockInfo> { new(0, Math.Min(reader.MainAreaStart, length), DefragBlockKind.MetadataReserved) };
+    var content = new System.Collections.BitArray((int)(volume.MainEnd - volume.MainBlock));
+    foreach (var entry in reader.Entries) {
+      if (entry.IsDirectory) continue;
       try {
-        image.Position = 0;
-        using var reader = new F2fsReader(image);
-        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var e in reader.Entries)
-          if (!e.IsDirectory)
-            sizes[e.Name] = reader.SizeOf(e);
-        // Only a file that fits in one block maps to a single extent, so the
-        // lookup is what tells the wiper where such a file really ends.
-        fileSizeLookup = n => sizes.TryGetValue(n, out var v) && v < 4096 ? v : -1;
-      } catch {
-        fileSizeLookup = null;
+        foreach (var (block, isData) in reader.EnumerateBlocks(entry)) {
+          if (!isData || content[(int)(block - volume.MainBlock)]) continue;
+          content[(int)(block - volume.MainBlock)] = true;
+          result.Add(new(block * blockSize, blockSize, DefragBlockKind.Used, entry.Name));
+        }
+      } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+        // What the file does not account for is added below without its name.
       }
     }
 
-    image.Position = 0;
-    return UnusedSpaceWiper.Wipe(image, extents, image.Length, wipeClusterTips, fileSizeLookup);
+    long start = 0, end = 0;
+    foreach (var block in volume.BlocksInUse()) {
+      if (content[(int)(block - volume.MainBlock)] || (block + 1) * blockSize > length) continue;
+      if (block != end) {
+        if (end > start) result.Add(new(start * blockSize, (end - start) * blockSize, DefragBlockKind.MetadataReserved));
+        start = block;
+      }
+      end = block + 1;
+    }
+    if (end > start) result.Add(new(start * blockSize, (end - start) * blockSize, DefragBlockKind.MetadataReserved));
+    return result;
   }
 
+  /// <summary>Zeroes the blocks the volume counts as free.</summary>
+  /// <exception cref="NotSupportedException">It is not certain which blocks are free; nothing was changed.</exception>
+  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
+    ArgumentNullException.ThrowIfNull(image);
+    List<DefragBlockInfo> extents;
+    var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
+    image.Position = 0;
+    try {
+      using var reader = new F2fsReader(image);
+      var obstacle = reader.Damage ?? reader.Unsupported ?? reader.Volume.CheckDue
+        ?? (reader.Volume.HasSeveralDevices ? "the volume lies on several devices" : null);
+      if (obstacle is not null) throw new NotSupportedException(obstacle);
+      foreach (var entry in reader.Entries) {
+        // Every address is held against the table of segments, which decides what is free.
+        var blocks = reader.EnumerateBlocks(entry).Count(b => b.IsData);
+        // Only a file that fits in one block maps to a single extent, so its size tells the
+        // wiper where such a file really ends.
+        if (blocks == 1 && !reader.IsPacked(entry)) sizes[entry.Name] = entry.Size;
+      }
+      if (reader.Damage is { } damage) throw new NotSupportedException(damage);
+      extents = MapExtents(reader, image.Length);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+      throw new NotSupportedException($"F2FS: it is not certain which space is unused, so none was wiped: {e.Message.TrimEnd('.')}.", e);
+    }
+
+    image.Position = 0;
+    return UnusedSpaceWiper.Wipe(image, extents, image.Length, wipeClusterTips,
+      n => sizes.TryGetValue(n, out var size) && size < F2fsVolume.BlockSize ? size : -1);
+  }
+
+  /// <summary>
+  /// Refuses a volume that the in-place edits do not know: they write the first copy of each table
+  /// and would drop links, attributes and whatever else other tools write.
+  /// </summary>
+  private static void RequireOwnLayout(Stream archive) {
+    archive.Position = 0;
+    using var reader = new F2fsReader(archive);
+    if (reader.EditObstacle is { } obstacle)
+      throw new NotSupportedException($"F2FS: the volume was left unchanged: {obstacle}.");
+    archive.Position = 0;
+  }
+
+  /// <summary>
+  /// Rebuilds a volume of this library as small as its files allow. Any other is passed on as it is,
+  /// because the writer knows neither links nor attributes.
+  /// </summary>
+  public void Shrink(Stream input, Stream output) {
+    ArgumentNullException.ThrowIfNull(input);
+    ArgumentNullException.ThrowIfNull(output);
+    try {
+      RequireOwnLayout(input);
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+      input.Position = 0;
+      output.Position = 0;
+      output.SetLength(0);
+      input.CopyTo(output);
+      return;
+    }
+    ((IArchiveShrinkable)this).ShrinkDefault(input, output);
+  }
 }

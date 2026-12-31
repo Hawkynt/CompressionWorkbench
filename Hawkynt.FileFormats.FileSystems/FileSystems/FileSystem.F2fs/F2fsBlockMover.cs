@@ -83,7 +83,8 @@ public sealed class F2fsBlockMover : IFilesystemBlockMover {
 
     this._moved.Clear();
     this._addressField.Clear();
-    foreach (var (block, at) in F2fsLayout.DataAddresses(image))
+    using var reader = new F2fsReader(image, leaveOpen: true);
+    foreach (var (block, at) in reader.DataAddresses())
       this._addressField[block] = at;
   }
 

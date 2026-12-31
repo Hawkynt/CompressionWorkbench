@@ -141,6 +141,40 @@ public class F2fsPostMutationExternalTests {
   // WSL plumbing
   // ────────────────────────────────────────────────────────────────────────
 
+  // Files over several segments, more blocks than one summary block describes, enough names for a
+  // third level of the folder, and a file with nodes of nodes that goes away again.
+  [Test]
+  public void PostLargeEdits_PassesFsckF2fs() {
+    RequireWslF2fsTool();
+
+    byte[] Noise(int length) {
+      var bytes = new byte[length];
+      new Random(length).NextBytes(bytes);
+      return bytes;
+    }
+    var f2fs = new F2fsWriter();
+    f2fs.AddFile("nodes.bin", Noise(5_000_000));
+    f2fs.AddFile("nodes-of-nodes.bin", Noise(20_000_000));
+    using var img = new MemoryStream();
+    img.Write(f2fs.BuildAutoSized());
+    var descriptor = new F2fsFormatDescriptor();
+    var imgPath = Path.Combine(this._tmpDir, "f2fs_large.img");
+
+    void Check(string label) {
+      File.WriteAllBytes(imgPath, img.ToArray());
+      AssertFsckClean(imgPath, label);
+    }
+    Check("Written");
+    descriptor.Remove(img, ["nodes-of-nodes.bin"]);
+    Check("Removed");
+    descriptor.Add(img, [ArchiveInputInfo.InMemory("segments.bin", Noise(3_000_000))]);
+    Check("Added a large file");
+    descriptor.Add(img, [.. Enumerable.Range(0, 900).Select(i => ArchiveInputInfo.InMemory($"a-name-of-some-length-{i}", [1]))]);
+    Check("Added many files");
+    descriptor.WipeUnusedSpace(img);
+    Check("Wiped");
+  }
+
   private static bool IsWindows => RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
   private static void RequireWslF2fsTool() {
