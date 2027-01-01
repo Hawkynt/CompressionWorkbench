@@ -7,12 +7,9 @@ using FileSystem.Nilfs2;
 namespace Compression.Tests.Nilfs2;
 
 /// <summary>
-/// Self-round-trip tests for the NILFS2 WORM writer. Validates that the emitted
-/// image carries a spec-compliant superblock (so external NILFS2 sniffers see a
-/// valid 0x3434 signature with rev_level &gt;= 2) and that the writer-private
-/// directory + payload region round-trips through <see cref="Nilfs2Reader"/>.
-/// Kernel mount is deliberately out of scope (would require the full DAT/IFile/
-/// CPFile/SUFile + segment-log replay pipeline).
+/// Volumes of the NILFS2 writer, read back from their log by <see cref="Nilfs2Reader"/>. That Linux
+/// mounts them, writes to them and cleans them is checked with <c>ReferenceVectors/generate-in-vm.sh</c>
+/// and by the kernel mount tests.
 /// </summary>
 [TestFixture]
 public class Nilfs2WriterTests {
@@ -32,17 +29,42 @@ public class Nilfs2WriterTests {
   }
 
   [Test, Category("HappyPath")]
-  public void Build_HasWriterMagicAtSegmentStart() {
+  public void Build_StoresAFileOnce_AndNothingOutsideTheLog() {
+    var content = new byte[5000];
+    new Random(1).NextBytes(content);
     var w = new Nilfs2Writer();
-    w.AddFile("x", new byte[] { 1, 2, 3 });
-    var img = w.Build();
+    w.AddFile("x", content);
+    var image = w.Build().AsSpan();
 
-    // Writer magic at SegmentStart = 2048, and nothing readable as text: a marker
-    // that spells something names whoever chose the letters.
-    var magic = img.AsSpan(2048, 8).ToArray();
-    Assert.That(magic, Is.EqualTo(new byte[] { 0x8F, 0xD3, 0x1A, 0xE7, 0x05, 0xBC, 0x92, 0x14 }));
-    Assert.That(magic, Has.None.InRange((byte)0x20, (byte)0x7E),
-      "A marker made of printable characters is one a third party can read off the volume.");
+    var place = image.IndexOf(content.AsSpan(0, 64));
+    Assert.That(place, Is.GreaterThan(0));
+    Assert.That(image[(place + 1)..].IndexOf(content.AsSpan(0, 64)), Is.EqualTo(-1), "the file is there twice");
+    Assert.That(image[2048..4096].ContainsAnyExcept((byte)0), Is.False, "what lies behind the superblock belongs to no log");
+  }
+
+  // Files of no, one and many blocks, maps in the inode and trees of up to three levels, in logs over many segments.
+  [Test, Category("RoundTrip")]
+  public void Build_RoundTrips([Values(1024, 2048, 4096, 8192, 65536)] int blockSize) {
+    var files = new[] { 0, 1, blockSize, 6 * blockSize, 6 * blockSize + 1, 400_001, 5_000_000 }.Select((length, i) => {
+      var content = new byte[length];
+      new Random(i).NextBytes(content);
+      return (Name: $"folder {i % 3}/größe {length}", Content: content);
+    }).ToList();
+    for (var i = 0; i < 400; ++i) files.Add(($"many/a-rather-long-file-name-number-{i}", [(byte)i]));
+    var w = new Nilfs2Writer();
+    foreach (var (name, content) in files) w.AddFile(name, content);
+    w.AddDirectory("empty/inner");
+
+    using var reader = new Nilfs2Reader(new MemoryStream(w.Build(blockSize)));
+    reader.Verify();
+
+    Assert.Multiple(() => {
+      Assert.That(reader.Damage, Is.Null);
+      Assert.That(reader.Entries.Count(e => e is { IsDirectory: false, IsSynthetic: false }), Is.EqualTo(files.Count));
+      Assert.That(reader.Entries.Where(e => e.IsDirectory).Select(e => e.Name), Does.Contain("empty/inner"));
+      foreach (var (name, content) in files)
+        Assert.That(reader.Extract(reader.Entries.Single(e => e.Name == name)).AsSpan().SequenceEqual(content), name);
+    });
   }
 
   [Test, Category("HappyPath")]

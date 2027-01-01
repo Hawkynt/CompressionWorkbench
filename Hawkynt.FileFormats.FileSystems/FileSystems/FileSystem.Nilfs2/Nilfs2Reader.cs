@@ -11,10 +11,11 @@ namespace FileSystem.Nilfs2;
 /// the newest checkpoint, with holes and links.
 /// </summary>
 /// <remarks>
-/// <para>A volume of this library also has a directory of its own, behind the superblock. It is
-/// what later edits add to, and it is read for as long as no other driver has written to the
-/// volume. Such a volume lists the image, its superblock and a description of it beside the files;
-/// so does one whose files cannot be found.</para>
+/// <para>A volume this library wrote before 2027 also has a directory of its own, behind the
+/// superblock. Edits were added to that alone, so it is read for as long as no other driver has
+/// written to the volume.</para>
+/// <para>A volume that was never mounted for writing lists the image, its superblock and a
+/// description of it beside the files; so does one whose files cannot be found.</para>
 /// <para>Every log of a volume has a checksum. <see cref="Verify"/> checks them all, and nothing is
 /// taken from one that is damaged.</para>
 /// </remarks>
@@ -145,14 +146,23 @@ public sealed class Nilfs2Reader : IDisposable {
   private string? _damage;
   private bool _hasAppendedSegments, _isVerified;
 
-  /// <summary>Whether the directory of this library is what tells the files of the volume.</summary>
-  internal bool IsOwnVolume { get; private set; }
+  /// <summary>Whether the directory this library once had of its own is what tells the files of the volume.</summary>
+  internal bool HasOwnDirectory { get; private set; }
 
   /// <summary>Whether the files were found through the log.</summary>
-  internal bool IsLinuxVolume => !this.IsOwnVolume && this._volume != null;
+  internal bool IsReadFromLog => !this.HasOwnDirectory && this._volume != null;
+
+  /// <summary>What the log leads to, or null when it leads to nothing.</summary>
+  internal Nilfs2Volume? Volume => this._volume;
+
+  /// <summary>
+  /// Whether a new volume with the same files is as good as this one. The driver counts each mount
+  /// for writing, and a volume without any holds nothing but what this library puts on one.
+  /// </summary>
+  internal bool CanBeRebuilt { get; private set; }
 
   /// <summary>The first thing found to be wrong with the volume, or null. Complete after <see cref="Verify"/>.</summary>
-  internal string? Damage => this._damage ?? (this.IsOwnVolume && this._hasAppendedSegments ? null : this._volume?.Damage);
+  internal string? Damage => this._damage ?? (this.HasOwnDirectory && this._hasAppendedSegments ? null : this._volume?.Damage);
 
   /// <summary>What of a sound volume cannot be read or judged, or null.</summary>
   internal string? Unsupported { get; private set; }
@@ -205,20 +215,15 @@ public sealed class Nilfs2Reader : IDisposable {
     // Another driver knows nothing of the directory of this library: from its first checkpoint on
     // only the log is right. The writer leaves the count of mounts at zero.
     isOwn &= this._volume == null ? chosen.MountCount == 0 : this._volume is { Checkpoint: 1, HasFlushedData: false };
+    this.HasOwnDirectory = isOwn;
+    this.CanBeRebuilt = isOwn || this._volume != null && chosen.MountCount == 0;
     if (this._volume is { } volume && !isOwn) {
+      if (this.CanBeRebuilt) this.AddSyntheticEntries();
       foreach (var (entry, _) in this.ReadFolders(volume)) this._entries.Add(entry);
       if (volume.HasUnfinishedLog) this.Unsupported = "the last log is not whole, because a crash cut it short or it is damaged; the changes in it are left out";
       return;
     }
-    this.IsOwnVolume = isOwn;
-
-    // Build the always-present surface entries: full image + parsed metadata + raw superblock
-    var meta = BuildMetadata();
-    var sbBytes = _img.Read(SuperblockOffset, (int)Math.Min(SuperblockSize, _len - SuperblockOffset));
-
-    _entries.Add(new Nilfs2Entry { Name = "FULL.nilfs2", Size = _len, IsDirectory = false, Offset = 0 });
-    _entries.Add(new Nilfs2Entry { Name = "metadata.ini", Size = meta.Length,   IsDirectory = false, Data = meta });
-    _entries.Add(new Nilfs2Entry { Name = "superblock.bin", Size = sbBytes.Length, IsDirectory = false, Data = sbBytes });
+    this.AddSyntheticEntries();
 
     // Collect every (cno, name, payload-or-tombstone) record across the
     // writer-private directory (cno = 1 by construction) and every appended
@@ -255,6 +260,14 @@ public sealed class Nilfs2Reader : IDisposable {
         Offset = record.Offset,
       });
     }
+  }
+
+  private void AddSyntheticEntries() {
+    var description = this.BuildMetadata();
+    var superblock = this._img.Read(SuperblockOffset, (int)Math.Min(SuperblockSize, this._len - SuperblockOffset));
+    this._entries.Add(new() { Name = "FULL.nilfs2", Size = this._len, Offset = 0, IsSynthetic = true });
+    this._entries.Add(new() { Name = "metadata.ini", Size = description.Length, Data = description, IsSynthetic = true });
+    this._entries.Add(new() { Name = "superblock.bin", Size = superblock.Length, Data = superblock, IsSynthetic = true });
   }
 
   /// <summary>One version of a name: where its bytes are, and at which checkpoint.</summary>
@@ -647,19 +660,19 @@ public sealed class Nilfs2Reader : IDisposable {
   internal void Verify() {
     if (this._isVerified) return;
     this._isVerified = true;
-    if (this._volume is not { } volume || this.IsOwnVolume && this._hasAppendedSegments) return;
+    if (this._volume is not { } volume || this.HasOwnDirectory && this._hasAppendedSegments) return;
     try {
       volume.VerifyLogs();
     } catch (InvalidDataException e) {
       volume.Note($"the usage of the segments is damaged: {e.Message}");
     }
-    if (!this.IsOwnVolume || this.Damage != null) return;
+    if (!this.HasOwnDirectory || this.Damage != null) return;
 
     var copies = new Dictionary<string, Nilfs2Entry>(StringComparer.Ordinal);
     foreach (var (entry, inode) in this.ReadFolders(volume))
       if (inode is { HasContent: true }) copies[entry.Name] = entry; // of two files with one name the last counts
     foreach (var entry in this._entries) {
-      if (entry.Data.Length > 0 || !copies.TryGetValue(entry.Name.Trim('/'), out var copy)) continue;
+      if (entry.IsSynthetic || !copies.TryGetValue(entry.Name.Trim('/'), out var copy)) continue;
       if (copy.Size != entry.Size || !this.IsSame(entry, copy)) this._damage ??= $"'{entry.Name}' differs from its copy in the log";
     }
   }
@@ -685,16 +698,23 @@ public sealed class Nilfs2Reader : IDisposable {
     this.Verify();
     if (this.Damage is { } damage) return $"it is damaged: {damage}";
     if (this.Unsupported is { } unsupported) return unsupported;
-    if (this.IsOwnVolume) return null;
+    if (this.HasOwnDirectory) return null;
     return this._volume!.HasFlushedData ? "it was not unmounted, and files hold data that is newer than its last checkpoint" : null;
   }
 
-  /// <summary>What lies where on a volume another driver wrote: files, and everything else in use.</summary>
+  /// <summary>Why nothing can be written to the volume, or null.</summary>
+  internal string? FindEditObstacle() {
+    if (this.FindWipeObstacle() is { } obstacle) return obstacle;
+    if (this.IsReadFromLog && this._volume!.ReadOnlyFeatures is not 0 and var features) return $"it uses features that are not known here (0x{features:X})";
+    return this.HasOwnDirectory || this._volume != null ? null : "its files cannot be found";
+  }
+
+  /// <summary>What lies where on a volume that is read from its log: files, and everything else in use.</summary>
   internal List<Compression.Registry.DefragBlockInfo> Layout() {
     var volume = this._volume!;
     var files = new List<(long Offset, long Length, string Name)>();
     foreach (var entry in this._entries) {
-      if (this._names[entry.Inode][0] != entry.Name) continue;
+      if (entry.IsSynthetic || this._names[entry.Inode][0] != entry.Name) continue;
       foreach (var run in this.Runs(entry)) files.Add((run.Physical * volume.BlockSize, run.Count * volume.BlockSize, entry.Name));
     }
     files.Sort();

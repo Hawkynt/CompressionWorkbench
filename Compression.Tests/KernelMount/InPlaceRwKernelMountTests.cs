@@ -127,12 +127,13 @@ public sealed class InPlaceRwKernelMountTests {
   }
 
   private static byte[] BuildNilfs2() {
-    // The NILFS2 writer emits the full single-checkpoint log in one pass, so
-    // the "in-place add" is expressed by adding both files before Build().
     var w = new FileSystem.Nilfs2.Nilfs2Writer();
     w.AddFile("readme.txt", "Nilfs2 volume readme."u8.ToArray());
-    w.AddFile("added.dat", Encoding.ASCII.GetBytes(Nilfs2Payload));
-    return w.Build(blockSize: 4096, volumeLabel: "CWBOUR");
+    using var work = new MemoryStream();
+    work.Write(w.Build(blockSize: 4096, volumeLabel: "CWBOUR"));
+    ((IArchiveModifiable)new FileSystem.Nilfs2.Nilfs2FormatDescriptor())
+      .Add(work, [ArchiveInputInfo.InMemory("added.dat", Encoding.ASCII.GetBytes(Nilfs2Payload))]);
+    return work.ToArray();
   }
 
   // ── Loop-mount harness ──────────────────────────────────────────────

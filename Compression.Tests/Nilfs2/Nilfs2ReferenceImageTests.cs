@@ -42,6 +42,7 @@ public sealed class Nilfs2ReferenceImageTests {
   [TestCase("mounted")]
   [TestCase("flushed")]
   [TestCase("own")]
+  [TestCase("legacy")]
   public void EveryEntry_IsReadAsTheKernelReadsIt(string name) {
     Extract(Image(name), this.Target);
 
@@ -188,6 +189,23 @@ public sealed class Nilfs2ReferenceImageTests {
     });
   }
 
+  // Wiped by what its directory names, the log lost blocks that Linux needs to mount it.
+  [Test]
+  public void WipingAVolumeWithADirectoryOfItsOwn_LeavesTheLogWhole() {
+    using var image = new MemoryStream();
+    image.Write(Image("legacy"));
+
+    new Nilfs2FormatDescriptor().WipeUnusedSpace(image);
+
+    using var reader = new Nilfs2Reader(image);
+    Extract(image.ToArray(), this.Target);
+    Assert.Multiple(() => {
+      Assert.That(reader.IsReadFromLog);
+      Assert.That(this.Verdict(image.ToArray()), Is.EqualTo(ArchiveTestResult.Ok));
+      AssertTree(this.Target, "legacy");
+    });
+  }
+
   [TestCase("flushed")]
   [TestCase("tree")]
   public void AVolumeThatIsNotKnownWhole_IsNotWiped(string name) {
@@ -199,16 +217,152 @@ public sealed class Nilfs2ReferenceImageTests {
 
   [TestCase("tree")]
   [TestCase("own")]
-  public void AVolumeOfAnotherDriver_IsNotChangedInPlace(string name) {
+  public void AVolumeOfAnotherDriver_IsNotWrittenAnew(string name)
+    => this.AssertRefused(Image(name), new Nilfs2FormatDescriptor().Defragment);
+
+  // ── editing ────────────────────────────────────────────────────────────
+
+  [TestCase("tree")]
+  [TestCase("small")]
+  [TestCase("snapshot")]
+  [TestCase("cleaned")]
+  [TestCase("mounted")]
+  [TestCase("own")]
+  [TestCase("legacy")]
+  public void Editing_ChangesWhatItIsAskedTo_AndNothingElse(string name) {
+    using var image = new MemoryStream();
+    image.Write(Image(name));
+    var descriptor = new Nilfs2FormatDescriptor();
+    var wanted = Tree(name);
+    var gone = wanted.Keys.First(k => wanted[k] != "dir 0" && !k.Contains('/'));
+    var many = Enumerable.Range(0, 120).Select(i => ($"added/deep/a-rather-long-file-name-number-{i}", Content(i))).Append(("added/large", Large())).Append(("added/empty", [])).ToList();
+
+    descriptor.Add(image, [.. many.Select(f => ArchiveInputInfo.InMemory(f.Item1, f.Item2))]);
+    descriptor.Remove(image, [gone, "added/deep/a-rather-long-file-name-number-5"]);
+    descriptor.Add(image, [ArchiveInputInfo.InMemory("added/large", Content(7))]);
+
+    wanted.Remove(gone);
+    (wanted["added"], wanted["added/deep"]) = ("dir 0", "dir 0");
+    foreach (var (path, content) in many) wanted[path] = Describe(content);
+    wanted.Remove("added/deep/a-rather-long-file-name-number-5");
+    wanted["added/large"] = Describe(Content(7));
+    Extract(image.ToArray(), this.Target);
+    Assert.Multiple(() => {
+      AssertTree(this.Target, wanted);
+      Assert.That(this.Verdict(image.ToArray()), Is.EqualTo(ArchiveTestResult.Ok));
+    });
+  }
+
+  [Test]
+  public void AddingUnderANameOfALinkedFile_LeavesTheOtherNames() {
+    using var image = new MemoryStream();
+    image.Write(Image("tree"));
+    var wanted = Tree("tree");
+
+    new Nilfs2FormatDescriptor().Add(image, [ArchiveInputInfo.InMemory("noise.bin", Content(3))]);
+
+    wanted["noise.bin"] = Describe(Content(3));
+    Extract(image.ToArray(), this.Target);
+    AssertTree(this.Target, wanted);
+  }
+
+  [Test]
+  public void ReplacingALinkedFile_ChangesItUnderEveryName() {
+    using var image = new MemoryStream();
+    image.Write(Image("tree"));
+    var wanted = Tree("tree");
+
+    Nilfs2InPlaceModifier.Replace(image, "hard.bin", Content(3));
+
+    foreach (var name in new[] { "noise.bin", "hard.bin", "folder/deep/hard.bin" }) wanted[name] = Describe(Content(3));
+    Extract(image.ToArray(), this.Target);
+    AssertTree(this.Target, wanted);
+  }
+
+  [Test]
+  public void RemovingAFolder_TakesWhatItHolds() {
+    using var image = new MemoryStream();
+    image.Write(Image("tree"));
+
+    new Nilfs2FormatDescriptor().Remove(image, ["many", "folder"]);
+
+    Extract(image.ToArray(), this.Target);
+    AssertTree(this.Target, Tree("tree").Where(e => e.Key.Split('/')[0] is not ("many" or "folder")).ToDictionary());
+  }
+
+  [Test]
+  public void AVolumeWithoutRoom_Grows([Values("tree", "small", "own")] string name) {
+    using var image = new MemoryStream();
+    image.Write(Image(name));
+    var length = image.Length;
+    var large = new byte[40_000_000];
+    new Random(5).NextBytes(large);
+
+    new Nilfs2FormatDescriptor().Add(image, [ArchiveInputInfo.InMemory("large", large)]);
+
+    var wanted = Tree(name);
+    wanted["large"] = Describe(large);
+    Extract(image.ToArray(), this.Target);
+    Assert.Multiple(() => {
+      Assert.That(image.Length, Is.GreaterThan(length));
+      AssertTree(this.Target, wanted);
+      Assert.That(this.Verdict(image.ToArray()), Is.EqualTo(ArchiveTestResult.Ok));
+    });
+  }
+
+  // Superblocks are written last, so until then the volume is the one it was.
+  [TestCase("small", 1000)]
+  [TestCase("tree", 40_000_000)]
+  public void AnEditThatBreaksOff_LeavesTheVolumeAsItWas(string name, int length) {
+    using var image = new MemoryStream();
+    image.Write(Image(name));
+    var file = Path.Combine(this._folder, "short");
+    File.WriteAllBytes(file, new byte[length]);
+
+    Assert.Throws<IOException>(() => {
+      using var reader = new Nilfs2Reader(image);
+      var editor = new Nilfs2Editor(reader.Volume!, 1_800_000_000);
+      editor.Remove("short.txt");
+      editor.Add("new", length, () => throw new IOException("unplugged"));
+      editor.Commit(image);
+    });
+
+    Extract(image.ToArray(), this.Target);
+    Assert.Multiple(() => {
+      Assert.That(image.Length, Is.EqualTo(Image(name).Length));
+      AssertTree(this.Target, name);
+      Assert.That(this.Verdict(image.ToArray()), Is.EqualTo(ArchiveTestResult.Ok));
+    });
+  }
+
+  [TestCase("flushed")]
+  [TestCase("tree")]
+  public void AVolumeThatIsNotKnownWhole_IsNotEdited(string name) {
     var before = Image(name);
+    if (name == "tree") before[PlaceOf(before, "noise.bin")] ^= 1;
     var descriptor = new Nilfs2FormatDescriptor();
 
     Assert.Multiple(() => {
-      this.AssertRefused(before, descriptor.Defragment);
       this.AssertRefused(before, i => descriptor.Add(i, [ArchiveInputInfo.InMemory("new.txt", "new"u8.ToArray())]));
-      this.AssertRefused(before, i => descriptor.Remove(i, ["noise.bin"]));
-      this.AssertRefused(before, i => new Nilfs2BlockMover().Init(i));
+      this.AssertRefused(before, i => descriptor.Remove(i, ["short.txt"]));
     });
+  }
+
+  [TestCase("short.txt/x")]
+  [TestCase("folder")]
+  [TestCase("folder/../x")]
+  public void ANameThatCannotBeAFile_IsRefused(string name)
+    => this.AssertRefused(Image("tree"), i => new Nilfs2FormatDescriptor().Add(i, [ArchiveInputInfo.InMemory(name, [1])]));
+
+  // The driver gives no address and no inode from a group that counts none free.
+  [Test]
+  public void AGroupThatIsNotUsedYet_CountsAllItsEntriesAsFree() {
+    using var reader = new Nilfs2Reader(OwnVolume());
+    var volume = reader.Volume!;
+    var counts = new Nilfs2MappedFile(3, volume, volume.Addresses, volume.BlockSize).Peek(0)!;
+
+    for (var group = 1; group < volume.BlockSize / 4; ++group)
+      Assert.That(BinaryPrimitives.ReadInt32LittleEndian(counts.AsSpan(group * 4)), Is.EqualTo(volume.BlockSize * 8), $"group {group}");
   }
 
   // The writer knows neither links nor snapshots, so a rebuilt volume would be a poorer one.
@@ -236,15 +390,18 @@ public sealed class Nilfs2ReferenceImageTests {
     return content;
   }
 
-  /// <summary>Each file is there twice: in the log and in the directory of this library.</summary>
-  [TestCase(0)]
-  [TestCase(1)]
-  public void AChangedByteInAFileOfThisLibrary_FailsTheTest(int copy) {
+  private static byte[] Large() {
+    var content = new byte[1_500_000];
+    new Random(99).NextBytes(content);
+    return content;
+  }
+
+  private static string Describe(byte[] content) => $"{Convert.ToHexStringLower(SHA256.HashData(content))} {content.Length}";
+
+  [Test]
+  public void AChangedByteInAFileOfThisLibrary_FailsTheTest() {
     var image = OwnVolume().ToArray();
-    var start = Content(1).AsSpan(0, 32);
-    var place = image.AsSpan().IndexOf(start);
-    if (copy == 1) place += 1 + image.AsSpan(place + 1).IndexOf(start);
-    image[place + 500] ^= 1;
+    image[image.AsSpan().IndexOf(Content(1).AsSpan(0, 32)) + 500] ^= 1;
 
     Assert.Multiple(() => {
       Assert.That(this.Verdict(OwnVolume().ToArray()), Is.EqualTo(ArchiveTestResult.Ok));
@@ -271,6 +428,24 @@ public sealed class Nilfs2ReferenceImageTests {
     Assert.Multiple(() => {
       Assert.That(edited, Is.EqualTo(ArchiveTestResult.Ok));
       Assert.That(this.Verdict(image.ToArray()), Is.EqualTo(ArchiveTestResult.Ok));
+    });
+  }
+
+  [Test]
+  public void WritingAVolumeAnew_KeepsFoldersTimesAndTheLabel() {
+    var descriptor = new Nilfs2FormatDescriptor();
+    using var image = new MemoryStream();
+    descriptor.Create(image, [ArchiveInputInfo.InMemory("folder/b", Content(1)), new("", "empty/inner/", true)], new() { FormatSpecific = new Dictionary<string, string> { ["VolumeLabel"] = "KEPT" } });
+    var before = descriptor.List(image, null);
+
+    descriptor.Defragment(image);
+
+    var after = descriptor.List(image, null);
+    using var reader = new Nilfs2Reader(image);
+    Assert.Multiple(() => {
+      Assert.That(after.Select(e => (e.Name, e.IsDirectory, e.LastModified)), Is.EquivalentTo(before.Select(e => (e.Name, e.IsDirectory, e.LastModified))));
+      Assert.That(after.Select(e => e.Name.TrimEnd('/')), Does.Contain("empty/inner"));
+      Assert.That(reader.VolumeLabel, Is.EqualTo("KEPT"));
     });
   }
 
@@ -335,14 +510,14 @@ public sealed class Nilfs2ReferenceImageTests {
       : $"{Convert.ToHexStringLower(SHA256.HashData(bytes))} {bytes.Length}";
   }
 
-  private static void AssertTree(string target, string manifest, params string[] except) {
-    var tree = Tree(manifest);
-    foreach (var path in except) Assert.That(tree.Remove(path), path);
+  private static void AssertTree(string target, string manifest) => AssertTree(target, Tree(manifest));
+
+  private static void AssertTree(string target, Dictionary<string, string> tree) {
     var folders = Directory.EnumerateDirectories(target, "*", SearchOption.AllDirectories)
       .Select(f => Path.GetRelativePath(target, f).Replace('\\', '/'));
     Assert.That(folders, Is.EquivalentTo(tree.Where(e => e.Value == "dir 0").Select(e => e.Key)));
     var files = tree.Where(e => e.Value != "dir 0").ToList();
-    Assert.That(FilesIn(target), Is.EquivalentTo(files.Select(e => e.Key)));
+    Assert.That(FilesIn(target).Where(f => f is not ("FULL.nilfs2" or "metadata.ini" or "superblock.bin")), Is.EquivalentTo(files.Select(e => e.Key)));
     foreach (var (path, wanted) in files)
       if (File.Exists(Path.Combine(target, path)))
         Assert.That(Describe(target, path, wanted), Is.EqualTo(wanted), path);

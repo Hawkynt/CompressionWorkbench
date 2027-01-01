@@ -71,6 +71,7 @@ internal sealed class Nilfs2Volume {
   private readonly Dictionary<long, byte[]> _blocks = [];
   private readonly Dictionary<ulong, SortedDictionary<long, long>> _flushed = [];
   private readonly Nilfs2Inode _addresses, _checkpoints, _usage, _inodes;
+  private readonly Log _last;
 
   /// <summary>The first thing found to be wrong with the volume, or null.</summary>
   public string? Damage { get; private set; }
@@ -106,9 +107,9 @@ internal sealed class Nilfs2Volume {
     if (image.Length < (long)super.DeviceSize) this.Note("the image is shorter than its volume");
     if (super.HasErrors) this.Note("the driver has found errors on the volume");
 
-    var root = this.FindSuperRoot();
+    var root = this._last = this.FindSuperRoot();
     this.Checkpoint = root.Checkpoint;
-    var bytes = this.ReadBlock(root.End - 1);
+    var bytes = this.SuperRoot = this.ReadBlock(root.End - 1);
     var length = U16(bytes, 4);
     if (length < SuperRootHeader + 3 * super.InodeSize || length > this.BlockSize || Nilfs2Superblock.Crc32Le(super.Seed, bytes.AsSpan(4, length - 4)) != U32(bytes, 0))
       throw new InvalidDataException("the super root of the newest checkpoint is damaged");
@@ -125,13 +126,44 @@ internal sealed class Nilfs2Volume {
   /// <summary>Notes the first thing that is wrong with the volume.</summary>
   public void Note(string damage) => this.Damage ??= damage;
 
+  // ── what an edit starts from ───────────────────────────────────────────
+
+  /// <summary>The block that ends the newest checkpoint.</summary>
+  public byte[] SuperRoot { get; }
+
+  public Nilfs2Geometry Geometry => new(this.BlockSize, this._firstBlock, this._blocksPerSegment, this._super.InodeSize, this._super.AddressSize, this._super.CheckpointSize, this._super.UsageSize, this._super.Seed);
+
+  /// <summary>The superblock in use, whichever copy it is.</summary>
+  public byte[] SuperblockBytes => this._super.Bytes;
+
+  /// <summary>Features that allow reading but no writing by those who do not know them.</summary>
+  public ulong ReadOnlyFeatures => U64(this._super.Bytes, 0x108) & ~1ul;
+
+  public Nilfs2Inode Addresses => this._addresses;
+  public Nilfs2Inode Checkpoints => this._checkpoints;
+  public Nilfs2Inode Usage => this._usage;
+  public Nilfs2Inode Inodes => this._inodes;
+
+  /// <summary>Where the newest checkpoint ends, and where the log goes on when its segment is full.</summary>
+  public (long End, ulong Sequence, long NextSegment) LogEnd => (this._last.End, this._last.Sequence, this._last.NextSegment);
+
+  /// <summary>The pointers of a file by block number, and those to the blocks of its map.</summary>
+  public (SortedDictionary<long, ulong> Blocks, List<ulong> Nodes) MapOf(Nilfs2Inode file) {
+    var nodes = new List<ulong>();
+    var blocks = new SortedDictionary<long, ulong>();
+    foreach (var (logical, pointer) in this.Pointers(file, nodes)) blocks.Add(logical, pointer);
+    return (blocks, nodes);
+  }
+
+  public byte[] ReadPointer(Nilfs2Inode file, ulong pointer) => this.ReadBlock(this.Translate(file, pointer));
+
   // ── superblocks ────────────────────────────────────────────────────────
 
   private Superblock ChooseSuperblock() {
     var first = this.ReadSuperblock(Nilfs2Superblock.PrimaryOffset);
     // The second copy lies at the end of the device, which the image can be longer or shorter than.
-    long? told = first is { IsSound: true, DeviceSize: >= 8192 and <= long.MaxValue } ? SecondSuperblock((long)first.DeviceSize) : null;
-    var second = this.ReadSuperblock(told ?? SecondSuperblock(this._image.Length));
+    long? told = first is { IsSound: true, DeviceSize: >= 8192 and <= long.MaxValue } ? Nilfs2Superblock.SecondaryOffset((long)first.DeviceSize) : null;
+    var second = this.ReadSuperblock(told ?? Nilfs2Superblock.SecondaryOffset(this._image.Length));
     if (first is not { IsSound: true }) this.Note("the first superblock is damaged");
     else if (second is not { IsSound: true }) this.Note("the second superblock is damaged");
     return (first, second) switch {
@@ -141,8 +173,6 @@ internal sealed class Nilfs2Volume {
       _ => throw new InvalidDataException("both superblocks are damaged"),
     };
   }
-
-  private static long SecondSuperblock(long length) => ((length >> 12) - 1) << 12;
 
   private Superblock? ReadSuperblock(long offset) {
     if (offset < Nilfs2Superblock.PrimaryOffset || offset + Nilfs2Superblock.Size > this._image.Length) return null;
@@ -368,11 +398,11 @@ internal sealed class Nilfs2Volume {
     }
   }
 
-  /// <summary>The blocks of a file in order, as its map lists them, and the blocks of the map.</summary>
-  private IEnumerable<(long Logical, long Physical)> Mapped(Nilfs2Inode file, List<long>? nodes) {
+  /// <summary>The pointers of a file in order, as its map lists them, and those to the blocks of the map.</summary>
+  private IEnumerable<(long Logical, ulong Pointer)> Pointers(Nilfs2Inode file, List<ulong>? nodes) {
     if ((file.Map[0] & 1) == 0) {
       for (var i = 0; i < PointersInInode; ++i)
-        if (U64(file.Map, (1 + i) * 8) is not 0 and var pointer) yield return (i, this.Translate(file, pointer));
+        if (U64(file.Map, (1 + i) * 8) is not 0 and var direct) yield return (i, direct);
       yield break;
     }
     var last = -1L;
@@ -385,27 +415,27 @@ internal sealed class Nilfs2Volume {
     while (pending.TryPop(out var top)) {
       if (top.Next >= top.Count) continue;
       pending.Push(top with { Next = top.Next + 1 });
-      var place = this.Translate(file, U64(top.Node, top.Pointers + top.Next * 8));
+      var pointer = U64(top.Node, top.Pointers + top.Next * 8);
       if (top.Level > 1) {
-        nodes?.Add(place);
-        Push(this.ReadBlock(place), top.Level - 1);
+        nodes?.Add(pointer);
+        Push(this.ReadPointer(file, pointer), top.Level - 1);
         continue;
       }
       var key = U64(top.Node, top.Keys + top.Next * 8);
       if (key > long.MaxValue / (ulong)this.BlockSize || (long)key <= last) throw new InvalidDataException("its block map is damaged");
       last = (long)key;
-      yield return (last, place);
+      yield return (last, pointer);
     }
   }
 
   /// <summary>The runs of blocks a file is made of; what no run covers is a hole.</summary>
-  public List<Nilfs2Run> Runs(Nilfs2Inode file, List<long>? nodes = null) {
+  public List<Nilfs2Run> Runs(Nilfs2Inode file) {
     var runs = new List<Nilfs2Run>();
     void Add(long logical, long physical) {
       if (runs.Count > 0 && runs[^1] is var last && last.Logical + last.Count == logical && last.Physical + last.Count == physical) runs[^1] = last with { Count = last.Count + 1 };
       else runs.Add(new(logical, physical, 1));
     }
-    var blocks = this.Mapped(file, nodes);
+    var blocks = this.Pointers(file, null).Select(b => (b.Logical, Physical: this.Translate(file, b.Pointer)));
     if (this._flushed.TryGetValue(file.Number, out var flushed))
       blocks = blocks.Where(b => !flushed.ContainsKey(b.Logical)).Concat(flushed.Select(f => (f.Key, f.Value))).OrderBy(b => b.Item1);
     foreach (var (logical, physical) in blocks) Add(logical, physical);
@@ -506,7 +536,7 @@ internal sealed class Nilfs2Volume {
       if (!isFree && used > 0) parts.Add((this.StartOf(segment) * this.BlockSize, used * this.BlockSize));
     }
     // Volumes of this library had the second superblock inside their last segment once.
-    var second = SecondSuperblock((long)this._super.DeviceSize);
+    var second = Nilfs2Superblock.SecondaryOffset((long)this._super.DeviceSize);
     var last = parts[^1].Offset + parts[^1].Length;
     if (last < this._image.Length) parts.Add((Math.Max(second, last), this._image.Length - Math.Max(second, last)));
     return parts;
@@ -525,6 +555,9 @@ internal sealed class Nilfs2Inode(ulong number, byte[] bytes) {
   private const int KindMask = 0xF000, Folder = 0x4000, File = 0x8000, Link = 0xA000;
 
   public ulong Number => number;
+
+  /// <summary>The inode without what a later driver may have put behind it.</summary>
+  public ReadOnlySpan<byte> Bytes => bytes.AsSpan(0, 128);
   public long Size { get; } = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(8));
   public long Modified { get; } = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(24));
   private int Kind { get; } = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(48)) & KindMask;

@@ -1,0 +1,7 @@
+dir 0 folder
+dir 0 folder/deep
+dir 0 added
+2e57c67a8bbe706a08d6638ec67da02b67b3743ae7d35948cbcf8d1f45cae0a5 13893 kept.txt
+7f8b1dfc466b6249f06cbe55c9174df2578e7754da793fded244ef5cba2a38f1 8 folder/changed.txt
+3d28ee95168fcb68c249c15a8e42e006ba38c4e3d6d5b2777f0d188edeb0fe70 20005 folder/deep/large.bin
+02d36ee22aefffbb3eac4f90f703dd0be636851031144132b43af85384a2afcd 141 added/late.txt

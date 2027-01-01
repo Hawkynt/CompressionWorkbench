@@ -7,9 +7,8 @@ using FileSystem.Nilfs2;
 namespace Compression.Tests.Nilfs2;
 
 /// <summary>
-/// Locks the WORM → R/W promotion for NILFS2. Validates the spec-canonical
-/// "append a new logical segment + bump s_last_cno" mutation semantic with
-/// the byte-identical-old-segment invariant intact (continuous-snapshot).
+/// Changes to a volume are new checkpoints at the end of its log: each raises <c>s_last_cno</c>, and
+/// what the log held before stays byte for byte.
 /// </summary>
 [TestFixture]
 [Category("Slow")]
@@ -43,32 +42,22 @@ public class Nilfs2InPlaceModifyTests {
   // ─────────────────────────────── Add ───────────────────────────────
 
   [Test, Category("HappyPath")]
-  public void Add_PreservesPriorBytesExceptLastCno() {
-    var baseImg = BuildBaseImage(("alpha.txt", "alpha-payload"u8.ToArray()));
-    var oldLen = baseImg.Length;
-    var oldCno = ReadLastCno(baseImg);
+  public void Add_ChangesNothingTheLogHeldBefore() {
+    var before = BuildBaseImage(("alpha.txt", "alpha-payload"u8.ToArray()));
+    using var image = new MemoryStream();
+    image.Write(before);
 
-    using var ms = new MemoryStream();
-    ms.Write(baseImg);
-    ms.Position = 0;
+    Nilfs2InPlaceModifier.Add(image, [ArchiveInputInfo.InMemory("beta.bin", [9, 8, 7])]);
 
-    Nilfs2InPlaceModifier.Add(ms, [ArchiveInputInfo.InMemory("beta.bin", new byte[] { 9, 8, 7 })]);
-
-    var afterImg = ms.ToArray();
-    Assert.That(afterImg.Length, Is.GreaterThan(oldLen),
-      "Add must grow the image by exactly the appended segment.");
-
-    // Byte-identical preservation of [0, oldLen) except the s_last_cno field.
-    var lastCnoStart = SuperblockOffset + LastCnoOffset;
-    var lastCnoEnd = lastCnoStart + 8;
-    for (var i = 0; i < oldLen; ++i) {
-      if (i >= lastCnoStart && i < lastCnoEnd) continue;
-      Assert.That(afterImg[i], Is.EqualTo(baseImg[i]),
-        $"byte at offset {i} changed (must be byte-identical outside s_last_cno).");
-    }
-
-    // s_last_cno bumped by exactly +1.
-    Assert.That(ReadLastCno(afterImg), Is.EqualTo(oldCno + 1));
+    var after = image.ToArray();
+    Assert.Multiple(() => {
+      Assert.That(after, Has.Length.EqualTo(before.Length), "there is room, so the volume keeps its length");
+      Assert.That(ReadLastCno(after), Is.EqualTo(ReadLastCno(before) + 1));
+      // The last block holds the second superblock.
+      for (var at = 4096; at < before.Length - 4096; at += 4096)
+        if (before.AsSpan(at, 4096).ContainsAnyExcept((byte)0))
+          Assert.That(after.AsSpan(at, 4096).SequenceEqual(before.AsSpan(at, 4096)), $"the block at {at} has changed");
+    });
   }
 
   [Test, Category("HappyPath")]
@@ -116,10 +105,8 @@ public class Nilfs2InPlaceModifyTests {
   public void Replace_PreservesOldDataBlocksByteIdentical() {
     var alphaOld = "alpha-original-content"u8.ToArray();
     var baseImg = BuildBaseImage(("alpha.txt", alphaOld));
-    var oldLen = baseImg.Length;
 
-    // Find the offset of the alpha payload inside the base image (it lives in
-    // the writer-private payload region — straight bytes, no encoding).
+    // Find the offset of the alpha payload inside the base image.
     var imgSpan = baseImg.AsSpan();
     var alphaOffset = -1;
     for (var i = 2048; i < baseImg.Length - alphaOld.Length; ++i) {
@@ -141,7 +128,6 @@ public class Nilfs2InPlaceModifyTests {
     // continuous-snapshot invariant.
     Assert.That(after.AsSpan(alphaOffset, alphaOld.Length).ToArray(), Is.EqualTo(alphaOld),
       "Old payload bytes must stay byte-identical at original offset (snapshot).");
-    Assert.That(after.Length, Is.GreaterThan(oldLen));
   }
 
   [Test, Category("HappyPath")]
@@ -174,10 +160,9 @@ public class Nilfs2InPlaceModifyTests {
   // ─────────────────────────────── Remove ───────────────────────────────
 
   [Test, Category("HappyPath")]
-  public void Remove_PreservesOldBlocksByteIdentical_TombstoneInLog() {
+  public void Remove_PreservesOldBlocksByteIdentical() {
     var alphaOld = "removable-payload"u8.ToArray();
     var baseImg = BuildBaseImage(("alpha.txt", alphaOld), ("beta.bin", "beta"u8.ToArray()));
-    var oldLen = baseImg.Length;
 
     var imgSpan = baseImg.AsSpan();
     var alphaOffset = -1;
@@ -198,7 +183,6 @@ public class Nilfs2InPlaceModifyTests {
     var after = ms.ToArray();
     Assert.That(after.AsSpan(alphaOffset, alphaOld.Length).ToArray(), Is.EqualTo(alphaOld),
       "Removed payload must stay byte-identical at original offset (snapshot recovery).");
-    Assert.That(after.Length, Is.GreaterThan(oldLen), "Tombstone segment is appended past EOF.");
   }
 
   [Test, Category("HappyPath")]
