@@ -87,6 +87,7 @@ public static class SysVModifier {
       throw new IOException("SysV modifier requires a seekable, writable stream.");
 
     var sb = ReadSuperblock(image);
+    EnsureFreeList(image, sb);
 
     // If the file already exists, remove it first so we replace cleanly.
     if (TryFindRootEntry(image, sb, name, out var existingIno, out var existingSlot)) {
@@ -134,7 +135,6 @@ public static class SysVModifier {
     // zone and bump the root inode's i_size.
     if (!AppendRootDirEntry(image, sb, newInode, name)) {
       // Free everything back out and surface a capacity error.
-      foreach (var blk in allocated) FreeBlock(image, ref sb, blk);
       FreeFileInode(image, ref sb, newInode);
       WriteSuperblock(image, sb);
       throw new InvalidOperationException(
@@ -168,6 +168,7 @@ public static class SysVModifier {
     var mode = BinaryPrimitives.ReadUInt16LittleEndian(inodeBytes);
     if ((mode & 0xF000) == 0x4000) return false;
 
+    EnsureFreeList(image, sb);
     FreeFileInode(image, ref sb, inum);
     ClearRootDirSlot(image, sb, slotOffset);
     WriteSuperblock(image, sb);
@@ -246,7 +247,7 @@ public static class SysVModifier {
     //     chain pointer — read the chain block to refill, but the chain
     //     block itself becomes our allocated block.
     if (sb.NFree == 0)
-      throw new IOException("SysV: free-block cache underflow (corrupt image).");
+      throw new IOException("SysV: out of free space.");
 
     sb.NFree--;
     var block = sb.Free[sb.NFree];
@@ -254,8 +255,10 @@ public static class SysVModifier {
     if (sb.NFree == 0) {
       // We just popped the chain pointer (slot 0). Either refill from the
       // chained group or, if it was a terminator (0), bail out.
-      if (block == 0)
+      if (block == 0) {
+        sb.NFree = 1;    // the terminator stays, or the next block freed would be taken for a chain
         throw new IOException("SysV: out of free space (no chain follows in-line cache).");
+      }
 
       // Read the chain block: u16 nfree; u8 pad[2]; u32 free[50].
       var chainBuf = new byte[BlockSize];
@@ -282,6 +285,11 @@ public static class SysVModifier {
   /// </summary>
   private static void FreeBlock(Stream image, ref Superblock sb, uint block) {
     if (block == 0) return;
+    if (sb.NFree == 0) {
+      // An empty list has no chain to follow; slot 0 says so.
+      sb.Free[0] = 0;
+      sb.NFree = 1;
+    }
     if (sb.NFree >= FreeCacheSize) {
       // Cache full: spill the current cache into the about-to-be-freed
       // block, then reset the cache to (nfree=1, sFree[0]=block).
@@ -302,6 +310,102 @@ public static class SysVModifier {
     sb.Free[sb.NFree] = block;
     sb.NFree++;
     sb.TFree++;
+  }
+
+  // ── Free list against the inodes ──────────────────────────────────────
+
+  /// <summary>
+  /// Builds the free list anew from what no inode holds, as <c>fsck -s</c> does. A
+  /// defragmentation ends with this: the list names blocks one by one, and the moves
+  /// have put files onto some of them.
+  /// </summary>
+  internal static void RebuildFreeList(Stream image) {
+    ArgumentNullException.ThrowIfNull(image);
+    var sb = ReadSuperblock(image);
+    RebuildFreeList(image, sb, UsedBlocks(image, sb));
+    WriteSuperblock(image, sb);
+  }
+
+  private static void RebuildFreeList(Stream image, Superblock sb, HashSet<uint> used) {
+    Array.Clear(sb.Free);    // slot 0 stays zero: the end of the list
+    sb.NFree = 1;
+    sb.TFree = 0;
+    // Highest first, so that the lowest block is the next one handed out.
+    // Blocks the image does not reach are left out, whatever size the superblock claims.
+    for (var block = Math.Min(sb.TotalBlocks, image.Length / BlockSize) - 1; block >= FirstDataBlock(sb); --block)
+      if (!used.Contains((uint)block)) FreeBlock(image, ref sb, (uint)block);
+  }
+
+  /// <summary>
+  /// Replaces a free list that cannot be right: one that names a block a file holds, a block
+  /// outside the data area or the same block twice, or whose chain leads nowhere. Volumes
+  /// defragmented before the list was kept in step have such a list, and allocating from it
+  /// writes one file over another.
+  /// </summary>
+  private static void EnsureFreeList(Stream image, Superblock sb) {
+    var used = UsedBlocks(image, sb);
+    if (!IsFreeListSound(image, sb, used)) RebuildFreeList(image, sb, used);
+  }
+
+  private static bool IsFreeListSound(Stream image, Superblock sb, HashSet<uint> used) {
+    var seen = new HashSet<uint>();
+    var count = sb.NFree;
+    var slots = sb.Free;
+    var chain = new byte[BlockSize];
+    while (true) {
+      if (count is 0 or > FreeCacheSize) return false;
+      for (var i = 0; i < count; ++i) {
+        var block = slots[i];
+        if (i == 0 && block == 0) continue;
+        if (block < FirstDataBlock(sb) || block >= sb.TotalBlocks || used.Contains(block) || !seen.Add(block)) return false;
+      }
+      if (slots[0] == 0) return true;
+
+      image.Position = (long)slots[0] * BlockSize;
+      if (image.Position + BlockSize > image.Length) return false;
+      image.ReadExactly(chain);
+      count = BinaryPrimitives.ReadUInt16LittleEndian(chain);
+      slots = new uint[FreeCacheSize];
+      for (var i = 0; i < FreeCacheSize; ++i)
+        slots[i] = BinaryPrimitives.ReadUInt32LittleEndian(chain.AsSpan(4 + i * 4));
+    }
+  }
+
+  private static uint FirstDataBlock(Superblock sb) => (uint)(FirstInodeBlock + sb.IListBlocks);
+
+  /// <summary>Every block some inode holds.</summary>
+  private static HashSet<uint> UsedBlocks(Stream image, Superblock sb) {
+    var used = new HashSet<uint>();
+    var inodes = (uint)(sb.IListBlocks * (BlockSize / InodeSize));
+    for (var ino = 1u; ino <= inodes; ++ino)
+      used.UnionWith(BlocksOf(image, ReadInode(image, ino), sb.TotalBlocks));
+    return used;
+  }
+
+  /// <summary>
+  /// The blocks an inode holds: data, and the indirect blocks that name the data past the
+  /// tenth block. A pointer of zero is a hole and holds nothing.
+  /// </summary>
+  private static IEnumerable<uint> BlocksOf(Stream image, byte[] inode, uint totalBlocks) {
+    // Files, folders and links have blocks; a device keeps its number in the same place.
+    var type = BinaryPrimitives.ReadUInt16LittleEndian(inode) & 0xF000;
+    if (type is not (0x8000 or 0x4000 or 0xA000)) yield break;
+    for (var i = 0; i < DirectZones + 3; ++i) {
+      var root = Read24(inode.AsSpan(12 + i * 3));
+      foreach (var block in Tree(root, Math.Max(0, i - DirectZones + 1))) yield return block;
+    }
+
+    IEnumerable<uint> Tree(uint block, int levels) {
+      if (block == 0 || block >= totalBlocks) yield break;
+      yield return block;
+      if (levels == 0 || ((long)block + 1) * BlockSize > image.Length) yield break;
+      var table = new byte[BlockSize];
+      image.Position = (long)block * BlockSize;
+      image.ReadExactly(table);
+      for (var i = 0; i < BlockSize; i += 4)
+        foreach (var below in Tree(BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(i)), levels - 1))
+          yield return below;
+    }
   }
 
   // ── Inode allocation ──────────────────────────────────────────────────
@@ -367,14 +471,19 @@ public static class SysVModifier {
     if ((mode & 0xF000) == 0x4000)
       throw new InvalidOperationException("SysV: refusing to free a directory inode via FreeFileInode.");
 
-    // 10 direct zone pointers — modifier only ever allocates direct zones.
-    for (var i = 0; i < DirectZones; i++) {
-      var zone = Read24(inode.AsSpan(12 + i * 3));
-      if (zone == 0) break;
-      // Wipe the data block before returning it to the free list (matches
-      // the IArchiveModifiable.Remove contract: "wipe all on-disk traces").
-      var wipe = new byte[BlockSize];
-      WriteAt(image, (long)zone * BlockSize, wipe);
+    // Another name still holds the file: only the count goes down.
+    var links = BinaryPrimitives.ReadUInt16LittleEndian(inode.AsSpan(2));
+    if (links > 1) {
+      BinaryPrimitives.WriteUInt16LittleEndian(inode.AsSpan(2), (ushort)(links - 1));
+      WriteAt(image, InodeTableOffset() + (long)(inum - 1) * InodeSize, inode);
+      return;
+    }
+
+    // Every block the file holds, those behind its indirect blocks and the
+    // indirect blocks themselves included. Each is wiped before it goes back to
+    // the free list (the IArchiveModifiable.Remove contract: "wipe all on-disk traces").
+    foreach (var zone in BlocksOf(image, inode, sb.TotalBlocks).ToList()) {
+      WriteAt(image, (long)zone * BlockSize, new byte[BlockSize]);
       FreeBlock(image, ref sb, zone);
     }
 

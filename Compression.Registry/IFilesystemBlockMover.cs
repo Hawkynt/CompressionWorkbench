@@ -17,7 +17,8 @@ public interface IFilesystemBlockMover {
   /// to <paramref name="dstOffset"/> within <paramref name="image"/>.
   /// Optionally zeros the source region after the copy (controlled by
   /// <paramref name="zeroSource"/>). Caller is responsible for ensuring the
-  /// destination region is free.
+  /// destination region is free, or part of the source: a run that moves by less
+  /// than its own length lands on a part of itself.
   /// </summary>
   void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false);
 
@@ -26,6 +27,12 @@ public interface IFilesystemBlockMover {
   /// structures (FAT chain, directory entries, bitmaps, etc.) to update every
   /// reference from the old cluster range to the new one.
   /// </summary>
+  /// <remarks>
+  /// The free map has to be right as well, or the next file added is written over this one.
+  /// Where old and new range overlap, the blocks in both stay allocated: release the old
+  /// range first and claim the new one afterwards. A format whose free space is a list
+  /// rather than a map may leave the list to one rebuild after the last move.
+  /// </remarks>
   /// <param name="image">The filesystem image stream.</param>
   /// <param name="fileName">The file whose extent was moved (used to locate
   /// the directory entry that needs its start-cluster patched).</param>

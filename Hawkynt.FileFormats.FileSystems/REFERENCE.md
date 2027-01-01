@@ -1499,7 +1499,7 @@ Opt-in capability for filesystems that support true in-place defragmentation via
 | `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Whether `UpdateAllocationAfterMove` repoints exactly the run it is told about and leaves the owner's other runs alone. |
 | `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | Whether this mover copes with a run being held outside the volume while the rest of the layout moves. |
 | `SupportsScatteredRelink` | `bool SupportsScatteredRelink { get; }` | Whether this mover can relink an owner's whole allocation in one call. A fragmented file's runs have to become a single chain; `UpdateAllocationAfterMove`, called once per run, can only describe each run as a file of its own — which truncates the file to its last run. A mover that returns false is never asked to move a fragmented owner: the caller falls back to a rebuild instead. |
-| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Copies `length` bytes from `srcOffset` to `dstOffset` within `image`. Optionally zeros the source region after the copy (controlled by `zeroSource`). Caller is responsible for ensuring the destination region is free. |
+| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Copies `length` bytes from `srcOffset` to `dstOffset` within `image`. Optionally zeros the source region after the copy (controlled by `zeroSource`). Caller is responsible for ensuring the destination region is free, or part of the source: a run that moves by less than its own length lands on a part of itself. |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` | Patches filesystem metadata after a raw extent move. Walks the allocation structures (FAT chain, directory entries, bitmaps, etc.) to update every reference from the old cluster range to the new one. |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` | Repoints a run the way `UpdateAllocationAfterMove` does, but says whether the space it came from should be released. |
 | `UpdateAllocationScattered` | `void UpdateAllocationScattered(Stream image, string fileName, IReadOnlyList<long> oldBlockOffsets, IReadOnlyList<long> newBlockOffsets, IReadOnlySet<long> blocksLiveElsewhere)` | Rewrites `fileName`'s allocation so that it occupies `newBlockOffsets` in that order, having previously occupied `oldBlockOffsets`. Both lists are one entry per allocation block, in the file's own order. |
@@ -8665,6 +8665,7 @@ Implements `IFilesystemBlockMover`.
 | `Init` | `void Init(Stream image)` | Reads the geometry and finds the allocation bitmap. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Performs the move extent operation. |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `BfsFormatDescriptor`
 
@@ -13755,6 +13756,7 @@ Implements `IFilesystemBlockMover`.
 | `Init` | `void Init(Stream image)` | Reads where the volume keeps its allocation bitmap. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Performs the move extent operation. |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `HpfsEntry`
 
@@ -17014,8 +17016,9 @@ Implements `IFilesystemBlockMover`.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `OpenVmsBlockMover` | `OpenVmsBlockMover()` |  |
-| `BlockSize` | `int BlockSize { get; }` | Allocation unit in bytes. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: past the volume's own structures. |
+| `BlockSize` | `int BlockSize { get; }` | Allocation unit in bytes: one cluster. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: the first cluster past the volume's own structures. |
+| `Init` | `void Init(Stream image)` | Reads how many blocks the volume allocates at a time. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
 
@@ -20677,7 +20680,7 @@ Formats an empty UFS2 volume the way FreeBSD's `newfs -O2` lays one out with its
 
 #### `UfsBlockMover`
 
-In-place UFS1 block mover. Moves block-aligned extents within a UFS1 image and patches the inode's direct block pointers + CG bitmap so the file remains reachable at its new location. Streaming: the image is never loaded whole. Reads go through a `SectorCache`; metadata updates (inode block pointers, bitmap bits, CG header) are targeted single-region writes with `Flush` barriers between steps so a crash mid-update leaves the image in a fsck-recoverable state. Scope: single-cylinder-group profile (matches what `UfsWriter` emits). Multi-CG UFS volumes would need additional work — walk the CG header table for the target block's group rather than assuming CG 0.
+Moves a file's blocks inside a UFS1 volume for the defragmentation planner. The copy, the pointers and the free maps are `UfsModifier`'s; this type knows the geometry the planner asks for.
 
 Implements `IFilesystemBlockMover`.
 
@@ -20690,7 +20693,7 @@ Implements `IFilesystemBlockMover`.
 | `Init` | `void Init(Stream image)` | Initialises geometry from the UFS1 superblock. Must be called before any moves. Reads only the superblock (~1.4 KB) — no whole-image load. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `OffsetToFrag` | `int OffsetToFrag(long offset)` | Converts a byte offset to a fragment number. |
-| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` | Performs the update allocation after move operation. |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
 
 #### `UfsEntry`
 
@@ -21599,7 +21602,7 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 
 #### `XenixModifier`
 
-In-place modifier for Microsoft / SCO Xenix V (s5fs-compatible) filesystem images emitted by `XenixWriter`. Performs Add / Remove with O(touched bytes) random-access I/O against the existing image — only the superblock, the affected inode slots, the root directory's first zone, and the file's data zones are read or written. s5fs free-list caches. The on-disk superblock carries an inode free-list cache (`s_ninode` + `s_inode[NICINOD]`) and a data-zone free-list cache (`s_nfree` + `s_free[NICFREE]`). On `AddFile` we pop from the cache (refilling from a full inode-table or zone-usage scan when empty); on `RemoveFile` we push back into the cache (with the classic s5fs "indirect free list" spill into a freed block when the cache fills, or silently dropping the freed entry when even the spill is full — it'll be discovered by the next refill scan). The WORM writer leaves the caches empty (s_ninode == s_nfree == 0), so the first mutating operation always seeds both caches from scratch.Scope. Files are addressed through the inode's 10 direct zone slots only — same budget as the WORM writer. Files larger than `10 * blockSize` bytes are rejected with `NotSupportedException` (indirect blocks are out of scope here the same way they are for WORM). Additions extend the image past its current length when new zones are needed. Inode allocation reuses unused slots inside the existing inode table — when the table is exhausted the operation throws cleanly; growing the inode table would require shifting every data zone and is left to a full rebuild.Root-only. The modifier wires new dir-ents into the root directory (inode 2). Nested paths flatten to their leaf names (matching the flat-root scope of the IArchiveModifiable contract for s5fs-style writers).
+In-place modifier for Microsoft / SCO Xenix V (s5fs-compatible) filesystem images emitted by `XenixWriter`. Performs Add / Remove with O(touched bytes) random-access I/O against the existing image — only the superblock, the affected inode slots, the root directory's first zone, and the file's data zones are read or written. s5fs free-list caches. The on-disk superblock carries an inode free-list cache (`s_ninode` + `s_inode[NICINOD]`) and a data-zone free-list cache (`s_nfree` + `s_free[NICFREE]`). On `AddFile` we pop from the cache (refilling from a full inode-table scan when empty); on `RemoveFile` we push back into it. The zone list is checked against the inodes before every edit and rebuilt where the two disagree, as `fsck -s` does: the WORM writer leaves it empty, and a list that names a file's zone would have the next file written over that one.Scope. Files are addressed through the inode's 10 direct zone slots only — same budget as the WORM writer. Files larger than `10 * blockSize` bytes are rejected with `NotSupportedException` (indirect blocks are out of scope here the same way they are for WORM). Additions extend the image past its current length when new zones are needed. Inode allocation reuses unused slots inside the existing inode table — when the table is exhausted the operation throws cleanly; growing the inode table would require shifting every data zone and is left to a full rebuild.Root-only. The modifier wires new dir-ents into the root directory (inode 2). Nested paths flatten to their leaf names (matching the flat-root scope of the IArchiveModifiable contract for s5fs-style writers).
 
 | Member | Signature | Summary |
 | --- | --- | --- |

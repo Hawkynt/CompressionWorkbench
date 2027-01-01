@@ -35,7 +35,7 @@ public static class TrsdosModifier {
   private const int SignatureOffset = 0xCD;
 
   /// <summary>Geometry derived from the image stream by probing the GAT signature.</summary>
-  private readonly record struct Geometry(int Spt, int Tracks, int GranulesPerTrack, int TotalGranules, int DirTrackOffset) {
+  private readonly record struct Geometry(int Spt, int Tracks, int TotalGranules, int DirTrackOffset) {
     public int DirEntriesStart => DirTrackOffset + SectorSize * 2;
     public int MaxEntries => (Spt - 2) * SectorSize / DirEntrySize;
   }
@@ -51,10 +51,9 @@ public static class TrsdosModifier {
       if (trackOffset + SectorSize * 2 + DirEntrySize > len) continue;
       image.Position = trackOffset + SignatureOffset;
       if (image.ReadByte() != SignatureByte) continue;
-      var granulesPerTrack = Math.Max(1, spt / GranuleSize);
       var tracks = (int)(len / (long)(spt * SectorSize));
       if (tracks < 1) continue;
-      geo = new Geometry(spt, tracks, granulesPerTrack, tracks * granulesPerTrack, trackOffset);
+      geo = new Geometry(spt, tracks, Math.Min(tracks * spt / GranuleSize, byte.MaxValue + 1), trackOffset);
       return true;
     }
     return false;
@@ -160,6 +159,11 @@ public static class TrsdosModifier {
     return false;
   }
 
+  /// <summary>Writes the GAT anew from the directory, after files have moved.</summary>
+  internal static void RebuildGat(Stream image) {
+    if (TryProbe(image, out var geo)) UpdateGat(image, geo, BuildUsedGranules(ReadDirSectors(image, geo), geo));
+  }
+
   // ── Directory sector I/O ────────────────────────────────────────────
 
   /// <summary>Reads the directory records area (track 17 sectors 2..N) into a buffer.</summary>
@@ -194,10 +198,11 @@ public static class TrsdosModifier {
   /// records, plus the reserved directory track.</summary>
   private static bool[] BuildUsedGranules(byte[] dir, Geometry geo) {
     var used = new bool[geo.TotalGranules];
-    for (var g = 0; g < geo.GranulesPerTrack; g++) {
-      var gi = DirectoryTrack * geo.GranulesPerTrack + g;
-      if (gi < used.Length) used[gi] = true;
-    }
+    // Granules are counted straight through the volume, so a track of 18 sectors does not
+    // start on one: the directory track holds every granule that reaches into its sectors.
+    var directory = geo.DirTrackOffset / SectorSize;
+    for (var g = directory / GranuleSize; g <= (directory + geo.Spt - 1) / GranuleSize; g++)
+      if (g < used.Length) used[g] = true;
     for (var i = 0; i < geo.MaxEntries; i++) {
       var recOff = i * DirEntrySize;
       var attr = dir[recOff];

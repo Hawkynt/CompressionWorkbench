@@ -81,10 +81,7 @@ public sealed class Os9RbfBlockMover : IFilesystemBlockMover {
         BinaryPrimitives.WriteUInt16BigEndian(fd.AsSpan(segOff + 3), (ushort)sectorCount);
 
         // Update bitmap: free old, allocate new.
-        for (var i = 0; i < sectorCount; i++) {
-          MarkFree(bitmap, oldLsn + i);
-          MarkAllocated(bitmap, newLsn + i);
-        }
+        Repoint(bitmap, oldLsn, newLsn, sectorCount);
 
         // Write back FD and bitmap.
         WriteSector(image, fileFdLsn, fd);
@@ -142,10 +139,7 @@ public sealed class Os9RbfBlockMover : IFilesystemBlockMover {
         }
 
         // Update bitmap.
-        for (var i = 0; i < sectorCount; i++) {
-          MarkFree(bitmap, oldLsn + i);
-          MarkAllocated(bitmap, newLsn + i);
-        }
+        Repoint(bitmap, oldLsn, newLsn, sectorCount);
 
         WriteSector(image, fileFdLsn, fd);
         image.Flush(); // Crash barrier: FD update durable before bitmap.
@@ -212,6 +206,12 @@ public sealed class Os9RbfBlockMover : IFilesystemBlockMover {
   }
 
   // ── Bitmap helpers ─────────────────────────────────────────────────────
+
+  /// <summary>Frees the old run, then claims the new one: in that order the sectors both share stay claimed.</summary>
+  private static void Repoint(byte[] bitmap, int oldLsn, int newLsn, int count) {
+    for (var i = 0; i < count; i++) MarkFree(bitmap, oldLsn + i);
+    for (var i = 0; i < count; i++) MarkAllocated(bitmap, newLsn + i);
+  }
 
   private static void MarkAllocated(byte[] bitmap, int lsn) {
     var byteIdx = lsn / 8;

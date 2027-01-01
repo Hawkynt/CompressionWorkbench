@@ -106,6 +106,7 @@ public static class Ods1Modifier {
     // A single 512-byte bitmap block can track 4096 LBNs (= 2 MB of volume),
     // which is the hard ceiling for this Stage-1 modifier — beyond that the
     // volume would need a multi-block bitmap which the writer doesn't emit.
+    ClaimLiveFiles(img);
     var bitmap = img.AsSpan(BitmapLbn * LbnSize, ReadBitmapLbns(img) * LbnSize).ToArray();
     var dataStart = (uint)(ReadIndexfLbn(img) + IndexfHeaderSlots);
     var bitmapCapacity = (uint)(LbnSize * 8);
@@ -188,6 +189,41 @@ public static class Ods1Modifier {
 
   // ── internals ─────────────────────────────────────────────────────────────
 
+  /// <summary>Takes a moved file's new blocks in BITMAP.SYS and releases those it left.</summary>
+  internal static void MoveAllocation(Stream image, uint oldLbn, uint newLbn, uint blocks) {
+    var front = new byte[(BitmapLbn + 1) * LbnSize];
+    image.Position = 0;
+    image.ReadExactly(front);
+    front = new byte[Math.Min(image.Length, (long)(BitmapLbn + ReadBitmapLbns(front)) * LbnSize)];
+    image.Position = 0;
+    image.ReadExactly(front);
+
+    for (var i = 0u; i < blocks; i++) SetBitmapBit(front, oldLbn + i, allocated: false);
+    for (var i = 0u; i < blocks; i++) SetBitmapBit(front, newLbn + i, allocated: true);
+
+    image.Position = (long)BitmapLbn * LbnSize;
+    image.Write(front.AsSpan(BitmapLbn * LbnSize));
+  }
+
+  /// <summary>
+  /// Marks what the file headers name as allocated. A volume defragmented before the bitmap
+  /// was kept in step has files on blocks its bitmap calls free.
+  /// </summary>
+  private static void ClaimLiveFiles(byte[] img) {
+    for (var i = 0; i < IndexfHeaderSlots; i++) {
+      var at = (ReadIndexfLbn(img) + i) * LbnSize;
+      if (at + LbnSize > img.Length) return;
+      var header = img.AsSpan(at, LbnSize);
+      var map = header[1] * 2;
+      if (BinaryPrimitives.ReadUInt16LittleEndian(header[2..]) == 0 || map + 6 > LbnSize) continue;
+      var blocks = BinaryPrimitives.ReadUInt16LittleEndian(header[map..]) + 1u;
+      var start = ((uint)BinaryPrimitives.ReadUInt16LittleEndian(header[(map + 2)..]) << 16)
+                | BinaryPrimitives.ReadUInt16LittleEndian(header[(map + 4)..]);
+      if (start == 0) continue;
+      for (var b = 0u; b < blocks; b++) SetBitmapBit(img, start + b, allocated: true);
+    }
+  }
+
   private static int FindHeaderSlotByName(byte[] img, string stem, string ext) {
     Span<byte> nameBuf = stackalloc byte[MaxNameStem];
     Span<byte> extBuf = stackalloc byte[MaxNameExt];
@@ -226,7 +262,7 @@ public static class Ods1Modifier {
 
   private static void SetBitmapBit(byte[] img, uint lbn, bool allocated) {
     var byteIdx = BitmapLbn * LbnSize + (int)(lbn / 8);
-    if (byteIdx >= img.Length) return;
+    if (byteIdx >= Math.Min(img.Length, (BitmapLbn + ReadBitmapLbns(img)) * LbnSize)) return;
     var bit = (byte)(1 << (int)(lbn % 8));
     if (allocated) img[byteIdx] |= bit;
     else img[byteIdx] = (byte)(img[byteIdx] & ~bit);

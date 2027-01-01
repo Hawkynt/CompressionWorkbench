@@ -445,6 +445,7 @@ public sealed class OpenVmsFormatDescriptor : IFormatDescriptor, IArchiveFormatO
   private void DefragmentWithPlanner(Stream archive, DefragOptions options) {
     archive.Position = 0;
     var mover = new OpenVmsBlockMover();
+    mover.Init(archive);
 
     var extents = this.EnumerateExtents(archive).ToList();
     options.OnProgress?.Invoke(new DefragProgressEvent(

@@ -217,18 +217,23 @@ public static class DefragPlannerExecutor {
           continue;
         }
 
+        // A run may move onto a part of itself, so the whole of it is lifted
+        // before any of it is put down: naming block by block would overwrite
+        // the occupant of a block that is still to be moved.
+        var origins = new List<long>();
         for (var at = 0L; at < move.Length; at += step) {
           var from = move.SrcOffset + at;
-          var to = move.DstOffset + at;
-          if (!occupant.TryGetValue(from, out var origin)) {
+          if (!occupant.Remove(from, out var origin)) {
             origin = from;
-            occupant[from] = from;
-            this._finalOf[from] = from;
             list.Add(from);
           }
-          occupant[to] = origin;
-          this._finalOf[origin] = to;
-          if (from != to) occupant.Remove(from);
+          origins.Add(origin);
+        }
+
+        for (var i = 0; i < origins.Count; ++i) {
+          var to = move.DstOffset + i * step;
+          occupant[to] = origins[i];
+          this._finalOf[origins[i]] = to;
         }
       }
 

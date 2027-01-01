@@ -292,6 +292,16 @@ blocks are not 4 KiB long, and edits damaged or emptied most volumes of Linux. A
 by shrinking it or where its blocks cannot be moved, only if it holds nothing but plain files and
 folders of this library. Created volumes have no free space.
 
+A defragmentation leaves the free map in step with the files, and a run may land on a part of itself.
+Before, the next `add` after a `defragment` wrote over live files on SysV, Xenix, TI-99, ODS-1, OpenVMS,
+Human68k, PC-98, OS-9, HPFS and UFS volumes, and a run moving by less than its own length lost its chain on
+exFAT, ext1, GEMDOS and MSA. SysV and Xenix build their free list anew after the last move, as `fsck -s`
+does. Volumes defragmented by earlier versions are safe to edit: SysV, Xenix, TI-99, ODS-1, OpenVMS and
+QNX4 check what the map calls free against what the files hold before they allocate. An `add` also no
+longer takes the blocks of files over 10 KiB on Xenix, the occupied clusters of OpenVMS volumes over
+32 MiB or the directory track of TRSDOS disks with 18 sectors to a track, and removing one of two names
+of a file on SysV and Xenix keeps the contents for the other.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,

@@ -356,6 +356,7 @@ public sealed class TrsdosFormatDescriptor :
 
     Compression.Core.Layout.DefragPlannerExecutor.Execute(archive, options, mover, moves,
       archive.Length, reinitAfterMove: null);
+    TrsdosModifier.RebuildGat(archive);
 
     archive.Position = 0;
     var postExtents = TrsdosExtentMap.Enumerate(archive).ToList();

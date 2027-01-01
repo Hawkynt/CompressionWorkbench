@@ -109,9 +109,10 @@ public sealed class Ext1BlockMover : IFilesystemBlockMover {
     PatchInodeBlockPointersStream(image, cache, fileName, oldFirstBlock, newFirstBlock, blockCount);
     image.Flush();
 
-    // Step 3: Release old blocks in bitmap (clear bits).
+    // Step 3: Release old blocks in bitmap (clear bits), except those the run moved onto itself.
     for (var i = 0; i < blockCount; i++)
-      ClearBitmapBitStream(image, _blockBitmapOffset, (int)(oldFirstBlock + (uint)i - _firstDataBlock));
+      if (oldFirstBlock + i < newFirstBlock || oldFirstBlock + i >= newFirstBlock + blockCount)
+        ClearBitmapBitStream(image, _blockBitmapOffset, (int)(oldFirstBlock + (uint)i - _firstDataBlock));
     cache.Invalidate(_blockBitmapOffset, _blockSize);
     image.Flush();
   }

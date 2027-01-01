@@ -94,7 +94,12 @@ public sealed class BfsBlockMover : IFilesystemBlockMover {
   }
 
   /// <inheritdoc />
-  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length) {
+  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)
+    => this.UpdateAllocationAfterMove(image, fileName, oldOffset, newOffset, length, releaseOldSpace: true);
+
+  /// <inheritdoc />
+  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset,
+      long length, bool releaseOldSpace) {
     ArgumentNullException.ThrowIfNull(image);
     ArgumentNullException.ThrowIfNull(fileName);
     if (this._blockSize == 0) this.Init(image);
@@ -122,7 +127,9 @@ public sealed class BfsBlockMover : IFilesystemBlockMover {
 
     // The bitmap says which blocks are taken; leaving it behind would let the
     // next file added to the volume be allocated straight on top of this one.
-    this.SetBits(image, oldBlock, runLength, used: false);
+    // A run that was held outside the volume left its old space long ago; another file may be there.
+    if (releaseOldSpace)
+      this.SetBits(image, oldBlock, runLength, used: false);
     this.SetBits(image, newBlock, runLength, used: true);
     image.Flush();
   }

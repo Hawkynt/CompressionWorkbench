@@ -15,12 +15,11 @@ namespace FileSystem.Xenix;
 /// free-list cache (<c>s_ninode</c> + <c>s_inode[NICINOD]</c>) and a data-zone
 /// free-list cache (<c>s_nfree</c> + <c>s_free[NICFREE]</c>). On
 /// <see cref="AddFile"/> we pop from the cache (refilling from a full
-/// inode-table or zone-usage scan when empty); on <see cref="RemoveFile"/> we
-/// push back into the cache (with the classic s5fs "indirect free list" spill
-/// into a freed block when the cache fills, or silently dropping the freed
-/// entry when even the spill is full — it'll be discovered by the next refill
-/// scan). The WORM writer leaves the caches empty (s_ninode == s_nfree == 0),
-/// so the first mutating operation always seeds both caches from scratch.</para>
+/// inode-table scan when empty); on <see cref="RemoveFile"/> we push back into
+/// it. The zone list is checked against the inodes before every edit and rebuilt
+/// where the two disagree, as <c>fsck -s</c> does: the WORM writer leaves it
+/// empty, and a list that names a file's zone would have the next file written
+/// over that one.</para>
 ///
 /// <para><b>Scope.</b> Files are addressed through the inode's 10 direct zone
 /// slots only — same budget as the WORM writer. Files larger than
@@ -49,7 +48,7 @@ public static class XenixModifier {
   private const int DirectZones = 10;
   private const int DirEntrySize = 16;
   private const int MaxNameLength = 14;
-  private const int EntriesPerZone = BlockSize / DirEntrySize; // 64
+  private const uint MaxZone = 0xFFFFFF;       // an inode names a zone in 24 bits
 
   // S_IFREG | 0644
   private const ushort ModeRegularFile = 0x81A4;
@@ -58,8 +57,7 @@ public static class XenixModifier {
   // s5fs superblock cache sizes (Xenix V tunables).
   //
   // Layout (LE) we maintain inside the superblock at +SuperblockOffset:
-  //   sb +  0  u16 s_isize          (zones in the inode list — kept zero,
-  //                                  derived from inode table block count)
+  //   sb +  0  u16 s_isize          (first zone behind the inode list)
   //   sb +  2  u32 s_fsize          (total blocks in the filesystem)
   //   sb +  6  u16 s_nfree          (count of free-zone entries in s_free[])
   //   sb +  8  u32 s_free[NICFREE]  (cached free-zone block numbers)
@@ -113,35 +111,17 @@ public static class XenixModifier {
     // Refill caches lazily from a full image scan when empty.
     if (BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSNinode)) == 0)
       RefillInodeCache(image, sb);
-    if (BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSNfree)) == 0)
-      RefillZoneCache(image, sb);
+    EnsureFreeList(image, sb);
 
     // 1. Allocate inode.
     var newInodeNum = PopInode(sb)
       ?? throw new IOException("Xenix R/W: no free inodes available in the inode table.");
 
-    // 2. Allocate zones (extending the image past the current end is fine —
-    //    Zone numbers come from s_free[] which the refill seeded with every
-    //    free block at or above firstDataBlock).
-    var zonesNeeded = data.Length == 0 ? 0 : (data.Length + BlockSize - 1) / BlockSize;
+    // 2. Allocate zones. The volume grows when its free list is empty.
+    var zonesNeeded = (data.Length + BlockSize - 1) / BlockSize;
     var allocatedZones = new List<uint>(zonesNeeded);
-    try {
-      for (var i = 0; i < zonesNeeded; i++) {
-        var z = PopZone(image, sb)
-          ?? throw new IOException(
-            "Xenix R/W: no free data zones available (image freelist + refill scan exhausted).");
-        allocatedZones.Add(z);
-      }
-    } catch {
-      // Roll allocated zones back into the cache (best-effort; if the cache
-      // overflows on push, the next refill scan will pick them up).
-      foreach (var z in allocatedZones)
-        PushZone(image, sb, z);
-      // Roll the inode back onto the cache as well.
-      PushInode(sb, (uint)newInodeNum);
-      WriteSuperblock(image, sb);
-      throw;
-    }
+    for (var i = 0; i < zonesNeeded; i++)
+      allocatedZones.Add(PopZone(image, sb));
 
     // 3. Write the file body into the allocated zones.
     var written = 0;
@@ -202,7 +182,7 @@ public static class XenixModifier {
 
         // Read the target inode + refuse directories.
         var tgt = ReadInode(image, ino);
-        var (tgtMode, _, tgtZones) = ParseInode(tgt);
+        var (tgtMode, _, _) = ParseInode(tgt);
         if ((tgtMode & 0xF000) == InodeModeDir)
           throw new InvalidOperationException(
             $"Xenix R/W: refusing to remove directory '{name}'.");
@@ -211,10 +191,17 @@ public static class XenixModifier {
         Array.Clear(dirData, off, DirEntrySize);
         WriteAt(image, (long)zone * BlockSize, dirData);
 
-        // 2. Free target's data zones back into the s_free[] cache.
-        for (var i = 0; i < DirectZones; i++) {
-          var fz = tgtZones[i];
-          if (fz == 0) break;
+        // Another name still holds the file: only the count goes down.
+        var links = BinaryPrimitives.ReadUInt16LittleEndian(tgt.AsSpan(2));
+        if (links > 1) {
+          BinaryPrimitives.WriteUInt16LittleEndian(tgt.AsSpan(2), (ushort)(links - 1));
+          WriteInode(image, ino, tgt);
+          return true;
+        }
+
+        // 2. Free every block the file holds, its indirect blocks included.
+        EnsureFreeList(image, sb);
+        foreach (var fz in BlocksOf(image, tgt).ToList()) {
           if (wipeData)
             WriteAt(image, (long)fz * BlockSize, new byte[BlockSize]);
           PushZone(image, sb, fz);
@@ -258,66 +245,48 @@ public static class XenixModifier {
   }
 
   /// <summary>
-  /// Pops one zone off the s_free[] cache. When the cache empties and the top
-  /// of the cache pointed at an indirect-list block (the classic s5fs spill
-  /// chain), pull the next NICFREE addresses out of that block before
-  /// returning. Returns null only when truly out of free zones.
+  /// Takes the next free zone. Slot 0 of the list is not a zone like the others: it names the
+  /// block that holds the next part of the list, or is zero where the list ends. With nothing
+  /// left on the list the volume grows by one zone.
   /// </summary>
-  private static uint? PopZone(Stream image, byte[] sb) {
-    var n = BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSNfree));
-    if (n == 0) return null;
-    // LIFO pop from the top.
-    n--;
+  private static uint PopZone(Stream image, byte[] sb) {
+    var n = BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSNfree)) - 1;
     var zone = BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(OffSFree + n * 4));
-    BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFree + n * 4), 0);
-    BinaryPrimitives.WriteUInt16LittleEndian(sb.AsSpan(OffSNfree), n);
-
-    // Classic s5fs spill: s_free[0] of an empty cache points at the next
-    // indirect block holding the next NICFREE zones. The WORM writer never
-    // emits a chain, but Remove may have spilled one when the cache filled.
-    if (n == 0) {
-      var chainHead = BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(OffSFree));
-      if (chainHead != 0 && zone == chainHead) {
-        // The block we just popped *is* the chain head — refill the cache
-        // from its contents before reusing the block itself as a data zone.
-        RefillFromIndirectBlock(image, sb, chainHead);
-      }
+    if (zone == 0) {
+      var size = BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(OffSFsize));
+      if (size > MaxZone) throw new IOException("Xenix R/W: the volume has no free zone and cannot grow further.");
+      BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFsize), size + 1);
+      return size;
     }
+
+    if (n > 0) {
+      BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFree + n * 4), 0);
+      BinaryPrimitives.WriteUInt16LittleEndian(sb.AsSpan(OffSNfree), (ushort)n);
+      return zone;
+    }
+
+    // The block that holds the next part of the list is itself free once that part is loaded.
+    var chain = ReadBlock(image, (long)zone * BlockSize);
+    chain.AsSpan(0, 2).CopyTo(sb.AsSpan(OffSNfree));
+    chain.AsSpan(2, NicFree * 4).CopyTo(sb.AsSpan(OffSFree));
     return zone;
   }
 
   /// <summary>
-  /// Pushes a freed zone onto the s_free[] cache. If the cache is full we
-  /// spill it into the freed block (classic s5fs indirect free list): the
-  /// freed block becomes the new chain head holding the current NICFREE
-  /// cached entries, and the cache restarts with the chain head as its only
-  /// entry. If even that fails we drop the entry — the next refill scan will
-  /// recover it.
+  /// Puts a zone on the free list. When the superblock has no slot left, its part of the list
+  /// moves into the zone being freed, and that zone becomes slot 0.
   /// </summary>
   private static void PushZone(Stream image, byte[] sb, uint zone) {
     var n = BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSNfree));
     if (n >= NicFree) {
-      // Spill: write the current cache into `zone`, then restart the cache
-      // with `zone` as its single entry (and the chain head).
-      var indirect = new byte[BlockSize];
-      // Layout of the indirect block: u16 count + u32 free[count] padded out
-      // to NICFREE entries. This matches sysv/sysv-fs conventions for the
-      // header-prefixed flavour; we keep `count = NicFree` always so the
-      // next refill knows exactly how many addresses to pull.
-      BinaryPrimitives.WriteUInt16LittleEndian(indirect.AsSpan(0), (ushort)NicFree);
-      for (var i = 0; i < NicFree; i++)
-        BinaryPrimitives.WriteUInt32LittleEndian(
-          indirect.AsSpan(2 + i * 4),
-          BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(OffSFree + i * 4)));
-      WriteAt(image, (long)zone * BlockSize, indirect);
-      // Reset cache with `zone` as the single live entry doubling as the
-      // chain head, exactly as classic s5fs maintains it.
-      for (var i = 0; i < NicFree; i++)
-        BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFree + i * 4), 0);
-      BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFree), zone);
-      BinaryPrimitives.WriteUInt16LittleEndian(sb.AsSpan(OffSNfree), 1);
-      return;
+      var chain = new byte[BlockSize];
+      sb.AsSpan(OffSNfree, 2).CopyTo(chain);
+      sb.AsSpan(OffSFree, NicFree * 4).CopyTo(chain.AsSpan(2));
+      WriteAt(image, (long)zone * BlockSize, chain);
+      sb.AsSpan(OffSFree, NicFree * 4).Clear();
+      n = 0;
     }
+
     BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFree + n * 4), zone);
     BinaryPrimitives.WriteUInt16LittleEndian(sb.AsSpan(OffSNfree), (ushort)(n + 1));
   }
@@ -330,8 +299,7 @@ public static class XenixModifier {
   /// reserves it for boot/bad-block bookkeeping). Stops at NICINOD entries.
   /// </summary>
   private static void RefillInodeCache(Stream image, byte[] sb) {
-    var inodeTableBlocks = InodeTableBlocks(image);
-    var totalInodesInTable = inodeTableBlocks * InodesPerBlock;
+    var totalInodesInTable = (int)(FirstDataZone(image, sb) - 2) * InodesPerBlock;
     BinaryPrimitives.WriteUInt16LittleEndian(sb.AsSpan(OffSNinode), 0);
 
     var inodeTableStart = 2L * BlockSize;
@@ -350,78 +318,101 @@ public static class XenixModifier {
     }
   }
 
+  // ── Free list against the inodes ────────────────────────────────────────
+
   /// <summary>
-  /// Refills the zone cache by walking every live inode's zone pointers to
-  /// derive the set of in-use blocks, then pushing every other block at or
-  /// above <c>firstDataBlock</c> onto the cache (up to NICFREE). Blocks past
-  /// the image end are also eligible — pushing them tells <see cref="PopZone"/>
-  /// it may extend the stream when writing.
+  /// Builds the free list anew from what no inode holds, as <c>fsck -s</c> does. A
+  /// defragmentation ends with this: the list names zones one by one, and the moves have put
+  /// files onto some of them.
   /// </summary>
-  private static void RefillZoneCache(Stream image, byte[] sb) {
-    var inodeTableBlocks = InodeTableBlocks(image);
-    var firstDataBlock = (uint)(2 + inodeTableBlocks);
+  internal static void RebuildFreeList(Stream image) {
+    ArgumentNullException.ThrowIfNull(image);
+    var sb = ReadSuperblock(image);
+    VerifyMagic(sb);
+    RebuildFreeList(image, sb, UsedZones(image, sb));
+    WriteSuperblock(image, sb);
+  }
 
-    var used = new HashSet<uint>();
-    var totalInodesInTable = inodeTableBlocks * InodesPerBlock;
-    var inodeTableStart = 2L * BlockSize;
-    for (var ino = 1; ino <= totalInodesInTable; ino++) {
-      var off = inodeTableStart + (long)(ino - 1) * InodeSize;
-      if (off + InodeSize > image.Length) break;
-      image.Position = off;
-      var inodeBuf = new byte[InodeSize];
-      image.ReadExactly(inodeBuf);
-      var mode = BinaryPrimitives.ReadUInt16LittleEndian(inodeBuf);
-      if (mode == 0) continue;
-      for (var i = 0; i < 13; i++) {
-        var z = Read24(inodeBuf.AsSpan(12 + i * 3));
-        if (z != 0) used.Add(z);
-      }
-    }
-
-    BinaryPrimitives.WriteUInt16LittleEndian(sb.AsSpan(OffSNfree), 0);
-    for (var i = 0; i < NicFree; i++)
-      BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFree + i * 4), 0);
-
-    // First, harvest unused blocks within the current image.
-    var imageBlocks = (uint)((image.Length + BlockSize - 1) / BlockSize);
-    var zone = firstDataBlock;
-    while (zone < imageBlocks
-        && BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSNfree)) < NicFree) {
-      if (!used.Contains(zone))
-        PushZone(image, sb, zone);
-      zone++;
-    }
-    // Then, seed the cache with addresses past the image end so Add can grow
-    // the file. PushZone never spills here because the cache only refilled to
-    // < NicFree above and we only top it up to NicFree.
-    var tail = imageBlocks;
-    while (BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSNfree)) < NicFree) {
-      PushZone(image, sb, tail);
-      tail++;
-    }
+  private static void RebuildFreeList(Stream image, byte[] sb, HashSet<uint> used) {
+    sb.AsSpan(OffSFree, NicFree * 4).Clear();    // slot 0 stays zero: the end of the list
+    BinaryPrimitives.WriteUInt16LittleEndian(sb.AsSpan(OffSNfree), 1);
+    var first = FirstDataZone(image, sb);
+    // Highest first, so that the lowest zone is the next one handed out.
+    // Zones the image does not reach are left out, whatever size the superblock claims.
+    var size = Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(OffSFsize)), image.Length / BlockSize);
+    for (var zone = size - 1; zone >= first; --zone)
+      if (!used.Contains((uint)zone)) PushZone(image, sb, (uint)zone);
   }
 
   /// <summary>
-  /// Pulls NICFREE addresses out of an indirect free-list block (the classic
-  /// s5fs spill format produced by <see cref="PushZone"/> on overflow) and
-  /// rehydrates the cache from them.
+  /// Replaces a free list that cannot be right: an empty one without its end mark, one that
+  /// names a zone a file holds, a zone outside the data area or the same zone twice, or one
+  /// whose chain leads nowhere. Allocating from such a list writes one file over another.
   /// </summary>
-  private static void RefillFromIndirectBlock(Stream image, byte[] sb, uint indirectBlock) {
-    if (indirectBlock == 0) return;
-    var off = (long)indirectBlock * BlockSize;
-    if (off + BlockSize > image.Length) return;
-    image.Position = off;
-    var buf = new byte[BlockSize];
-    image.ReadExactly(buf);
-    var count = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(0));
-    if (count > NicFree) count = NicFree;
-    for (var i = 0; i < NicFree; i++)
-      BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFree + i * 4), 0);
-    for (var i = 0; i < count; i++) {
-      var z = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(2 + i * 4));
-      BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFree + i * 4), z);
+  private static void EnsureFreeList(Stream image, byte[] sb) {
+    var used = UsedZones(image, sb);
+
+    // Volumes that grew while the recorded size stayed behind have files past their end.
+    var size = BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(OffSFsize));
+    var needed = used.Count == 0 ? 0 : used.Max() + 1;
+    if (size < needed) BinaryPrimitives.WriteUInt32LittleEndian(sb.AsSpan(OffSFsize), needed);
+
+    if (!IsFreeListSound(image, sb, used)) RebuildFreeList(image, sb, used);
+  }
+
+  private static bool IsFreeListSound(Stream image, byte[] sb, HashSet<uint> used) {
+    var first = FirstDataZone(image, sb);
+    var size = BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(OffSFsize));
+    var seen = new HashSet<uint>();
+    var count = BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSNfree));
+    var slots = sb.AsSpan(OffSFree, NicFree * 4).ToArray();
+    while (true) {
+      if (count is 0 or > NicFree) return false;
+      for (var i = 0; i < count; ++i) {
+        var zone = BinaryPrimitives.ReadUInt32LittleEndian(slots.AsSpan(i * 4));
+        if (i == 0 && zone == 0) continue;
+        if (zone < first || zone >= size || used.Contains(zone) || !seen.Add(zone)) return false;
+      }
+
+      var next = BinaryPrimitives.ReadUInt32LittleEndian(slots);
+      if (next == 0) return true;
+      if (((long)next + 1) * BlockSize > image.Length) return false;
+      var chain = ReadBlock(image, (long)next * BlockSize);
+      count = BinaryPrimitives.ReadUInt16LittleEndian(chain);
+      slots = chain.AsSpan(2, NicFree * 4).ToArray();
     }
-    BinaryPrimitives.WriteUInt16LittleEndian(sb.AsSpan(OffSNfree), count);
+  }
+
+  /// <summary>Every zone some inode holds.</summary>
+  private static HashSet<uint> UsedZones(Stream image, byte[] sb) {
+    var used = new HashSet<uint>();
+    var inodes = (uint)((FirstDataZone(image, sb) - 2) * InodesPerBlock);
+    for (var ino = 1u; ino <= inodes; ++ino)
+      used.UnionWith(BlocksOf(image, ReadInode(image, ino)));
+    return used;
+  }
+
+  /// <summary>
+  /// The zones an inode holds: data, and the indirect blocks that name the data past the tenth
+  /// zone. A pointer of zero is a hole and holds nothing.
+  /// </summary>
+  private static IEnumerable<uint> BlocksOf(Stream image, byte[] inode) {
+    // Files, folders and links have zones; a device keeps its number in the same place.
+    var (mode, _, roots) = ParseInode(inode);
+    if ((mode & 0xF000) is not (0x8000 or InodeModeDir or 0xA000)) yield break;
+    for (var i = 0; i < roots.Length; ++i)
+      foreach (var zone in Tree(roots[i], Math.Max(0, i - DirectZones + 1)))
+        yield return zone;
+
+    IEnumerable<uint> Tree(uint zone, int levels) {
+      if (zone == 0 || ((long)zone + 1) * BlockSize > image.Length) yield break;
+      yield return zone;
+      if (levels == 0) yield break;
+      var table = ReadBlock(image, (long)zone * BlockSize);
+      for (var i = 0; i < BlockSize; i += 4)
+        foreach (var below in Tree(BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(i)), levels - 1))
+          yield return below;
+    }
   }
 
   // ── Root directory dirent append ────────────────────────────────────────
@@ -439,8 +430,7 @@ public static class XenixModifier {
       if (zone == 0) {
         // No more zones — allocate a fresh one, link it onto the inode, and
         // place the entry at offset 0.
-        var newZone = PopZone(image, sb)
-          ?? throw new IOException("Xenix R/W: out of zones while growing the root directory.");
+        var newZone = PopZone(image, sb);
         zones[zi] = newZone;
         var dirData = new byte[BlockSize];
         WriteDirEntry(dirData, 0, inodeNumber, truncated);
@@ -498,24 +488,18 @@ public static class XenixModifier {
         $"Xenix R/W: only 1024-byte blocks (type=2) are supported; image type={type}.");
   }
 
-  private static int InodeTableBlocks(Stream image) {
-    // The WORM writer's layout is boot|sb|inode-table|data; we don't keep an
-    // s_isize back-pointer (the WORM writer leaves it zero), so we recover
-    // the inode-table extent by scanning for the first inode whose mode byte
-    // would put it past plausibly-valid territory — i.e. just count blocks
-    // until we reach a zone referenced by the root inode's zone[0].
-    //
-    // Simpler + robust: root is at inode 2 with mode 0x41ED, and its first
-    // zone always points at the first block after the inode table. So we
-    // read root.zones[0] and subtract 2.
-    image.Position = 2L * BlockSize + (RootInode - 1) * InodeSize;
-    var inodeBuf = new byte[InodeSize];
-    image.ReadExactly(inodeBuf);
-    var firstZone = Read24(inodeBuf.AsSpan(12));
-    if (firstZone < 2)
+  /// <summary>
+  /// The first zone behind the inode table: <c>s_isize</c>, or where a volume leaves that
+  /// empty the root directory's first zone, which is where such a volume starts its data.
+  /// </summary>
+  private static uint FirstDataZone(Stream image, byte[] sb) {
+    uint recorded = BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(OffSIsize));
+    if (recorded > 2 && (long)recorded * BlockSize <= image.Length) return recorded;
+    var (_, _, zones) = ParseInode(ReadInode(image, RootInode));
+    if (zones[0] <= 2)
       throw new InvalidDataException(
-        $"Xenix R/W: root inode's first zone is {firstZone}; expected ≥ 2.");
-    return (int)(firstZone - 2);
+        $"Xenix R/W: root inode's first zone is {zones[0]}; expected > 2.");
+    return zones[0];
   }
 
   private static byte[] ReadInode(Stream image, uint inodeNumber) {

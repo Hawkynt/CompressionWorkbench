@@ -155,11 +155,12 @@ public sealed class FatBlockMover : IFilesystemBlockMover, IFilesystemMetadataMo
     PatchDirectoryEntriesStream(image, fileName, oldFirstCluster, newFirstCluster);
     image.Flush();
 
-    // Step 3: Free old FAT entries (dir entry no longer references them).
+    // Step 3: Free old FAT entries (dir entry no longer references them), except those the run moved onto itself.
     for (var fatIdx = 0; fatIdx < _fatCount; fatIdx++) {
       var fatBase = fatStart + fatIdx * _fatSize * _bytesPerSector;
       for (var i = 0; i < clusterCount; i++)
-        WriteFatEntryStream(image, fatBase, oldFirstCluster + i, 0);
+        if (oldFirstCluster + i < newFirstCluster || oldFirstCluster + i >= newFirstCluster + clusterCount)
+          WriteFatEntryStream(image, fatBase, oldFirstCluster + i, 0);
       image.Flush();
     }
   }

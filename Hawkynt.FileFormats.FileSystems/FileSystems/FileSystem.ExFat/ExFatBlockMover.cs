@@ -128,8 +128,9 @@ public sealed class ExFatBlockMover : IFilesystemBlockMover, IFilesystemMetadata
     PatchEntrySetStream(image, cache, entry, newFirstCluster, contiguous: true);
     image.Flush();
 
-    // Step 3: Free old FAT entries.
+    // Step 3: Free old FAT entries, except those the run moved onto itself.
     for (var i = 0; i < clusterCount; i++) {
+      if (oldFirstCluster + i >= newFirstCluster && oldFirstCluster + i < newFirstCluster + clusterCount) continue;
       WriteFatStream(image, oldFirstCluster + (uint)i, 0);
       cache.Invalidate(_fatOffset + (long)(oldFirstCluster + i) * 4, 4);
     }
@@ -138,10 +139,10 @@ public sealed class ExFatBlockMover : IFilesystemBlockMover, IFilesystemMetadata
     // Step 4: Update allocation bitmap (RMW per bit) + PercentInUse.
     var bmpOffset = FindBitmapOffsetStream(image, cache);
     if (bmpOffset >= 0) {
-      for (var i = 0; i < clusterCount; i++) {
+      for (var i = 0; i < clusterCount; i++)
         ClearBitmapBitStream(image, bmpOffset, oldFirstCluster + (uint)i);
+      for (var i = 0; i < clusterCount; i++)
         SetBitmapBitStream(image, bmpOffset, newFirstCluster + (uint)i);
-      }
       image.Flush();
       UpdatePercentInUseStream(image, bmpOffset);
       image.Flush();

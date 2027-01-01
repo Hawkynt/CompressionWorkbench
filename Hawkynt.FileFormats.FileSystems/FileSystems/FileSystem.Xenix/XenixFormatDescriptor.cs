@@ -247,6 +247,7 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
 
     Compression.Core.Layout.DefragPlannerExecutor.Execute(archive, options, mover, moves,
       archive.Length, reinitAfterMove: null);
+    XenixModifier.RebuildFreeList(archive);
 
     archive.Position = 0;
     var postExtents = XenixExtentMap.Enumerate(archive).ToList();
