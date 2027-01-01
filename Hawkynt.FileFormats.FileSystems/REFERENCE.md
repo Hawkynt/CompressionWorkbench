@@ -15934,25 +15934,7 @@ Writes a minimal NILFS v1 image. Emits a fully spec-compliant superblock (NILFS_
 
 ### Namespace `FileSystem.Nilfs2`
 
-[`Nilfs2BlockMover`](#nilfs2blockmover) · [`Nilfs2Entry`](#nilfs2entry) · [`Nilfs2FormatDescriptor`](#nilfs2formatdescriptor) · [`Nilfs2InPlaceModifier`](#nilfs2inplacemodifier) · [`Nilfs2Reader`](#nilfs2reader) · [`Nilfs2Superblock`](#nilfs2superblock) · [`Nilfs2Writer`](#nilfs2writer)
-
-#### `Nilfs2BlockMover`
-
-Moves a payload inside the base segment of a NILFS volume and rewrites the directory field that said where it began.
-
-Implements `IFilesystemBlockMover`.
-
-| Member | Signature | Summary |
-| --- | --- | --- |
-| `Nilfs2BlockMover` | `Nilfs2BlockMover()` |  |
-| `BlockSize` | `int BlockSize { get; }` | A byte. Payloads are packed to the byte here, so nothing rounds them to anything larger. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a payload may occupy: where the base segment's payloads start. |
-| `PayloadEnd` | `long PayloadEnd { get; }` | Where the area a payload may occupy ends. |
-| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Each call rewrites the field naming the payload it is given and leaves the others alone. |
-| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | A payload may be held outside the volume while the rest of the layout moves, which is what lets a full area be rearranged at all. |
-| `Init` | `void Init(Stream image)` | Reads the base segment once and notes which field names each payload. |
-| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
-| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+[`Nilfs2Entry`](#nilfs2entry) · [`Nilfs2FormatDescriptor`](#nilfs2formatdescriptor) · [`Nilfs2InPlaceModifier`](#nilfs2inplacemodifier) · [`Nilfs2Reader`](#nilfs2reader) · [`Nilfs2Superblock`](#nilfs2superblock) · [`Nilfs2Writer`](#nilfs2writer)
 
 #### `Nilfs2Entry`
 
@@ -15970,7 +15952,7 @@ Represents a nilfs 2 entry.
 
 #### `Nilfs2FormatDescriptor`
 
-NILFS2 descriptor (continuous-snapshot log-structured filesystem, Linux mainline since 2.6.30). Magic 0x3434 sits at superblock+6 (file offset 1030). The reader takes volumes of any NILFS2 driver, see `Nilfs2Reader`; edits are only made to volumes of this library.R/W scope. Create emits a spec-compliant superblock plus a writer-private compact directory at offset 2048 (the base checkpoint at cno=1). Add / Replace / Remove append a fresh log segment (an appended-segment magic header + cno + dirents + payload) at the tail of the volume and bump `s_last_cno` in the superblock — the only in-place edit, sanctioned by the NILFS2 spec for advancing the checkpoint pointer. Every byte of every prior segment stays byte-identical at its original offset, so the older state is byte-recoverable as a snapshot (continuous-snapshot semantic).Kernel-mountable. Create emits the full single-checkpoint log the Linux `nilfs2` driver needs to mount: a super root with the DAT / cpfile / sufile inodes (+ their CRC), a segment summary with the spec ss_sumsum / ss_datasum checksums, an ifile holding the root directory inode, a DAT (Disk Address Translation) table, and a flat root directory carrying the files. A real `mount -t nilfs2` mounts the image, lists the directory, and reads the files back (verified via the libguestfs appliance kernel). Subdirectories and files larger than a direct block map stay in the writer-private directory for the reader but are not materialised in the mountable tree; snapshots / multi-checkpoint chains remain out of scope. References: `https://nilfs.sourceforge.io/` — NILFS project home`https://www.kernel.org/doc/html/latest/filesystems/nilfs2.html` — kernel documentation`https://github.com/torvalds/linux/blob/master/include/uapi/linux/nilfs2_ondisk.h` — canonical on-disk structures`https://en.wikipedia.org/wiki/NILFS` — Wikipedia article
+NILFS2 descriptor (continuous-snapshot log-structured filesystem, Linux mainline since 2.6.30). Magic 0x3434 sits at superblock+6 (file offset 1030). Volumes of Linux and of this library are read, and changed as the Linux driver changes them: with a new checkpoint at the end of the log, see `Nilfs2InPlaceModifier`. Linux mounts created and changed volumes, reads the same files and writes to them.Defragmenting, shrinking and changing the block size write a volume anew. Only its files and folders would be kept, so this is done only when no other driver has written to it. References: `https://nilfs.sourceforge.io/` — NILFS project home`https://www.kernel.org/doc/html/latest/filesystems/nilfs2.html` — kernel documentation`https://github.com/torvalds/linux/blob/master/include/uapi/linux/nilfs2_ondisk.h` — canonical on-disk structures`https://en.wikipedia.org/wiki/NILFS` — Wikipedia article
 
 Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `IFormatOptionsSchema`, `ILayoutOptimizable`, `IWipeEmpty`.
 
@@ -15990,29 +15972,29 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
 | `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | Creation knobs. `BlockSize` is the NILFS2 block size (power of two in [1024, 65536], recorded in `s_log_block_size`): leave it at "auto" (0) to let the layout optimiser pick the legal size that minimises wasted tail padding for the file-set, or pin a value. `VolumeLabel` fills the 16-byte superblock label slot. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Appends a fresh log segment at the tail of the image carrying dirent + data blocks for each input, and bumps `s_last_cno` in the superblock. The 8-byte cno field is the only in-place edit; every other byte of the prior image stays byte-identical at its original offset — continuous snapshot semantic intact. Inputs whose name already exists are effectively replaced (the higher cno wins on read). |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Stores files and folders with a new checkpoint. A file that is there already is replaced. |
 | `AnalyzeLayout` | `LayoutAnalysis AnalyzeLayout(Stream image)` |  |
-| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Emits a self-contained NILFS2 image (valid superblock + base private directory at cno=1). Round-trips through this descriptor's reader and serves as the substrate for in-place Add / Replace / Remove via `Nilfs2InPlaceModifier`. |
-| `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Performs the defragment operation. |
-| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Superblocks, the kernel log, the private directory and every appended segment's header are metadata; each live payload is the file that owns it. On a volume of another driver everything the segments in use hold is claimed, earlier checkpoints included. Superseded and tombstoned payloads are claimed by nothing, so a wipe reclaims exactly the bytes a segment cleaner would. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Creates a volume that Linux can mount and write to. |
+| `Defragment` | `void Defragment(Stream archive)` | Writes a volume anew with every file in one piece and no earlier checkpoints, and keeps its length. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Writes a volume anew with every file in one piece and no earlier checkpoints, and keeps its length. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Files, and everything else in use: superblocks, maps and tables, and what belongs to earlier checkpoints and snapshots. |
 | `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file and folder that can be read whole, then names what is damaged or not supported. A link is written as a file that holds its target. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `PatchInPlace` | `void PatchInPlace(Stream image, LayoutPatch patch)` |  |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Appends a tombstone dirent for each named entry in a fresh log segment and bumps `s_last_cno`. The reader's cno-merge drops the entry from the listing; the original data blocks stay byte-identical at their original offsets and remain addressable as a snapshot of the pre-Remove state. |
-| `Shrink` | `void Shrink(Stream input, Stream output)` | Rebuilds a volume of this library as small as its files allow. Any other is passed on as it is, because the writer knows neither links nor snapshots. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zero-fills what no file and no checkpoint has a claim to. A volume that is damaged is refused: there the count of what is in use may be wrong. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Takes names away with a new checkpoint. Earlier checkpoints still have the files. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` | Writes a volume anew, as small as its files allow. One that another driver has written to, or that would not get smaller, is passed on as it is. |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zero-fills what no file and no checkpoint has a claim to. A volume that is damaged is refused: there the count of what is in use may be wrong. Earlier checkpoints keep what was deleted after them; on a volume that only this library has written to they are given up for that. |
 
 #### `Nilfs2InPlaceModifier`
 
-True in-place modifier for NILFS2 images emitted by `Nilfs2Writer`. Implements the spec semantic of NILFS2's continuous-snapshot log-structured layout: every mutation appends a fresh "logical segment" at the tail of the volume, leaving every byte in the prior image byte-identical at its original offset — except for the 8-byte `s_last_cno` field of the superblock, which is the only in-place edit the spec sanctions. Old segments stay recoverable as snapshots.
+Changes single files of a NILFS2 volume, of this library or of Linux, by adding a checkpoint to its log as the Linux driver does. What the log held before stays where it is, so earlier checkpoints and snapshots can still be mounted. Only when no free segment is left the volume grows.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Add` | `static void Add(Stream image, IReadOnlyList<ArchiveInputInfo> inputs)` | Appends a new logical segment carrying fresh dirent + data blocks for each input file and bumps `s_last_cno` in the superblock. Existing segments stay byte-identical at their original offsets; only the 8-byte checkpoint-number field of the superblock changes in place. |
-| `Remove` | `static void Remove(Stream image, string[] entryNames)` | Appends a new logical segment containing a tombstone dirent for each named entry and bumps `s_last_cno`. Old data blocks stay byte-identical; the reader's tombstone-aware merge drops the entry from the listing. |
-| `Replace` | `static void Replace(Stream image, string name, byte[] newData)` | Appends a new logical segment carrying a fresh data block for the named file and bumps `s_last_cno`. Old data blocks stay byte-identical at their original offsets — they remain addressable as snapshots — and the reader's highest-cno-per-name merge surfaces the new content. |
+| `Add` | `static void Add(Stream image, IReadOnlyList<ArchiveInputInfo> inputs)` | Stores files and folders, and makes the folders that are missing. A file that is there already is replaced. |
+| `Remove` | `static void Remove(Stream image, string[] entryNames)` | Takes names away, and a file with its last one. A folder goes with all it holds; names that are not there are passed over. |
+| `Replace` | `static void Replace(Stream image, string name, byte[] newData)` | Gives a file other content. It keeps its inode, and with it its other names. |
 
 #### `Nilfs2Reader`
 
@@ -16067,15 +16049,16 @@ Byte-accurate NILFS2 superblock encoder/decoder, reverse-engineered against `mkf
 
 #### `Nilfs2Writer`
 
-Writes a kernel-mountable NILFS2 image. Emits the full single-checkpoint log structure the Linux `nilfs2` driver needs to mount — a super root with the DAT / cpfile / sufile inodes, a segment summary with the spec checksums, an ifile holding the root directory inode, a DAT (disk-address-translation) table, and a root directory carrying the user files — alongside the byte- accurate, CRC-valid superblock pair. A real `mount -t nilfs2` mounts the image and reads the files back (verified via the libguestfs appliance kernel).
+Creates NILFS2 volumes that Linux mounts and writes to: one checkpoint with all files, in as many segments as they take, written by the same code that changes a volume later.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Nilfs2Writer` | `Nilfs2Writer()` |  |
-| `AddFile` | `void AddFile(string name, byte[] data)` | Adds a file to the image. |
-| `AddStreamingFile` | `void AddStreamingFile(string name, long size, Func<Stream> opener)` | Adds a file whose bytes are copied straight from `opener` into the image at write time, so a payload larger than memory — or than a byte[] — can be stored. |
-| `Build` | `byte[] Build(int blockSize = 4096, string volumeLabel = null)` | Builds the NILFS2 image in memory. `blockSize` must be a power of two in [1024, 65536]; `volumeLabel` is written into the superblock's volume-label slot at +0xA8. Use `Build` for volumes past the array limit. |
-| `Build` | `void Build(Stream output, int blockSize = 4096, string volumeLabel = null)` | Writes the NILFS2 image into `output` from its current position. Only the metadata is assembled in memory; file payloads are copied through, so the volume may be arbitrarily large. |
+| `AddDirectory` | `void AddDirectory(string name)` | Adds a folder. Those on the way to a file need not be added. |
+| `AddFile` | `void AddFile(string name, byte[] data)` | Adds a file to the image. Of two with the same name the last counts. |
+| `AddStreamingFile` | `void AddStreamingFile(string name, long size, Func<Stream> opener)` | Adds a file whose bytes are copied straight from `opener` into the image at write time, so it may be larger than memory. |
+| `Build` | `byte[] Build(int blockSize = 4096, string volumeLabel = null)` | Builds the NILFS2 image in memory. `blockSize` must be a power of two in [1024, 65536]; Linux mounts only those whose blocks are no larger than a page. Use `Build` for volumes past the array limit. |
+| `Build` | `void Build(Stream output, int blockSize = 4096, string volumeLabel = null)` | Writes the NILFS2 image into `output` from its current position. Files are copied through, so the volume may be larger than memory. |
 | `SetIdentity` | `void SetIdentity(ReadOnlySpan<byte> uuid, uint crcSeed, DateTimeOffset createdAt)` | Fixes the volume's identity and creation time, for a build that has to come out the same twice. |
 | `WriteTo` | `void WriteTo(Stream output)` | Writes the assembled image to a stream. |
 

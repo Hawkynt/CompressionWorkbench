@@ -129,6 +129,16 @@ public static class Nilfs2Superblock {
     BinaryPrimitives.WriteUInt32LittleEndian(sb[0x10..], sum);
   }
 
+  /// <summary>Renews the checksum of a superblock of any length with the seed it has.</summary>
+  internal static void Seal(Span<byte> sb) {
+    sb.Slice(0x10, 4).Clear();
+    var sum = Crc32Le(BinaryPrimitives.ReadUInt32LittleEndian(sb[0x0C..]), sb[..BinaryPrimitives.ReadUInt16LittleEndian(sb[0x08..])]);
+    BinaryPrimitives.WriteUInt32LittleEndian(sb[0x10..], sum);
+  }
+
+  /// <summary>Where the second superblock of a device lies.</summary>
+  internal static long SecondaryOffset(long deviceSize) => ((deviceSize >> 12) - 1) << 12;
+
   /// <summary>
   /// Verifies the stored s_sum against a freshly computed crc32_le over the first
   /// <see cref="SBytes"/> bytes with the s_sum field treated as zero.

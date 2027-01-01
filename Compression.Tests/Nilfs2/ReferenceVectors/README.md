@@ -12,8 +12,9 @@ run without Linux tools. `generate-in-vm.sh` documents how they were made; it is
 | `mounted.img.gz` | copied while mounted, after a checkpoint |
 | `flushed.img.gz` | copied while mounted, after `fdatasync` wrote data that no checkpoint holds yet |
 | `own.img.gz` | a volume `cwb create` made while its second superblock still lay in the last segment; Linux then deleted, changed and added files |
+| `legacy.img.gz` | a volume this library made and edited before 2027, with its edits in a directory of its own; its manifest is what was stored |
 | `*.manifest` | every entry as the kernel read it back: SHA-256 and length, `link` and target, or `dir`; then the path |
 
 Made by `mkfs.nilfs2` from nilfs-utils 2.3.1 and filled by Linux 7.3.11 in a virtual machine.
-Captured 2026-12-31. `small` expands to 33 554 432 bytes, `own` to 16 777 216, the others to
+Captured 2026-12-31. `small` expands to 33 554 432 bytes, `own` to 16 777 216, `legacy` to 16 777 539, the others to
 25 165 824.

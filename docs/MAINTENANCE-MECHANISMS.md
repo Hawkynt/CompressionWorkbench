@@ -264,9 +264,14 @@ NILFS2 takes what is in use from the usage counts of its segments, so earlier ch
 snapshots survive a wipe. No block is used before the checksum of the log it lies in was checked.
 A volume with a damaged log is not wiped, nor is one that holds data flushed after its newest
 checkpoint; before, Linux could not mount some of its own volumes any more after `wipe-empty`.
-Edits and defragmentation are refused on those volumes and on own ones that Linux has written to:
-they know only the directory of this library. Linux does not see such an edit, and one that adds
-more than a few KiB keeps it from mounting the volume.
+An edit writes what the Linux driver would: the changed blocks, maps and tables as a new checkpoint
+in free segments at the end of the log, and the superblocks last. It works on volumes of any maker,
+keeps links, earlier checkpoints and snapshots, and is refused where a wipe is. The volume grows only
+when no segment is free; nothing is cleaned, which the cleaner of Linux can do afterwards.
+Defragmentation and shrinking write a volume anew, and only one that was never mounted for writing,
+because links, owners and snapshots would be lost. On such a volume `wipe-empty` gives earlier
+checkpoints up, so that removed files are gone. Volumes this library made before 2027 kept their
+edits outside the log, where Linux does not see them; the next edit writes them anew once.
 
 MINIX (all three versions) has no checksums, so what the volume says twice is compared first: blocks
 with the zone bitmap, inodes with theirs, names with the link counts, as `fsck.minix` does. A volume
@@ -291,8 +296,11 @@ refused. Created volumes have no free space; an edit adds blocks behind the last
   HFS+ — files added, replaced and removed at any path, compressed and with extended
   attributes, across node splits and B-tree growth; `fsck.hfsplus -fn` clean and libfshfs
   reading every file back. Hard links and journals holding transactions are refused.
+- **In place, verified through the kernel driver on volumes Linux filled and on our own**: NILFS2 —
+  files added, replaced and removed at any path, hard links and snapshots kept; Linux mounts, reads,
+  writes and cleans the result (`Compression.Tests/Nilfs2/ReferenceVectors/generate-in-vm.sh`).
 - **In place, verified against our own writer's output only** (not yet against the real tools'
-  volumes): GEMDOS, GS/OS, HFS, APFS, F2FS, JFS, UFS, UDF, JFFS2/YAFFS2/UBIFS/NILFS2, the CVF
+  volumes): GEMDOS, GS/OS, HFS, APFS, F2FS, JFS, UFS, UDF, JFFS2/YAFFS2/UBIFS, the CVF
   family, the retro disk formats, PS1 memory cards, and the in-place archive editors (ZIP family,
   TAR, AR, CPIO, XAR, LZH/LHA, ARJ, ZOO, PDF), the sector-image editors and the disk-image
   containers that delegate to an inner filesystem.

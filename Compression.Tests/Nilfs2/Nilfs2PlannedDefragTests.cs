@@ -5,18 +5,9 @@ using FileSystem.Nilfs2;
 namespace Compression.Tests.Nilfs2;
 
 /// <summary>
-/// Nilfs2 lays a volume out again by moving payloads inside the one area where
-/// that can be expressed: the base segment's own.
+/// Defragmenting writes a volume anew from the front: removed files and earlier checkpoints no longer
+/// take room, and the length stays.
 /// </summary>
-/// <remarks>
-/// A payload's position is an offset from the start of the segment describing
-/// it, so a move is that one field. It cannot go below where those payloads
-/// start — a negative offset the format has no way to write — and it cannot
-/// reach past the first appended segment, whose header the reader finds by
-/// carrying on from where they end. Which is where the holes are anyway:
-/// removing a file writes a tombstone into a new segment and leaves the bytes
-/// it had unclaimed.
-/// </remarks>
 [TestFixture]
 [Category("Slow")]
 public class Nilfs2PlannedDefragTests {

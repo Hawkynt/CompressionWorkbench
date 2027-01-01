@@ -33,4 +33,7 @@ public sealed class Nilfs2Entry {
 
   /// <summary>The inode, for an entry that is read through the log, or 0.</summary>
   internal ulong Inode { get; init; }
+
+  /// <summary>Whether the entry tells of the volume itself and is no file on it.</summary>
+  internal bool IsSynthetic { get; init; }
 }

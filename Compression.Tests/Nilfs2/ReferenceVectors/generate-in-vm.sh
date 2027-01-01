@@ -4,7 +4,7 @@
 # built in and NILFS2 built in or as a module; no root: the kernel runs in a virtual machine whose
 # initramfs holds the host's own programs.
 #   generate-in-vm.sh <work folder> make <volume>...     volumes and manifests into <work folder>/img
-#   generate-in-vm.sh <work folder> check <image>...     what the kernel reads, before and after writing to it
+#   generate-in-vm.sh <work folder> check <image>...     what the kernel reads, before and after writing to it and cleaning it
 set -euo pipefail
 WORK=$1; JOB=$2; shift 2; KV=$(uname -r); PATH=/usr/bin:/usr/sbin
 [ $JOB = check ] && set -- $(realpath "$@")
@@ -61,7 +61,9 @@ mk() { x mkfs.nilfs2 -q -f "$@" /dev/vda; x mount -i -t nilfs2 /dev/vda /mnt; }
 case $V in
   check) x mount -i -t nilfs2 /dev/vda /mnt; SNAPSHOTS=$(lscp -s /dev/vda | sed 1d | while read -r c _; do echo $c; done); manifest MANIFEST
     for cno in $SNAPSHOTS; do x mount -i -t nilfs2 -o ro,cp=$cno /dev/vda /mnt; manifest SNAPSHOT$cno cp=$cno; done
-    x mount -i -t nilfs2 /dev/vda /mnt; mkdir /mnt/new; for i in $(seq 1 12); do x cp /files/noise.bin /mnt/new/$i; done; x sync; x rm /mnt/new/3; manifest AFTER;;
+    x mount -i -t nilfs2 /dev/vda /mnt; mkdir /mnt/new; for i in $(seq 1 12); do x cp /files/noise.bin /mnt/new/$i; done; x sync; x rm /mnt/new/3; manifest AFTER
+    # The cleaner trusts the counts of each segment and moves every block that is live.
+    x mount -i -t nilfs2 /dev/vda /mnt; rm -r /mnt/new; sync; lssu /dev/vda; sleep 11; echo x > /mnt/new; sync; nilfs_cleanerd /dev/vda /mnt; sleep 1; x nilfs-clean -p 0 -m 1 -S 8/0.1 /dev/vda; sleep 4; nilfs-clean -q /dev/vda; sleep 1; sync; lssu /dev/vda; manifest CLEANED;;
   tree) mk -B 256 -L REFERENCE; tree; manifest MANIFEST;;
   # Small blocks: more inodes and blocks than one allocation group counts, and higher trees.
   small) mk -b 1024 -B 1024 -O block_count; mkdir /mnt/d; for i in $(seq 1 8300); do : > /mnt/d/$i; done; sync; tree 60 100
@@ -101,7 +103,8 @@ one() {
     sed -n '/^MANIFEST$/,/^END$/p' $1.log | sed '1d;$d' > img/$1.manifest; mv $1.raw img/$1.img; echo "$1: $(wc -l < img/$1.manifest) entries"
   else local n; n=check-$(basename $1 .img); cp --reflink=auto $1 $n.raw; truncate -s 1M $n.raw.2; vm $n check $n.raw || true
     sed -n '/^MANIFEST$/,/^END$/p' $n.log | sed '1d;$d' > $n.before; sed -n '/^AFTER$/,/^END$/p' $n.log | sed '1d;$d' | grep -v ' new\(/\|$\)' > $n.after
-    cmp -s $n.before $n.after || echo "$n: writing to it changed what was there"; fi
+    sed -n '/^CLEANED$/,/^END$/p' $n.log | sed '1d;$d' | grep -v ' new$' > $n.cleaned
+    cmp -s $n.before $n.after || echo "$n: writing to it changed what was there"; cmp -s $n.before $n.cleaned || echo "$n: cleaning it changed what was there"; fi
 }
 export -f vm one; export JOB KV
 printf '%s\n' "$@" | xargs -P 6 -I{} bash -c 'one {}'
