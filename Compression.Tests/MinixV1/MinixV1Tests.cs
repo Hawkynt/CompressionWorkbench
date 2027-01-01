@@ -60,6 +60,13 @@ public class MinixV1Tests {
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(ino2 + 4,  4), (uint)content.Length);
     BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino2 + 14, 2), 6);          // zones[0] = block 6
 
+    image[inodeTable + 13] = 2;      // nlinks: "." and ".."
+    image[inodeTable + 32 + 13] = 1; // nlinks: "hello.txt"
+
+    // Bit 0 of each bitmap is reserved; inodes 1 and 2 and the first two data zones are in use.
+    image[2 * 1024] = 0x07;
+    image[3 * 1024] = 0x07;
+
     // Root directory data at zone 5 (block 5, offset 5*1024 = 5120)
     var rootDir = 5 * 1024;
     // dirent format: u16 inode + 14-byte name

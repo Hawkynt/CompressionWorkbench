@@ -57,7 +57,7 @@ public sealed class MinixFsWriter : IDisposable {
 
   // V3 dir entry: uint32 inode (4 bytes) + char[60] name (60 bytes) = 64 bytes per entry.
   private const int DirEntrySize = 64;
-  private const int MaxNameLength = 59; // 60-byte name field minus a trailing NUL.
+  private const int MaxNameLength = 60; // A name that fills its field has no zero byte behind it.
   // Fixed-size directory entries per zone.
   private const int EntriesPerZone = BlockSize / DirEntrySize; // 16
   // V3 inode zone slots: 7 direct, then single/double/triple indirect.
@@ -371,7 +371,7 @@ public sealed class MinixFsWriter : IDisposable {
     BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(8),     (ushort)zmapBlocks);
     BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(10),    (ushort)firstdatazone);
     BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(12),    0); // log_zone_size = 0 (zone==block)
-    BinaryPrimitives.WriteUInt32LittleEndian(sb.Slice(16),    (uint)diskSize); // s_max_size
+    BinaryPrimitives.WriteUInt32LittleEndian(sb.Slice(16),    int.MaxValue); // s_max_size, as mkfs.minix sets it
     BinaryPrimitives.WriteUInt32LittleEndian(sb.Slice(20),    (uint)totalZones);
     BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(24),    MagicV3);
     BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(28),    BlockSize);
@@ -412,15 +412,7 @@ public sealed class MinixFsWriter : IDisposable {
 
   // Splits a registered path into its directory/file components, discarding
   // empty segments produced by leading/trailing/duplicate separators.
-  private static List<string> SplitPath(string path) {
-    var parts = new List<string>();
-    foreach (var raw in path.Replace('\\', '/').Split('/')) {
-      if (raw.Length == 0 || raw is "." or "..") continue;
-      var component = raw.Length > MaxNameLength ? raw[..MaxNameLength] : raw;
-      parts.Add(component);
-    }
-    return parts;
-  }
+  private static List<string> SplitPath(string path) => MinixName.Split(path, MaxNameLength);
 
   private static void AddChild(TreeNode parent, string name, TreeNode child) {
     parent.Children.Add(new KeyValuePair<string, TreeNode>(name, child));
@@ -648,7 +640,7 @@ public sealed class MinixFsWriter : IDisposable {
 
   private static void WriteDirEntry(byte[] dirData, int offset, uint inode, string name) {
     BinaryPrimitives.WriteUInt32LittleEndian(dirData.AsSpan(offset), inode);
-    var nameBytes = Encoding.ASCII.GetBytes(name);
+    var nameBytes = Encoding.UTF8.GetBytes(name);
     var copyLen = Math.Min(nameBytes.Length, MaxNameLength);
     nameBytes.AsSpan(0, copyLen).CopyTo(dirData.AsSpan(offset + 4));
     // null terminator already present (array zero-initialized)

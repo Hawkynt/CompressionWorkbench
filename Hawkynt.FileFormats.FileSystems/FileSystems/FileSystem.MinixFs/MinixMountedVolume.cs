@@ -54,7 +54,13 @@ internal sealed record MinixMountedGeometry(
     _ => "MINIX v3",
   };
 
-  public static MinixMountedGeometry Parse(Stream image) {
+  /// <summary>Bytes the volume covers; the image may be longer.</summary>
+  public long VolumeLength => (long)ZoneCount * BlockSize;
+
+  /// <summary>Reads the superblock.</summary>
+  /// <param name="image">The volume.</param>
+  /// <param name="requireWhole">Whether an image that ends before the volume does is refused.</param>
+  public static MinixMountedGeometry Parse(Stream image, bool requireWhole = true) {
     ArgumentNullException.ThrowIfNull(image);
     if (!image.CanRead || !image.CanSeek)
       throw new ArgumentException("MINIX mounted access requires a readable, seekable image.", nameof(image));
@@ -136,17 +142,23 @@ internal sealed record MinixMountedGeometry(
         $"MINIX superblock magic is unsupported: 0x{magic16:X4} at +16, 0x{magic24:X4} at +24.");
     }
 
-    geometry.Validate(image);
+    // MINIX 3 leaves the field empty when the first data zone does not fit into sixteen bits.
+    if (geometry is { Version: MinixMountedVersion.V3, FirstDataZone: 0 })
+      geometry = geometry with {
+        FirstDataZone = checked((uint)((geometry.InodeTableOffset + (long)geometry.InodeCount * geometry.InodeSize + geometry.BlockSize - 1) / geometry.BlockSize)),
+      };
+    geometry.Validate(image, requireWhole);
     return geometry;
   }
 
-  private void Validate(Stream image) {
-    if (BlockSize != 1024)
+  private void Validate(Stream image, bool requireWhole) {
+    if (BlockSize < 1024 || !int.IsPow2(BlockSize))
+      throw new InvalidDataException($"MINIX block size {BlockSize} is not a power of two from 1024 on.");
+    if (LogZoneSize is > 0 and < 16)
       throw new NotSupportedException(
-        $"Mounted MINIX currently supports the canonical 1024-byte block layout; this {VersionName} image declares {BlockSize} bytes.");
+        $"MINIX volumes with more than one block per zone are not supported (s_log_zone_size={LogZoneSize}).");
     if (LogZoneSize != 0)
-      throw new NotSupportedException(
-        $"Mounted MINIX currently requires one block per zone; s_log_zone_size={LogZoneSize} needs sub-zone block mapping.");
+      throw new InvalidDataException($"MINIX zone size is invalid (s_log_zone_size={LogZoneSize}).");
     if (InodeCount == 0 || ZoneCount == 0 || InodeBitmapBlocks == 0 || ZoneBitmapBlocks == 0)
       throw new InvalidDataException("MINIX superblock contains zero geometry fields.");
     if (FirstDataZone < 2 || FirstDataZone >= ZoneCount)
@@ -162,10 +174,9 @@ internal sealed record MinixMountedGeometry(
       throw new InvalidDataException(
         $"MINIX inode table ends at {inodeTableEnd:N0}, beyond first data zone at {dataStart:N0}.");
 
-    var declaredLength = checked((long)ZoneCount * BlockSize);
-    if (image.Length < declaredLength)
+    if (requireWhole && image.Length < VolumeLength)
       throw new InvalidDataException(
-        $"MINIX volume declares {declaredLength:N0} bytes but the image contains {image.Length:N0}.");
+        $"MINIX volume declares {VolumeLength:N0} bytes but the image contains {image.Length:N0}.");
 
     var inodeBits = checked((long)InodeBitmapBlocks * BlockSize * 8);
     if (inodeBits <= InodeCount)
@@ -212,6 +223,9 @@ internal sealed class MinixMountedInode {
     ModeSocket => FilesystemNodeKind.Socket,
     _ => FilesystemNodeKind.Unknown,
   };
+
+  /// <summary>Whether the zone pointers name zones; those of a device hold its number.</summary>
+  public bool HasZones => Kind is FilesystemNodeKind.RegularFile or FilesystemNodeKind.Directory or FilesystemNodeKind.SymbolicLink;
 
   public uint Size {
     get => Geometry.Version == MinixMountedVersion.V1
@@ -305,7 +319,16 @@ internal sealed class MinixMountedVolume {
     Geometry = geometry;
   }
 
-  public MinixMountedGeometry Geometry { get; }
+  public MinixMountedGeometry Geometry { get; private set; }
+
+  /// <summary>Whether a full volume is given another zone behind its last one.</summary>
+  public bool GrowsWhenFull { get; init; }
+
+  /// <summary>Whether what a freed zone held is cleared.</summary>
+  public bool ClearsFreedZones { get; init; }
+
+  /// <summary>No zone below this bit of the bitmap is free.</summary>
+  private uint _firstFreeBit = 1;
 
   public void ValidateNamespace() {
     if (!IsInodeAllocated(RootInode))
@@ -346,6 +369,8 @@ internal sealed class MinixMountedVolume {
   }
 
   private void ValidateInodeZones(MinixMountedInode inode) {
+    // The first pointer of a device is its number.
+    if (!inode.HasZones) return;
     var visited = new HashSet<uint>();
     for (var i = 0; i < MinixMountedGeometry.DirectZoneCount; ++i) {
       var zone = inode.GetZone(i);
@@ -434,19 +459,49 @@ internal sealed class MinixMountedVolume {
 
   public uint AllocateZone() {
     var lastBit = checked(Geometry.ZoneCount - Geometry.FirstDataZone);
-    for (uint bit = 1; bit <= lastBit; ++bit) {
+    for (var bit = _firstFreeBit; bit <= lastBit; ++bit) {
       if (ReadBitmapBit(Geometry.ZoneBitmapOffset, bit)) continue;
-      var zone = checked(Geometry.FirstDataZone + bit - 1);
-      WriteBitmapBit(Geometry.ZoneBitmapOffset, bit, true);
-      WriteZone(zone, new byte[Geometry.BlockSize]);
-      return zone;
+      _firstFreeBit = bit;
+      return TakeZone(bit);
     }
+    _firstFreeBit = checked(lastBit + 1);
+    if (GrowsWhenFull && TryGrow()) return TakeZone(_firstFreeBit);
     throw new IOException("MINIX zone bitmap has no free data zone.");
+  }
+
+  private uint TakeZone(uint bit) {
+    var zone = checked(Geometry.FirstDataZone + bit - 1);
+    WriteBitmapBit(Geometry.ZoneBitmapOffset, bit, true);
+    WriteZone(zone, new byte[Geometry.BlockSize]);
+    return zone;
+  }
+
+  /// <summary>
+  /// Adds a zone behind the last one, if the bitmap and the pointers have room for it and the image
+  /// holds nothing there.
+  /// </summary>
+  private bool TryGrow() {
+    var zones = checked(Geometry.ZoneCount + 1);
+    var bits = (long)Geometry.ZoneBitmapBlocks * Geometry.BlockSize * 8;
+    if (zones - Geometry.FirstDataZone >= bits || (Geometry.PointerSize == 2 && zones > ushort.MaxValue)) return false;
+    if (_image.Length != Geometry.VolumeLength) return false;
+
+    Geometry = Geometry with { ZoneCount = zones };
+    _image.SetLength(Geometry.VolumeLength);
+    Span<byte> field = stackalloc byte[4];
+    BinaryPrimitives.WriteUInt32LittleEndian(field, zones);
+    if (Geometry.Version == MinixMountedVersion.V1)
+      WriteExactly(MinixMountedGeometry.SuperblockOffset + 2, field[..2]);
+    else
+      WriteExactly(MinixMountedGeometry.SuperblockOffset + 20, field);
+    return true;
   }
 
   public void FreeZone(uint zone) {
     ValidateAllocatedZone(zone);
     WriteBitmapBit(Geometry.ZoneBitmapOffset, ZoneBit(zone), false);
+    _firstFreeBit = Math.Min(_firstFreeBit, ZoneBit(zone));
+    if (ClearsFreedZones) WriteZone(zone, new byte[Geometry.BlockSize]);
   }
 
   private uint ZoneBit(uint zone) => checked(zone - Geometry.FirstDataZone + 1);
@@ -683,6 +738,7 @@ internal sealed class MinixMountedVolume {
   }
 
   public void FreeAllZones(MinixMountedInode inode) {
+    if (!inode.HasZones) return;
     for (var slot = 0; slot < MinixMountedGeometry.DirectZoneCount; ++slot) {
       var zone = inode.GetZone(slot);
       if (zone == 0) continue;
@@ -712,6 +768,7 @@ internal sealed class MinixMountedVolume {
   }
 
   public long AllocatedBytes(MinixMountedInode inode) {
+    if (!inode.HasZones) return 0;
     var zones = 0L;
     for (var slot = 0; slot < MinixMountedGeometry.DirectZoneCount; ++slot)
       if (inode.GetZone(slot) != 0) ++zones;
@@ -750,10 +807,7 @@ internal sealed class MinixMountedVolume {
       if (inode == 0) continue;
       var nameStart = offset + Geometry.DirectoryInodeSize;
       var nameBytes = bytes.AsSpan(nameStart, Geometry.NameLength);
-      var nul = nameBytes.IndexOf((byte)0);
-      if (nul >= 0) nameBytes = nameBytes[..nul];
-      var name = Encoding.Latin1.GetString(nameBytes);
-      entries.Add(new MinixMountedDirectoryEntry(inode, name, offset));
+      entries.Add(new MinixMountedDirectoryEntry(inode, MinixName.Decode(nameBytes), offset));
     }
     return entries;
   }
@@ -823,10 +877,7 @@ internal sealed class MinixMountedVolume {
 
   public byte[] EncodeName(string name) {
     ValidateName(name);
-    var bytes = Encoding.Latin1.GetBytes(name);
-    if (bytes.Length > Geometry.NameLength)
-      throw new ArgumentException($"{Geometry.VersionName} names are limited to {Geometry.NameLength} bytes.", nameof(name));
-    return bytes;
+    return Encoding.UTF8.GetBytes(name);
   }
 
   public void ValidateName(string name) {
@@ -834,10 +885,7 @@ internal sealed class MinixMountedVolume {
     if (name.Length == 0) throw new ArgumentException("MINIX name cannot be empty.", nameof(name));
     if (name.Contains('/') || name.Contains('\\') || name.Contains('\0'))
       throw new ArgumentException("MINIX names cannot contain separators or NUL.", nameof(name));
-    foreach (var c in name)
-      if (c > byte.MaxValue)
-        throw new ArgumentException("Mounted MINIX names must be representable as single-byte Latin-1 values.", nameof(name));
-    if (Encoding.Latin1.GetByteCount(name) > Geometry.NameLength)
+    if (Encoding.UTF8.GetByteCount(name) > Geometry.NameLength)
       throw new ArgumentException($"{Geometry.VersionName} names are limited to {Geometry.NameLength} bytes.", nameof(name));
   }
 

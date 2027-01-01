@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using System.Buffers.Binary;
 using System.Text;
+using FileSystem.MinixFs;
 
 namespace FileSystem.MinixV1;
 
@@ -56,7 +57,6 @@ public sealed class MinixV1Writer : IDisposable {
 
   private int DirEntrySize => 2 + _nameLength;
   private int EntriesPerZone => BlockSize / this.DirEntrySize;
-  private int MaxNameLength => _nameLength - 1; // reserve a trailing NUL
 
   /// <summary>Registers a file to be written into the image.</summary>
   public void AddFile(string path, byte[] data) => _files.Add((path, data));
@@ -161,9 +161,9 @@ public sealed class MinixV1Writer : IDisposable {
     // genuine in-place writer can allocate new inodes without re-laying-out the
     // image — exactly how a real mkfs.minix volume carries spare inodes.
     var advertisedInodes = inodeTableBlocks * inodesPerBlock;
-    const int imapBlocks = 1;
-    const int zmapBlocks = 1;
-    var firstDataZone = 2 + imapBlocks + zmapBlocks + inodeTableBlocks;
+    if (totalInodes > ushort.MaxValue)
+      throw new InvalidOperationException($"Minix: {totalInodes:N0} files and folders are more than the {ushort.MaxValue:N0} this version can number.");
+    advertisedInodes = Math.Min(advertisedInodes, ushort.MaxValue);
 
     // A directory's block is the same in both passes below, so it is built once.
     var directoryBytes = new Dictionary<TreeNode, byte[]>(allDirs.Count);
@@ -191,13 +191,20 @@ public sealed class MinixV1Writer : IDisposable {
     // Pass one hands out zone numbers with no disk to write them onto, so the
     // size comes from the same code that does the laying out rather than from a
     // second description of it that could disagree with it.
-    var planner = new ZoneAllocator(firstDataZone);
+    // They start at one, because zero would be a hole.
+    var planner = new ZoneAllocator(1);
     foreach (var dir in allDirs)
-      WriteData(null, 0, firstDataZone, planner, directoryBytes[dir], []);
+      WriteData(null, 0, 0, planner, directoryBytes[dir], []);
     foreach (var file in stored)
-      WriteData(null, 0, firstDataZone, planner, file.FileData, holes[file]);
+      WriteData(null, 0, 0, planner, file.FileData, holes[file]);
 
-    var totalZones = planner.Next;
+    // Both bitmaps reserve bit 0. One block of them covers 8,192 zones; a larger volume with only
+    // one of them had its bits in the inode table.
+    const int bitsPerBlock = BlockSize * 8;
+    var imapBlocks = (advertisedInodes + bitsPerBlock) / bitsPerBlock;
+    var zmapBlocks = (planner.Next - 1 + bitsPerBlock) / bitsPerBlock;
+    var firstDataZone = 2 + imapBlocks + zmapBlocks + inodeTableBlocks;
+    var totalZones = firstDataZone + planner.Next - 1;
     // A zone number is 16 bits wide on this variant, and the image is built in
     // memory. Sizing past either limit used to surface as an arithmetic
     // overflow instead of saying the volume cannot hold the payload.
@@ -209,8 +216,8 @@ public sealed class MinixV1Writer : IDisposable {
     var disk = new byte[diskBytes];
 
     var imapOff = 2 * BlockSize;
-    var zmapOff = 3 * BlockSize;
-    var inodeTableOff = 4 * BlockSize;
+    var zmapOff = (2 + imapBlocks) * BlockSize;
+    var inodeTableOff = (2 + imapBlocks + zmapBlocks) * BlockSize;
 
     // Inode bitmap: bit 0 reserved, inode N occupies bit N.
     SetBit(disk, imapOff, 0);
@@ -250,8 +257,8 @@ public sealed class MinixV1Writer : IDisposable {
     var sb = disk.AsSpan(SuperblockOff);
     BinaryPrimitives.WriteUInt16LittleEndian(sb,           (ushort)advertisedInodes); // s_ninodes
     BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(2),  (ushort)totalZones);  // s_nzones
-    BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(4),  imapBlocks);          // s_imap_blocks
-    BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(6),  zmapBlocks);          // s_zmap_blocks
+    BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(4),  (ushort)imapBlocks);          // s_imap_blocks
+    BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(6),  (ushort)zmapBlocks);          // s_zmap_blocks
     BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(8),  (ushort)firstDataZone); // s_firstdatazone
     BinaryPrimitives.WriteUInt16LittleEndian(sb.Slice(10), 0);                   // s_log_zone_size
     BinaryPrimitives.WriteUInt32LittleEndian(sb.Slice(12), MaxSizeV1);           // s_max_size
@@ -418,15 +425,7 @@ public sealed class MinixV1Writer : IDisposable {
   }
 
 
-  private List<string> SplitPath(string path) {
-    var parts = new List<string>();
-    foreach (var raw in path.Replace('\\', '/').Split('/')) {
-      if (raw.Length == 0 || raw is "." or "..") continue;
-      var component = raw.Length > this.MaxNameLength ? raw[..this.MaxNameLength] : raw;
-      parts.Add(component);
-    }
-    return parts;
-  }
+  private List<string> SplitPath(string path) => MinixName.Split(path, _nameLength);
 
   private static void AddChild(TreeNode parent, string name, TreeNode child) {
     parent.Children.Add(new KeyValuePair<string, TreeNode>(name, child));
@@ -435,8 +434,8 @@ public sealed class MinixV1Writer : IDisposable {
 
   private void WriteDirEntry(byte[] dirData, int offset, uint inode, string name) {
     BinaryPrimitives.WriteUInt16LittleEndian(dirData.AsSpan(offset), (ushort)inode);
-    var nameBytes = Encoding.ASCII.GetBytes(name);
-    var copyLen = Math.Min(nameBytes.Length, this.MaxNameLength);
+    var nameBytes = Encoding.UTF8.GetBytes(name);
+    var copyLen = Math.Min(nameBytes.Length, _nameLength);
     nameBytes.AsSpan(0, copyLen).CopyTo(dirData.AsSpan(offset + 2));
   }
 

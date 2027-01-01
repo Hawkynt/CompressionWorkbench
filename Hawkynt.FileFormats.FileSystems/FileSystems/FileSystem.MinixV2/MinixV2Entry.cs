@@ -12,7 +12,7 @@ public sealed class MinixV2Entry {
   /// <summary>
   /// Gets or sets the size.
   /// </summary>
-  public int Size { get; init; }
+  public long Size { get; init; }
   /// <summary>
   /// Gets or sets the inode number.
   /// </summary>
@@ -21,4 +21,5 @@ public sealed class MinixV2Entry {
   /// Gets a value indicating whether is directory.
   /// </summary>
   public bool IsDirectory { get; init; }
+  internal MinixFs.MinixNode? Node { get; init; }
 }
