@@ -101,12 +101,13 @@ public class BcacheFsTests {
     var outDir = Path.Combine(Path.GetTempPath(), "bcachefs_" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(outDir);
     try {
-      d.Extract(ms, outDir, null, null);
+      // Nothing lies behind this superblock: what there is, is written, and then said to be no volume.
+      Assert.Throws<InvalidDataException>(() => d.Extract(ms, outDir, null, null));
       Assert.That(File.Exists(Path.Combine(outDir, "FULL.bcachefs")), Is.True);
       Assert.That(File.Exists(Path.Combine(outDir, "metadata.ini")), Is.True);
       Assert.That(File.Exists(Path.Combine(outDir, "superblock.bin")), Is.True);
       var meta = File.ReadAllText(Path.Combine(outDir, "metadata.ini"));
-      Assert.That(meta, Does.Contain("parse_status=ok"));
+      Assert.That(meta, Does.Contain("parse_status=partial"));
       Assert.That(meta, Does.Contain("label=test-pool"));
       // Version is now (major.minor) per BCH_VERSION encoding.
       Assert.That(meta, Does.Contain("version=1.7"));

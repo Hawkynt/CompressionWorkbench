@@ -461,6 +461,12 @@ internal static class BcacheFsInPlaceModifier {
           $"bcachefs: the {id} tree holds {keys.Count} keys, which an edit here neither carries nor rebuilds; {profile}.");
       trees[(int)id] = keys;
     }
+    // With more than one subvolume or snapshot a place holds one key per version: an edit that
+    // takes the keys as one file system would mix the versions.
+    foreach (var id in new[] { BtreeSubvolumes, BtreeSnapshots })
+      if (trees.TryGetValue(id, out var nodes) && nodes.Count(k => k.Type is KeySubvolume or KeySnapshot) > 1)
+        throw new NotSupportedException(
+          $"bcachefs: the volume holds subvolumes or snapshots besides the main one, which an edit here does not carry; {profile}.");
     foreach (var device in devices) device.Position = 0;
     return trees;
   }
@@ -512,6 +518,7 @@ internal static class BcacheFsInPlaceModifier {
     var pending = new Queue<(ulong Inode, string Path)>();
     pending.Enqueue((RootInode, ""));
     var seenDirs = new HashSet<ulong> { RootInode };
+    var seenFiles = new HashSet<ulong>();
 
     while (pending.Count > 0) {
       var (parentInode, parentPath) = pending.Dequeue();
@@ -520,6 +527,9 @@ internal static class BcacheFsInPlaceModifier {
       foreach (var dirent in list) {
         var target = BinaryPrimitives.ReadUInt64LittleEndian(dirent.Value);
         var type = (byte)(dirent.Value[8] & 0x1F);
+        if ((dirent.Value[8] & 0x80) != 0)
+          throw new NotSupportedException(
+            $"bcachefs: '/{parentPath}' ignores the case of names, which an edit here does not keep.");
         var name = ReadName(dirent.Value.AsSpan(9));
         if (name.Length == 0) continue;
         if (!inodeKeys.TryGetValue(target, out var inode))
@@ -542,6 +552,10 @@ internal static class BcacheFsInPlaceModifier {
             $"bcachefs in-place mutation supports regular files, symbolic links and directories; '{path}' has dirent type {type}.");
         if (inode.Value.Length < 40)
           throw new InvalidDataException($"bcachefs: inode {target} is shorter than inode_v3.");
+
+        if (!seenFiles.Add(target))
+          throw new NotSupportedException(
+            $"bcachefs: '{path}' is one of several names of the same file (a hard link), which an edit here does not carry.");
 
         files[path] = new FileState {
           Path = path, Name = name, ParentPath = parentPath, Inode = target,
@@ -1610,7 +1624,8 @@ internal static class BcacheFsInPlaceModifier {
   private static (ulong Start, ulong End) ReferencedRange(Key reflinkP) {
     if (reflinkP.Value.Length < 8)
       throw new InvalidDataException($"bcachefs: reflink_p at inode {reflinkP.Position.Inode} is too short.");
-    var idx = BinaryPrimitives.ReadUInt64LittleEndian(reflinkP.Value);
+    // The byte above the address holds flags from metadata version 1.16 on.
+    var idx = BinaryPrimitives.ReadUInt64LittleEndian(reflinkP.Value) & ((1UL << 56) - 1);
     var front = reflinkP.Value.Length >= 12 ? BinaryPrimitives.ReadUInt32LittleEndian(reflinkP.Value.AsSpan(8)) : 0u;
     var back = reflinkP.Value.Length >= 16 ? BinaryPrimitives.ReadUInt32LittleEndian(reflinkP.Value.AsSpan(12)) : 0u;
     return (idx - front, idx + reflinkP.Size + back);
@@ -1676,6 +1691,13 @@ internal static class BcacheFsInPlaceModifier {
         throw new NotSupportedException(
           $"bcachefs extent at inode {extent.Position.Inode} crosses a bucket boundary, which no writer produces.");
     }
+    // The space an unwritten pointer names was never written and reads as zeroes; moved or
+    // re-encoded it would show whatever lies there.
+    if (BcacheFsExtentCodec.TryParseEntries(extent.Value, out var entries, out _)
+        && entries.Any(e => e.KnownType == BcacheFsExtentEntryType.Pointer
+          && (BinaryPrimitives.ReadUInt64LittleEndian(e.RawBytes) & (1UL << 3)) != 0))
+      throw new NotSupportedException(
+        $"bcachefs extent at inode {extent.Position.Inode} is allocated and not written, which an edit here does not keep.");
   }
 
   /// <summary>

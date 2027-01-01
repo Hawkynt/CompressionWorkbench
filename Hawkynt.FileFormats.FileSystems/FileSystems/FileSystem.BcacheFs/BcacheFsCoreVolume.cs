@@ -97,15 +97,18 @@ internal sealed class BcacheFsCoreVolume {
       : BcacheFsKeys.For(discovered.First(d => ReferenceEquals(d.Current, global)).Stream, global);
 
     var deviceLogs = new List<BcacheFsJournalDeviceLog>();
-    // Clean mounts need not read the journal for correctness, but doing so here
-    // makes the core state complete and catches disagreeing replicas early. It is
-    // an offline library; a future driver mount policy may choose the fast path.
     foreach (var (stream, _, current) in discovered)
       deviceLogs.Add(BcacheFsJournalReader.ReadDevice(stream, current, crypt));
 
     var journal = BcacheFsJournalLog.Merge(deviceLogs);
     var superblockBlacklists = ReadSuperblockBlacklists(global, diagnostics);
     var overlay = BcacheFsJournalOverlay.Build(journal, superblockBlacklists);
+    // A volume that was unmounted wrote every change into its trees and their roots into the
+    // superblock: what its journal still holds is history, and older than that even where the newest
+    // part of it is lost. Only entries newer than the superblock say that it is not the last word.
+    if (global.Clean && checkpoint is { Valid: true }
+        && !journal.Sequences.Any(s => s.Replayable && s.Sequence > checkpoint.JournalSequence))
+      overlay = overlay.WithoutUpdates();
     diagnostics.AddRange(overlay.Diagnostics);
 
     var roots = new Dictionary<byte, BcacheFsTreeRoot>();

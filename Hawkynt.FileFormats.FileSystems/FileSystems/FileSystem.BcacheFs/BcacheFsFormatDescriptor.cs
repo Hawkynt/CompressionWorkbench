@@ -157,13 +157,16 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     try {
       if (stream.CanSeek) stream.Position = 0;
       using var reader = new BcacheFsReader(stream, password);
-      if (reader.Valid) {
+      if (reader.Entered) {
         var index = 0;
+        foreach (var directory in reader.Directories)
+          entries.Add(new ArchiveEntryInfo(index++, directory, 0, 0, "stored", true, false,
+            reader.DirectoryMetadata.GetValueOrDefault(directory)?.LastWriteTimeUtc?.UtcDateTime));
         foreach (var entry in reader.Entries) {
           // A link lists the length of the target it stores, not of what it points at.
           var size = entry.LinkTarget is { } link ? Encoding.UTF8.GetByteCount(link) : entry.Size;
-          entries.Add(new ArchiveEntryInfo(index++, entry.Name, size, size,
-            "stored", false, reader.Encrypted, null, IsSymlink: entry.LinkTarget != null, LinkTarget: entry.LinkTarget));
+          entries.Add(new ArchiveEntryInfo(index++, entry.Name, size, size, "stored", false, reader.Encrypted,
+            entry.Metadata.LastWriteTimeUtc?.UtcDateTime, IsSymlink: entry.LinkTarget != null, LinkTarget: entry.LinkTarget));
         }
 
         // the volume's own description travels with its files, on a readable
@@ -188,8 +191,11 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
   }
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every file, link and directory that is known to be whole, then names what is damaged
+  /// or cannot be read here. A link is written as a file that holds its target, a device or a pipe as an empty one.
   /// </summary>
+  /// <exception cref="InvalidDataException">The volume, or a file that was asked for, is damaged.</exception>
+  /// <exception cref="NotSupportedException">A file that was asked for needs something that is not here, such as another member device.</exception>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     byte[] header;
     try {
@@ -208,32 +214,34 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
       return;
     }
 
-    try {
-      if (stream.CanSeek) stream.Position = 0;
+    string? unread = null;
+    if (stream.CanSeek) {
+      stream.Position = 0;
       using var reader = new BcacheFsReader(stream, password);
       if (reader.NeedsPassphrase)
         throw new UnauthorizedAccessException(reader.Status);
-      if (reader.Valid) {
-        foreach (var entry in reader.Entries) {
-          if (files is { Length: > 0 } && !MatchesFilter(entry.Name, files)) continue;
-          // A compressed or encrypted extent is not decoded here; the rest still is.
-          if (entry.Unreadable != null) continue;
-          var target = Path.Combine(outputDir, entry.Name.Replace('/', Path.DirectorySeparatorChar));
-          Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-          using (var output = File.Create(target)) {
-            if (entry.LinkTarget is { } link) output.Write(Encoding.UTF8.GetBytes(link));
-            else reader.ExtractTo(entry, output);
-          }
-          if (entry.LinkTarget == null) ApplyFileMetadata(target, entry.Metadata);
+      if (reader.Entered) {
+        ExtractEntries(reader, outputDir, files, out var failures);
+        var damage = new List<string>();
+        if (files is not { Length: > 0 }) {
+          damage.AddRange(reader.CheckOtherTrees());
+          if (!reader.Valid) damage.Insert(0, reader.Status);
         }
-
-        WriteIfMatch(outputDir, "metadata.ini", BuildMetadata(sb), files);
+        WriteIfMatch(outputDir, "metadata.ini", BuildMetadata(sb, damage.Count == 0 && failures.Count == 0), files);
         if (sb.Valid) WriteIfMatch(outputDir, "superblock.bin", sb.RawBytes, files);
+
+        // Somebody who asked for some files hears only of those.
+        var broken = failures.Find(static f => f is InvalidDataException);
+        var left = failures.Count == 1 ? "1 listed file was" : $"{failures.Count} listed files were";
+        if (damage.Count != 0) throw new InvalidDataException($"bcachefs: the volume is damaged: {string.Join("; ", damage)}. {left} not written.", broken);
+        if (broken != null) throw new InvalidDataException($"{broken.Message} {left} not written.", broken);
+        if (failures.Count != 0) throw new NotSupportedException($"{failures[0].Message} {left} not written.", failures[0]);
         return;
       }
-    } catch (Exception e) when (e is not UnauthorizedAccessException) {
-      // Fall through to the conservative carver view.
+      unread = reader.Status;
     }
+
+    // Nothing behind the superblock could be entered: what is there is handed out as it lies.
 
     if (stream.CanSeek) {
       stream.Position = 0;
@@ -243,8 +251,42 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     } else {
       WriteIfMatch(outputDir, "FULL.bcachefs", header, files);
     }
-    WriteIfMatch(outputDir, "metadata.ini", BuildMetadata(sb), files);
+    WriteIfMatch(outputDir, "metadata.ini", BuildMetadata(sb, false), files);
     if (sb.Valid) WriteIfMatch(outputDir, "superblock.bin", sb.RawBytes, files);
+    if (unread != null) throw new InvalidDataException($"The volume could not be read: {unread}");
+  }
+
+  private static void ExtractEntries(BcacheFsReader reader, string outputDir, string[]? files, out List<Exception> failures) {
+    failures = [];
+    var wanted = files is { Length: > 0 } ? files : null;
+    foreach (var directory in reader.Directories)
+      if (wanted == null || MatchesFilter(directory, wanted)) CreateEntryDirectory(outputDir, directory);
+    foreach (var entry in reader.Entries) {
+      if (wanted != null && !MatchesFilter(entry.Name, wanted)) continue;
+      if (entry.Unreadable != null) {
+        failures.Add(Failure(entry));
+        continue;
+      }
+      var target = string.Empty;
+      try {
+        using (var output = CreateEntryFile(outputDir, entry.Name)) {
+          target = output.Name;
+          if (entry.LinkTarget is { } link) output.Write(Encoding.UTF8.GetBytes(link));
+          else reader.ExtractTo(entry, output);
+        }
+      } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
+        // Checksums are only known to fail once the data is read: what was written up to there goes again.
+        File.Delete(target);
+        failures.Add(e);
+        continue;
+      }
+      if (entry is { LinkTarget: null, IsSpecial: false }) ApplyFileMetadata(target, entry.Metadata);
+    }
+  }
+
+  private static Exception Failure(BcacheFsReader.Entry entry) {
+    var why = $"bcachefs: '{entry.Name}': {entry.Unreadable}.";
+    return entry.Damaged ? new InvalidDataException(why) : new NotSupportedException(why);
   }
 
   /// <summary>
@@ -258,7 +300,7 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     using var reader = new BcacheFsReader(archive, password);
     if (reader.NeedsPassphrase)
       throw new UnauthorizedAccessException(reader.Status);
-    if (reader.Valid) {
+    if (reader.Entered) {
       var entry = reader.Entries.FirstOrDefault(e =>
         string.Equals(e.Name, entryName, StringComparison.Ordinal));
       if (entry != null) {
@@ -462,7 +504,9 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
       Path.Combine(Path.GetTempPath(), "cwb_bch_shrink_" + Guid.NewGuid().ToString("N") + ".tmp"),
       FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024, FileOptions.DeleteOnClose);
     var useRebuilt = false;
-    if (superblock != null && (BcacheFsCrypt.IsEncrypted(superblock) || HasCompressedExtents(input))) {
+    if (LostByRebuilding(input) is not null) {
+      // The volume is passed on as it is: a new one would not hold everything this one does.
+    } else if (superblock != null && (BcacheFsCrypt.IsEncrypted(superblock) || HasCompressedExtents(input))) {
       // An encrypted volume is rebuilt encrypted under its own master key, crypt field and
       // UUIDs (so the passphrase still opens it; one whose key is wrapped needs its passphrase
       // remembered for the stream, as a shrink takes no password), and compressed extents are
@@ -488,11 +532,22 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
       input.CopyTo(output);
   }
 
-  /// <summary>
-  /// Writes every file, link, directory and attribute of an encrypted volume into a fresh volume
-  /// of the smallest size, encrypted under the same master key and crypt field with the same
-  /// UUIDs and label; the reader verifies every MAC on the way.
-  /// </summary>
+  /// <summary>What a volume made anew from the files would not have; null when nothing.</summary>
+  private static string? LostByRebuilding(Stream input) {
+    try {
+      input.Position = 0;
+      using var reader = new BcacheFsReader(input, leaveOpen: true);
+      return reader.NeedsPassphrase ? null
+        : !reader.Valid ? "what is damaged"
+        : reader.Subvolumes != 1 ? "its subvolumes and snapshots"
+        : reader.Entries.Any(static e => e.IsSpecial) ? "its pipes, sockets and devices"
+        : reader.Entries.DistinctBy(static e => e.Inode).Count() != reader.Entries.Count ? "its hard links"
+        : null;
+    } finally {
+      input.Position = 0;
+    }
+  }
+
   /// <summary>Whether any file of the volume has a compressed extent (which a generic rebuild would store decompressed).</summary>
   private static bool HasCompressedExtents(Stream input) {
     try {
@@ -666,108 +721,49 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
       BcacheFsSuperblockEditor.SetLabel(target, label);
   }
 
-  private void DefragmentWithPlanner(Stream archive, DefragOptions options) {
-    archive.Position = 0;
-    var mover = new BcacheFsBlockMover();
-    mover.Init(archive);
-
-    var extents = this.EnumerateExtents(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "scanning", 0, 0, -1, archive.Length, extents, "Analysing layout"));
-
-    var volumeEnd = archive.Length
-      - (long)BcacheFsFormat.SbSlotSectors * BcacheFsFormat.SectorSize;
-    var moves = Compression.Core.Layout.DefragPlanner.Plan(
-      extents, mover.FirstDataByte, volumeEnd, mover.BlockSize,
-      options.Profile, options.Mode, holeSize: options.HoleSize, holeAt: options.HoleAt,
-      metadataZone: options.MetadataZonePlacement);
-
-    if (moves.Count == 0) {
-      options.OnProgress?.Invoke(new DefragProgressEvent(
-        "complete", 1, -1, -1, archive.Length, extents, "Already defragmented"));
-      return;
-    }
-
-    Compression.Core.Layout.DefragPlannerExecutor.Execute(
-      archive, options, mover, moves, volumeEnd, reinitAfterMove: null);
-    mover.Settle(archive);
-
-    // Extent pointers now name the moved data. Rebuild every dependent metadata
-    // account in the metadata reservation, including usage totals/backpointers; this
-    // is still in-place and removes the old single-node limitation of SettleAllocation.
-    archive.Position = 0;
-    BcacheFsInPlaceModifier.NormalizeMetadata(archive);
-    BcacheFsSuperblockEditor.Restamp(archive);
-
-    archive.Position = 0;
-    var post = this.EnumerateExtents(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "complete", 1, -1, -1, archive.Length, post, "Defragmentation complete"));
-  }
-
   /// <summary>
-  /// Enumerates the extents.
+  /// What is in use on the volume: superblocks, journal, every node of every tree, and every region
+  /// of data any snapshot holds. Nothing for a volume that is damaged or cannot be opened.
   /// </summary>
   public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
-    var result = new List<DefragBlockInfo>();
     try {
       if (image.CanSeek) image.Position = 0;
       using var reader = new BcacheFsReader(image);
-      if (!reader.Valid) return [];
-
-      var files = new List<DefragBlockInfo>();
-      foreach (var entry in reader.Entries)
-        foreach (var extent in entry.Extents.Where(e => e.DeviceSectors > 0))
-          files.Add(new DefragBlockInfo(
-            extent.FirstSector * BcacheFsFormat.SectorSize,
-            (long)extent.DeviceSectors * BcacheFsFormat.SectorSize,
-            DefragBlockKind.Used, entry.Name));
-
-      result.Add(new DefragBlockInfo(0, BcacheFsFormat.MetadataEndBytes,
-        DefragBlockKind.MetadataReserved,
-        "Superblock slots, journal and reserved b-tree metadata zone"));
-      files.Sort((a, b) => a.Offset.CompareTo(b.Offset));
-      result.AddRange(files);
-
-      var tail = reader.Length
-        - (long)BcacheFsFormat.SbSlotSectors * BcacheFsFormat.SectorSize;
-      if (tail > BcacheFsFormat.MetadataEndBytes)
-        result.Add(new DefragBlockInfo(tail, reader.Length - tail,
-          DefragBlockKind.MetadataReserved, "Trailing superblock copy"));
-    } catch {
+      return reader is { Valid: true, Core: { } core } ? BcacheFsSpace.InUse(core, reader, core.Superblock.DeviceIndex) : [];
+    } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
       return [];
     }
-    return result;
   }
 
   /// <summary>
   /// Wipe/clean support: zero every unused byte plus optional final-extent slack,
   /// while preserving every live file and the image size.
   /// </summary>
+  /// <exception cref="NotSupportedException">What is unused is not certain, and nothing was written: the volume is
+  /// damaged, was not unmounted, has other members, or is newer than what is known here.</exception>
   public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true,
       bool wipeDeletedEntries = true) {
     ArgumentNullException.ThrowIfNull(image);
-    var extents = this.EnumerateExtents(image).ToList();
-    if (extents.Count == 0) return 0;
     _ = wipeDeletedEntries;
-
-    var wiped = UnusedSpaceWiper.Wipe(image, extents, image.Length,
-      wipeClusterTips: false, fileSizeLookup: null);
-    if (!wipeClusterTips) return wiped;
-
     if (image.CanSeek) image.Position = 0;
     using var reader = new BcacheFsReader(image);
-    if (!reader.Valid) return wiped;
+    if (reader.NeedsPassphrase) throw new NotSupportedException("bcachefs: the volume was left unchanged, because it is encrypted: " + reader.Status);
+    if (reader.Core is not { } core) throw new NotSupportedException("bcachefs: the volume was left unchanged, because it could not be read: " + reader.Status);
+    BcacheFsSpace.RequireWipeable(core, reader);
+
+    var wiped = UnusedSpaceWiper.Wipe(image, BcacheFsSpace.InUse(core, reader, 0), image.Length,
+      wipeClusterTips: false, fileSizeLookup: null);
+    // Two versions of a file may share an extent and differ in length.
+    if (!wipeClusterTips || reader.Subvolumes != 1) return wiped;
 
     var zeros = new byte[64 * 1024];
-    foreach (var entry in reader.Entries) {
-      var remaining = entry.Size;
+    foreach (var entry in reader.Entries)
       foreach (var extent in entry.Extents) {
         var allocated = (long)extent.Sectors * BcacheFsFormat.SectorSize;
-        var live = Math.Min(remaining, allocated);
-        remaining -= live;
-        if (remaining != 0 || live >= allocated) continue;
+        var live = Math.Max(0, entry.Size - extent.FileOffset);
+        // Shared data has no value of its own here, and another file may use more of it.
+        if (live >= allocated || extent.RawValue == null) continue;
         // Compressed or inline bytes are not laid out by file offset, and a checksum
         // covers the tail too: zero it only where the checksum was taken over zeroes.
         if (extent.Stored is { } stored
@@ -776,7 +772,6 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
           extent.FirstSector * BcacheFsFormat.SectorSize + live,
           allocated - live, zeros);
       }
-    }
 
     image.Flush();
     return wiped;
@@ -835,9 +830,9 @@ public sealed class BcacheFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     WriteFile(outputDir, name, data);
   }
 
-  private static byte[] BuildMetadata(BcacheFsSuperblock sb) {
+  private static byte[] BuildMetadata(BcacheFsSuperblock sb, bool whole) {
     var builder = new StringBuilder();
-    builder.Append(CultureInfo.InvariantCulture, $"parse_status={(sb.Valid ? "ok" : "partial")}\n");
+    builder.Append(CultureInfo.InvariantCulture, $"parse_status={(sb.Valid && whole ? "ok" : "partial")}\n");
     builder.Append(CultureInfo.InvariantCulture, $"uuid={sb.Uuid}\n");
     builder.Append(CultureInfo.InvariantCulture, $"user_uuid={sb.UserUuid}\n");
     builder.Append(CultureInfo.InvariantCulture, $"label={sb.Label}\n");

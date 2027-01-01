@@ -28,6 +28,9 @@ Each fact below is marked:
   `btree_gc.c`, `recovery.c`, `sb-clean.c`, `lru.h`, `journal.h`);
 - **checked** — a rule whose violation `bcachefs fsck -n` 1.3.x was shown to
   report;
+- **driver** — read in the driver source bcachefs-tools 1.40.2 installs for DKMS, and
+  confirmed on volumes Linux 6.8 (metadata version 1.4) and 6.16 (1.28) filled:
+  what this package reads from them is what the kernel listed, file by file;
 - **kernel** — what the 6.8 kernel (`6.8.0-146-generic`, module `bcachefs.ko`) did
   to a volume this package wrote, seen through its mount and read back here.
 
@@ -112,6 +115,16 @@ replays the journal instead and finds the roots there or nowhere. Without the
 entry v1.39.6 saw an empty volume; with it, it checks clean. The checksum covers
 the `jset` from its magic to its last entry; the magic is the superblock's
 internal-UUID word XOR `0x245235c1a3625032`.
+
+**A clean volume does not need its journal** (driver). Unmounting writes every change into
+the trees and their roots into the clean section, so a mount of a clean volume takes the
+roots from there and replays nothing. Older entries stay in the journal until their buckets
+are used again, and name older roots: who replays them while the newest entry is unreadable
+goes back in time. The reader therefore leaves the journal of a clean volume alone, unless
+it holds a whole entry newer than the clean section's `journal_seq` — then that section is
+an old copy. On a volume that was not unmounted the journal is the truth, up to its last
+whole entry; an entry missing inside the range to replay is damage, a missing newest one
+cannot be told from one never written (`fsck` says nothing either).
 
 ## B-tree nodes
 
@@ -293,8 +306,71 @@ it, and its backpointer names btree 7 and the indirect key. The reader cuts an i
 its front the way it cuts a partly overwritten extent; a stretch no indirect extent covers is
 refused, as the kernel reports a missing indirect extent.
 
+The address in `idx` is 56 bits wide (driver). Since 1.16 (`reflink_p_may_update_opts`) the byte
+above holds flags: bit 56 that the indirect extent was found missing, bit 57 that an option
+change may be passed on to it. Linux 6.16 sets the second on every clone.
+
+**Unwritten pointers** (driver) — bit 3 of a pointer says that its space is allocated and was never
+written: the stretch reads as zeroes, whatever lies there. Bit 1 marks a cached copy.
+
+**Poisoned extents** (driver; `extent_flags`, 1.25) — an extent entry of type bit 6 holds flags; its bit 7 says that the data
+failed its checksum when it was last moved and got a new one over the wrong bytes. Reading it is an
+error although the checksum matches.
+
+**Inline data with a checksum** (driver; 1.40) — `inline_data_v2` (40) and `indirect_inline_data_v2` (41)
+put 24 bytes before the data: checksum type (u8), flags (u8, bit 0 poisoned), two bytes of padding,
+the sectors cut off at the front (u32), and a 16-byte checksum over all data bytes of the value,
+padding included.
+
 An unknown compression or checksum type is refused rather than guessed at.
 Encrypted extents are read with the volume's key (next section).
+
+## Subvolumes and snapshots
+
+All of this section: driver.
+
+The third part of a key's position is a **snapshot id** in the trees of extents, inodes, dirents
+and xattrs. The snapshots tree (13) holds one `snapshot` (22) key per id, at offset = id: flags u32,
+parent u32 at 4, two children u32 at 8, subvolume u32 at 16, tree u32 at 20. Ids count down from
+`U32_MAX`. Only leaves are written to: taking a snapshot turns the leaf of the subvolume into an inner
+node and gives the subvolume and its snapshot a new leaf each.
+
+A key of node *n* is **seen from** *n* and from every node below it. Where several are seen at one
+position, the one nearest to the looking node counts, and a whiteout there hides the position: types
+1 (`whiteout`), 4 (`hash_whiteout`, in the trees of names) and 36 (`extent_whiteout`, from 1.29, which
+has a size like an extent). In the extents tree a nearer key hides the sectors it covers of farther
+ones, however the keys are cut.
+
+The subvolumes tree (12) holds one `subvolume` (21) key per id, at offset = id: flags u32, snapshot u32
+at 4, number of the root directory's inode u64 at 8. Subvolume 1 is the root of the volume. Every other
+one is a **dirent of type 16** in the subvolume it was made in: where a dirent has the target inode, it has
+the child subvolume u32 at 0 and the subvolume it lies in u32 at 4. A snapshot of the surrounding
+subvolume holds the same dirent and does not show it, because that second number is not its own.
+
+The reader lists a subvolume as the folder it is mounted as, with everything seen from its snapshot.
+Inode numbers repeat between snapshots; an inode is named by subvolume and number.
+
+## Names that ignore case
+
+Driver. A directory of a volume since 1.24 (`casefolding`) may ignore the case of names. Bit 7 of the
+type byte of its dirents (8) is set, and the value goes on with a padding of two bytes, the length of
+the name as it was given (u16 at 11), the length of its case-folded form (u16 at 13), then both names from
+15 on. The key's offset is the hash of the folded name.
+
+## What is in use
+
+`wipe-empty` clears what nothing names. In use are, on every member:
+
+- the sectors before the first superblock, the superblock layout and every slot it lists, each as long as
+  `sb_max_size_bits` of the layout (the byte at 17) allows — not only as long as the superblock is now;
+- every journal bucket;
+- the whole node of every btree pointer of every tree, not only the sectors written so far;
+- for every extent, `reflink_v` and stripe of **every** snapshot: the whole encoded region, of which the key may
+  only show a part. Its checksum covers the rest as well.
+
+Trees of any id count, known or not, and nodes of 1.28 are found the same way as those of 1.3.
+A volume is left alone when that cannot be said for sure: it is damaged, was not unmounted, has members
+that were not supplied, or is newer than 1.40.
 
 ## Encryption
 
@@ -434,11 +510,17 @@ volume whose every tree it either carries or rebuilds:
   snapshots, snapshot trees;
 - rebuilt from what occupies the device: alloc, bucket_gens, freespace,
   need_discard, LRU, backpointers;
-- refused with the reason: a volume not cleanly shut down, at a metadata version
+- refused with the reason, before a byte is written: subvolumes or snapshots besides the main one,
+  a file with several names (hard links), a device, pipe or socket, a directory that ignores case, unwritten
+  pointers, a volume not cleanly shut down, at a metadata version
   other than **1.3**, **1.4** or **1.39** (see *Editing 1.39*),
   edited without every member supplied, with a member not read-write, declaring replicas
   with a required count (`replicas_v1`), with keys in any other tree (quotas,
   stripes, logged ops …), or with an inode no directory reaches.
+
+Defragmentation moves runs of extents. A run may land on a part of itself, so it is copied from the end that
+is not overwritten first; and it is named by where it is *now*, except one held outside the volume,
+whose former place may already be another's.
 
 ### Several members
 

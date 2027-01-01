@@ -42,6 +42,15 @@ internal sealed class BcacheFsJournalOverlay {
     return result;
   }
 
+  /// <summary>The same journal for a volume whose trees already hold all of it: only its blacklist counts.</summary>
+  internal BcacheFsJournalOverlay WithoutUpdates() => new() {
+    KeyUpdates = new List<BcacheFsJournalKeyUpdate>(),
+    RootUpdates = [],
+    BlacklistedSequences = this.BlacklistedSequences,
+    Diagnostics = [],
+    Complete = true,
+  };
+
   internal static BcacheFsJournalOverlay Build(
       BcacheFsJournalLog log,
       IEnumerable<BcacheFsJournalSequenceRange>? initialBlacklists = null) {
