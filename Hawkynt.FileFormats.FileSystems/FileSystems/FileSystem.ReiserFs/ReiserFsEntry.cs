@@ -2,7 +2,7 @@
 namespace FileSystem.ReiserFs;
 
 /// <summary>
-/// Represents a reiser fs entry.
+/// A file, folder, link or device on a ReiserFS volume.
 /// </summary>
 public sealed class ReiserFsEntry {
   /// <summary>
@@ -18,9 +18,8 @@ public sealed class ReiserFsEntry {
   /// </summary>
   public bool IsDirectory { get; init; }
   /// <summary>
-  /// Gets or sets the last modified.
+  /// When the content was changed last, in UTC.
   /// </summary>
   public DateTime? LastModified { get; init; }
-  internal uint DirId { get; init; }
-  internal uint ObjectId { get; init; }
+  internal ReiserObject? Object { get; init; }
 }

@@ -36,9 +36,8 @@ public class ModifyRebuilderTests {
   [TestCase("RomFs")]
   [TestCase("T64")]
   [TestCase("Tap")]
-  // ReiserFs is rebuild-backed WORM (ReiserFsModifier read-modify-rebuilds the whole
-  // image) — its capability is pinned in ReiserFsTests. Apfs, by contrast, edits its
-  // B-tree structures in place (ApfsModifier) and is genuinely R/W.
+  // ReiserFs and Apfs edit their trees in place; ReiserFs' capability is pinned in
+  // ReiserFsTests.
   // F2fs has its own log-structured Add/Remove (F2fsModifier) — see
   // F2fsModifyTests for the round-trip + overflow tests, and
   // F2fsTests.Descriptor_AdvertisesLogStructuredMutation for the capability lock.

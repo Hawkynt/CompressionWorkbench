@@ -31,7 +31,7 @@ Write capability is a four-level scale (see `FormatCapabilities`):
 **R/W means a working modify on an existing container.** The edit may be byte-preserving
 in place (R/W filesystem block writes, ZIP/TAR/XAR member edits, byte-identity append, the
 CVF in-place writers, a disk-image container delegating to a R/W inner filesystem) **or** it
-may relayout / re-pack the container, moving existing data (NTFS/XFS/Btrfs/ReiserFS re-pack
+may relayout / re-pack the container, moving existing data (NTFS/XFS/Btrfs re-pack
 the whole image; 7-Zip/CAB/RAR rewrite their solid streams via the verified extract →
 re-create rebuild). Both are honest R/W for a *conceptually read-write* format — an edit that
 must move data is still R/W, not a fake.

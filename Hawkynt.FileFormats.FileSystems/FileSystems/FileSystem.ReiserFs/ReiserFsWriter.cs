@@ -120,6 +120,7 @@ public sealed class ReiserFsWriter {
   private static readonly byte[] Magic36 = "ReIsEr2Fs"u8.ToArray();
 
   private readonly List<(string path, byte[] data, long? streamSize, Func<Stream>? opener)> _files = [];
+  private readonly List<string> _folders = [];
 
   /// <summary>
   /// Volume label written into the superblock <c>s_label</c> field (16 bytes,
@@ -140,6 +141,12 @@ public sealed class ReiserFsWriter {
     // component, exactly as reiserfs_add_entry would.
     var normalised = name.Replace('\\', '/').Trim('/');
     _files.Add((normalised, data, null, null));
+  }
+
+  /// <summary>Adds a folder, which may stay empty.</summary>
+  public void AddDirectory(string name) {
+    ArgumentNullException.ThrowIfNull(name);
+    this._folders.Add(name.Replace('\\', '/').Trim('/'));
   }
 
   /// <summary>
@@ -394,7 +401,7 @@ public sealed class ReiserFsWriter {
     uuid.CopyTo(sb[84..]);
 
     // s_label @ +100 (16 bytes ASCII, zero-padded). Truncate to the field width.
-    var labelBytes = Encoding.ASCII.GetBytes(this.Label ?? "");
+    var labelBytes = Encoding.UTF8.GetBytes(this.Label ?? "");
     labelBytes.AsSpan(0, Math.Min(labelBytes.Length, 16)).CopyTo(sb[100..]);
     // 116..204 zero by default; objectid map at +204.
     for (var i = 0; i < oidMap.Length; i++)
@@ -858,10 +865,27 @@ public sealed class ReiserFsWriter {
       var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
       if (segments.Length == 0) continue;
 
-      // Resolve / create every intermediate directory.
+      var parent = FolderOf(segments[..^1]);
+      var leaf = segments[^1];
+      RequireName(leaf);
+      var file = new TreeObject {
+        ObjectId = nextId++, ParentObjectId = parent.ObjectId,
+        IsDirectory = false, Name = leaf, Data = data,
+        StreamSize = streamSize, StreamOpener = opener,
+      };
+      objects.Add(file);
+      parent.Children.Add((leaf, file.ObjectId));
+    }
+    foreach (var folder in this._folders) FolderOf(folder.Split('/', StringSplitOptions.RemoveEmptyEntries));
+
+    return new TreeModel { Root = root, Objects = objects };
+
+    // Resolves or creates a directory and every one above it.
+    TreeObject FolderOf(string[] segments) {
       var parent = root;
       var accumulated = "";
-      for (var s = 0; s < segments.Length - 1; s++) {
+      for (var s = 0; s < segments.Length; s++) {
+        RequireName(segments[s]);
         accumulated = accumulated.Length == 0 ? segments[s] : $"{accumulated}/{segments[s]}";
         if (!dirByPath.TryGetValue(accumulated, out var dir)) {
           dir = new TreeObject {
@@ -874,19 +898,13 @@ public sealed class ReiserFsWriter {
         }
         parent = dir;
       }
-
-      var leaf = segments[^1];
-      if (leaf.Length > 200) leaf = leaf[..200];
-      var file = new TreeObject {
-        ObjectId = nextId++, ParentObjectId = parent.ObjectId,
-        IsDirectory = false, Name = leaf, Data = data,
-        StreamSize = streamSize, StreamOpener = opener,
-      };
-      objects.Add(file);
-      parent.Children.Add((leaf, file.ObjectId));
+      return parent;
     }
 
-    return new TreeModel { Root = root, Objects = objects };
+    static void RequireName(string name) {
+      if (Encoding.UTF8.GetByteCount(name) > ReiserFsFormat.MaxNameLength)
+        throw new NotSupportedException($"ReiserFS: the name '{name}' is longer than {ReiserFsFormat.MaxNameLength} bytes.");
+    }
   }
 
   /// <summary>

@@ -6,8 +6,7 @@ using static Compression.Registry.FormatHelpers;
 namespace FileSystem.ReiserFs;
 
 /// <summary>
-/// R/W descriptor for ReiserFS v3.6 filesystem images (superblock at offset
-/// 65536, R5 directory hash, 4 KB blocks).
+/// Descriptor for ReiserFS v3 filesystem images (superblock at offset 65536).
 ///
 /// References:
 /// <list type="bullet">
@@ -61,9 +60,6 @@ public sealed class ReiserFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
   /// Gets the category.
   /// </summary>
   public FormatCategory Category => FormatCategory.Archive;
-  // R/W: a mutable filesystem. Add/Remove produce a valid modified image; the
-  // implementation re-packs the volume, so existing data may move — acceptable for
-  // a conceptually read-write container. See FormatCapabilities.cs (WORM vs R/W).
   /// <summary>
   /// Gets the capabilities.
   /// </summary>
@@ -105,74 +101,30 @@ public sealed class ReiserFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
   /// </summary>
   public AlgorithmFamily Family => AlgorithmFamily.Archive;
   /// <summary>
-  /// ReiserFS v3.6 filesystem image — R/W. The writer emits a real
-  /// spec-compliant multi-leaf S+tree image (superblock at +65536, R5-hashed
-  /// directory entries, INDIRECT items with dedicated data blocks for file
-  /// bodies &gt; 1 KB, internal pages above leaves). <see cref="IArchiveModifiable"/>
-  /// Add tries a GENUINE in-place splice first (<see cref="ReiserFsInPlaceAdder"/>):
-  /// for a single-leaf (tree_height 2) image it allocates a fresh objectid,
-  /// inserts the file's STAT_DATA + DIRECT/INDIRECT items plus the R5-hashed
-  /// dirent into the root leaf, appends any INDIRECT data blocks past the tree,
-  /// and updates the bitmap / block counts — leaving every existing INDIRECT
-  /// data block byte-identical at its original offset. Cases the in-place path
-  /// does not handle (multi-leaf descent / split, nested sub-directory targets,
-  /// replace-by-name, leaf overflow) fall back to a read-modify-rebuild via
-  /// <see cref="ReiserFsWriter"/>; Remove always rebuilds. Both paths pass
-  /// reiserfsck.
+  /// Reads volumes of format 3.5 and 3.6 with any hash and block size, and changes them in place;
+  /// makes volumes of format 3.6 with blocks of 4 KiB.
   /// </summary>
-  public string Description => "ReiserFS v3 filesystem image (R/W, full S+tree mutation via rebuild)";
+  public string Description => "ReiserFS v3 filesystem image";
 
   /// <summary>
   /// Lists the entries in the supplied container.
   /// </summary>
-  public List<ArchiveEntryInfo> List(Stream stream, string? password) {
-    var r = new ReiserFsReader(stream);
-    return r.Entries.Select((e, i) => new ArchiveEntryInfo(
-      i, e.Name, e.Size, e.Size, "Stored", e.IsDirectory, false, e.LastModified
-    )).ToList();
-  }
+  public List<ArchiveEntryInfo> List(Stream stream, string? password) => ReiserFsOperations.List(stream);
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every file and folder that is known to be whole, then names what is damaged. A link
+  /// is written as a file that holds its target, a device as an empty one.
   /// </summary>
-  public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    using var r = new ReiserFsReader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      var target = Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-      using var output = File.Create(target);
-      r.ExtractTo(e, output);
-    }
-  }
+  public void Extract(Stream stream, string outputDir, string? password, string[]? files) => ReiserFsOperations.Extract(stream, outputDir, files);
 
   /// <summary>
-  /// Opens a single filesystem entry as a bounded read-only stream. The
-  /// reader produces the decoded file bytes by walking the entry's extent
-  /// or block chain; the matched bytes are wrapped in a
-  /// <see cref="Compression.Registry.Streaming.BoundedEntryStream"/> sized
-  /// to the entry's logical length so cluster/extent slack past the entry's
-  /// end is physically unreachable through this view.
+  /// Opens a file as a stream that ends where the file does. It is empty if there is no such file.
+  /// The content is held in a scratch file that goes with the stream.
   /// </summary>
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(entryName);
-    if (archive.CanSeek) archive.Position = 0;
-    var r = new ReiserFsReader(archive);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (!string.Equals(e.Name, entryName, StringComparison.OrdinalIgnoreCase)) continue;
-      // A body may span many INDIRECT items, so it is spooled to scratch rather
-      // than windowed; the spill is deleted when the stream closes.
-      var scratch = new FileStream(Path.GetTempFileName(), FileMode.Create, FileAccess.ReadWrite,
-        FileShare.None, 64 * 1024, FileOptions.DeleteOnClose);
-      var size = r.ExtractTo(e, scratch);
-      scratch.Position = 0;
-      return new Compression.Registry.Streaming.BoundedEntryStream(scratch, size, leaveOpen: false);
-    }
-    return new Compression.Registry.Streaming.BoundedEntryStream(
-      new MemoryStream(System.Array.Empty<byte>(), writable: false), 0, leaveOpen: false);
+    return ReiserFsOperations.OpenEntry(archive, entryName);
   }
 
   /// <summary>Native in-memory single-entry extraction routed through the bounded <see cref="OpenEntry"/>.</summary>
@@ -192,7 +144,10 @@ public sealed class ReiserFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     if (!string.IsNullOrEmpty(label))
       w.Label = label;
     foreach (var i in inputs) {
-      if (i.IsDirectory) continue;
+      if (i.IsDirectory) {
+        w.AddDirectory(i.ArchiveName);
+        continue;
+      }
       w.AddFile(i.ArchiveName, i.ReadContent());
     }
     w.WriteTo(output);
@@ -216,7 +171,10 @@ public sealed class ReiserFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     var w = new ReiserFsWriter();
     if (!output.CanSeek) {
       foreach (var input in inputs) {
-        if (input.IsDirectory) continue;
+        if (input.IsDirectory) {
+          w.AddDirectory(input.Name);
+          continue;
+        }
         using var src = input.OpenStream();
         using var ms = new MemoryStream();
         src.CopyTo(ms);
@@ -226,7 +184,10 @@ public sealed class ReiserFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
       return;
     }
     foreach (var input in inputs) {
-      if (input.IsDirectory) continue;
+      if (input.IsDirectory) {
+        w.AddDirectory(input.Name);
+        continue;
+      }
       w.AddStreamingFile(input.Name, input.Size, input.OpenStream);
     }
     w.BuildToStreaming(output);
@@ -239,266 +200,96 @@ public sealed class ReiserFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
     => this.Defragment(archive, new DefragOptions { Mode = DefragMode.ConsolidateAtStart });
 
   /// <summary>
-  /// Mode-aware ReiserFS v3.6 defragmentor via read-extract-rebuild dispatch
-  /// through <see cref="DefragRebuilder"/>. The writer always emits a fresh
-  /// contiguous-from-start single-leaf image (superblock at +65536, root SD
-  /// + DIRENTRY + per-file SD/DIRECT items, R5-hashed key ordering).
+  /// Moves the blocks of files where the volume lies, and keeps the result only if every file reads
+  /// as before. Links, devices, owners, times and attributes are not touched. Refused on volumes
+  /// that are damaged or were not unmounted.
   /// </summary>
-  public void Defragment(Stream archive, DefragOptions options) {
-    ArgumentNullException.ThrowIfNull(archive);
-    ArgumentNullException.ThrowIfNull(options);
+  public void Defragment(Stream archive, DefragOptions options) => ReiserFsOperations.Defragment(archive, options, Rebuild);
 
-    // Moving what is out of place beats writing the volume out again: a file's
-    // out-of-line bytes are addressed by four-byte pointers in an indirect
-    // item, so a move is the copy, those pointers, and the bitmap bits.
-    if (options.Mode is DefragMode.ConsolidateAtStart or DefragMode.ConsolidateAtEnd
-        or DefragMode.FillHolesLazy or DefragMode.CarveHole) {
-      var planned = false;
-      // The in-place pass is kept only if every payload still reads back: it
-      // can refuse partway — a file small enough to live entirely in a DIRECT
-      // item has no run of its own — and a rebuild is the honest answer then.
-      DefragContentGuard.RunOrRebuild(archive,
-        readContents: stream => ReadEntries(stream).Select(e => e.Data).ToList(),
-        inPlace: () => { DefragmentWithPlanner(archive, options); planned = true; },
-        rebuild: () => planned = false);
-      if (planned) return;
-      archive.Position = 0;
-    }
-
-    // Buffering the rebuilt image would cap the volume at what a byte[] can
-    // hold, so the packing modes stream: each entry is spilled to scratch and
-    // the writer pulls it back while laying out the tree.
-    // Every mode streams: end-pack and carve-hole order their entries from
-    // scratch inside the rebuilder, so none of them has to fall back to the
-    // buffered path that a volume past two gigabytes cannot use.
-    {
-      ReiserFsWriter? writer = null;
-      Stream? target = null;
-      var spill = new List<string>();
-      try {
-        DefragRebuilder.RebuildStreaming(archive, options,
-          readEntries: ReadEntries,
-          beginWrite: s => { writer = new ReiserFsWriter(); target = s; },
-          writeEntry: (name, data) => {
-            var path = Path.GetTempFileName();
-            spill.Add(path);
-            File.WriteAllBytes(path, data);
-            writer!.AddStreamingFile(name, data.LongLength, () => File.OpenRead(path));
-          },
-          finishWrite: () => writer!.BuildToStreaming(target!));
-      } finally {
-        foreach (var path in spill)
-          try { File.Delete(path); } catch { /* scratch file already gone */ }
-      }
+  private static void Rebuild(Stream archive, DefragOptions options) {
+    ReiserFsWriter? writer = null;
+    Stream? target = null;
+    var spill = new List<string>();
+    var (label, folders) = ReiserFsOperations.LabelAndFolders(archive);
+    try {
+      DefragRebuilder.RebuildStreaming(archive, options,
+        readEntries: ReiserFsOperations.ReadFiles,
+        beginWrite: s => {
+          writer = new ReiserFsWriter { Label = label };
+          folders.ForEach(writer.AddDirectory);
+          target = s;
+        },
+        writeEntry: (name, data) => {
+          var path = Path.GetTempFileName();
+          spill.Add(path);
+          File.WriteAllBytes(path, data);
+          writer!.AddStreamingFile(name, data.LongLength, () => File.OpenRead(path));
+        },
+        finishWrite: () => writer!.BuildToStreaming(target!));
+    } finally {
+      foreach (var path in spill)
+        try { File.Delete(path); } catch { /* scratch file already gone */ }
     }
   }
 
-  // ── IArchiveModifiable ────────────────────────────────────────────────
-  // Read-modify-rebuild via the multi-leaf writer. Every Add and Remove
-  // materialises the live entries from the current image, applies the edit
-  // in memory, and rewrites the image. Covers nested paths, leaf splits and
-  // merges, multi-leaf descent, INDIRECT-sized bodies and root tree-height
-  // growth — every path that previously fell back to NotSupportedException.
+  /// <summary>Makes a volume as small as its files allow. One that would lose something, or not become smaller, is passed on as it is.</summary>
+  public void Shrink(Stream input, Stream output) => ReiserFsOperations.Shrink(this, input, output);
+
+  /// <summary>Lays a volume out anew with its label, folders and files. Refused where anything else would be lost.</summary>
+  public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options) {
+    ArgumentNullException.ThrowIfNull(source);
+    ArgumentNullException.ThrowIfNull(target);
+    ArgumentNullException.ThrowIfNull(options);
+    ReiserFsOperations.RequireRebuildable(source, "only its files would be kept");
+    var parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["VolumeLabel"] = ReiserFsOperations.LabelAndFolders(source).Label };
+    foreach (var (key, value) in options.Parameters ?? new Dictionary<string, string>()) parameters[key] = value;
+    RebuildVerb.RebuildToStream(source, target, this, this, parameters);
+  }
 
   /// <summary>
-  /// Adds (or replaces, on name collision) the given files inside an existing
-  /// ReiserFS image. Routed through <see cref="ReiserFsModifier"/> which does
-  /// the full read-modify-rebuild via <see cref="ReiserFsWriter"/>.
+  /// Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows.
+  /// Refused on volumes that are damaged or were not unmounted.
   /// </summary>
   public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
-    // The in-place modifier reads the volume into an array to walk its
-    // structures, which a volume past two gigabytes does not fit in. Above that
-    // the edit is applied by unpacking and relaying the volume out instead.
-    if (ModifyRebuilder.NeedsLargeVolumePath(archive)) {
-      ModifyRebuilder.AddLargeVolume(archive, inputs, this, this);
-      return;
-    }
-
-    foreach (var (name, data) in FilesOnly(inputs)) {
-      ReiserFsModifier.AddFile(archive, name, data);
-    }
+    ArgumentNullException.ThrowIfNull(inputs);
+    ReiserFsEditor.Edit(archive, editor => {
+      foreach (var input in inputs)
+        if (input.IsDirectory) editor.AddFolder(input.ArchiveName);
+        else editor.Add(input.ArchiveName, input.ReadContent());
+    });
   }
 
   /// <summary>
-  /// Removes the named entries from an existing ReiserFS image. The rebuild
-  /// always starts from zeroed bytes so the removed file data leaves no
-  /// forensic trace.
+  /// Removes names where the volume lies. A file goes with its last name, a folder with all it
+  /// holds; the blocks they had are cleared.
   /// </summary>
   public void Remove(Stream archive, string[] entryNames) {
-    // See Add: past two gigabytes the volume cannot be walked in memory.
-    if (ModifyRebuilder.NeedsLargeVolumePath(archive)) {
-      ModifyRebuilder.RemoveLargeVolume(archive, entryNames, this, this);
-      return;
-    }
-
-    foreach (var name in entryNames)
-      ReiserFsModifier.RemoveFile(archive, name, wipeData: true);
-  }
-
-  private static IEnumerable<(string Name, byte[] Data)> ReadEntries(Stream stream) {
-    var r = new ReiserFsReader(stream);
-    return r.Entries.Where(e => !e.IsDirectory).Select(e => (e.Name, r.Extract(e)));
-  }
-
-  private static byte[] BuildImage(IReadOnlyList<(string Name, byte[] Data)> files) {
-    var w = new ReiserFsWriter();
-    foreach (var (n, d) in files) w.AddFile(n, d);
-    using var ms = new MemoryStream();
-    w.WriteTo(ms);
-    return ms.ToArray();
+    ArgumentNullException.ThrowIfNull(entryNames);
+    ReiserFsEditor.Edit(archive, editor => {
+      foreach (var name in entryNames) editor.Remove(name);
+    });
   }
 
   // ── IFilesystemExtentMap / IWipeEmpty ──────────────────────────────────
 
-  /// <summary>Byte offset of the ReiserFS superblock.</summary>
-  private const int SuperblockOffset = 65536;
-
-  /// <summary>First bitmap block; the rest sit every <c>block_size * 8</c> blocks.</summary>
-  private const int FirstBitmapBlock = 17;
-
   /// <summary>
-  /// Reads the on-disk block bitmap and reports every allocated run. ReiserFS
-  /// records allocation for the whole volume there — boot area, superblock,
-  /// bitmaps, journal, tree and data alike — so what the bitmap leaves clear is
-  /// exactly the free space, whatever a file once wrote into it.
-  /// </summary>
-  /// <summary>Plans the moves the layout needs and commits them in place.</summary>
-  private static void DefragmentWithPlanner(Stream archive, DefragOptions options) {
-    archive.Position = 0;
-    var mover = new ReiserFsBlockMover();
-    mover.Init(archive);
-
-    archive.Position = 0;
-    var descriptor = new ReiserFsFormatDescriptor();
-    var extents = descriptor.EnumerateExtents(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "scanning", 0, 0, -1, archive.Length, extents, "Analysing layout"));
-
-    var moves = Compression.Core.Layout.DefragPlanner.Plan(
-      extents, mover.FirstDataByte, archive.Length, mover.BlockSize,
-      options.Profile, options.Mode, holeSize: options.HoleSize, holeAt: options.HoleAt,
-      metadataZone: options.MetadataZonePlacement);
-    if (moves.Count == 0) {
-      options.OnProgress?.Invoke(new DefragProgressEvent(
-        "complete", 1, -1, -1, archive.Length, extents, "Already defragmented"));
-      return;
-    }
-
-    Compression.Core.Layout.DefragPlannerExecutor.Execute(archive, options, mover, moves,
-      archive.Length, reinitAfterMove: null);
-
-    archive.Position = 0;
-    var postExtents = descriptor.EnumerateExtents(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "complete", 1, -1, -1, archive.Length, postExtents, "Defragmentation complete"));
-  }
-
-  /// <summary>
-  /// Enumerates the extents.
+  /// What every block holds: the files by their names, everything else as not movable, and what is
+  /// free. A volume that cannot be read claims nothing.
   /// </summary>
   public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
-    var result = new List<DefragBlockInfo>();
     try {
-      if (image.CanSeek) image.Position = 0;
-      using var accessor = new ImageAccessor(image);
-      if (accessor.Length < SuperblockOffset + 64) return [];
-
-      var sb = accessor.Read(SuperblockOffset, 64);
-      var blockCount = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(sb.AsSpan(0));
-      var blockSize = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(sb.AsSpan(44));
-      if (blockSize == 0) blockSize = 4096;
-      if (blockCount <= 0 || blockCount * blockSize > accessor.Length + blockSize) return [];
-
-      // Files first: their runs come from the pointer arrays that name them,
-      // which is the only place the ownership is written down. The bitmap below
-      // says which blocks are taken and nothing about by whom.
-      var owned = new List<(long Start, long End)>();
-      try {
-        image.Position = 0;
-        using var reader = new ReiserFsReader(image);
-        foreach (var entry in reader.Entries) {
-          if (entry.IsDirectory) continue;
-          foreach (var (offset, length, _) in reader.EnumerateDataExtents(entry)) {
-            if (length <= 0) continue;
-            result.Add(new DefragBlockInfo(offset, length, DefragBlockKind.Used, entry.Name));
-            owned.Add((offset, offset + length));
-          }
-        }
-      } catch {
-        // A volume whose tree we cannot walk still gets its allocation reported
-        // below; it simply has no owners to attribute.
-      }
-      owned.Sort((a, b) => a.Start.CompareTo(b.Start));
-
-      var blocksPerBitmap = (long)blockSize * 8;
-      long runStart = -1;
-      for (var block = 0L; block < blockCount; ++block) {
-        var bitmapIndex = block / blocksPerBitmap;
-        var bitmapBlock = bitmapIndex == 0 ? FirstBitmapBlock : bitmapIndex * blocksPerBitmap;
-        var bit = block % blocksPerBitmap;
-        var byteOffset = bitmapBlock * blockSize + (bit >> 3);
-        if (byteOffset >= accessor.Length) break;
-        var allocated = (accessor.ReadByte(byteOffset) & (1 << (int)(bit & 7))) != 0;
-
-        if (allocated) {
-          if (runStart < 0) runStart = block;
-          continue;
-        }
-        if (runStart >= 0) {
-          AddUnowned(result, owned, runStart * blockSize, block * blockSize);
-          runStart = -1;
-        }
-      }
-      if (runStart >= 0)
-        AddUnowned(result, owned, runStart * blockSize, blockCount * blockSize);
-
-      // The bitmap only describes the blocks the superblock counts. Anything
-      // past them is not free space — it is outside the filesystem — and
-      // leaving it unreported invites a layout pass to put files there.
-      var described = blockCount * blockSize;
-      if (described < accessor.Length)
-        result.Add(new DefragBlockInfo(described, accessor.Length - described,
-          DefragBlockKind.MetadataReserved, "past the filesystem"));
-    } catch {
-      // An image we cannot read the bitmap from claims nothing; wiping it would
-      // zero live data.
+      using var volume = new ReiserFsVolume(image);
+      return volume.Layout();
+    } catch (InvalidDataException) {
       return [];
     }
-    return result;
   }
 
   /// <summary>
-  /// Reports the parts of an allocated run that no file claims as the volume's
-  /// own structures. Reporting the whole run would describe a file's blocks
-  /// twice — once under its name and once as immovable — and a layout pass
-  /// would then refuse to move anything.
+  /// Clears free blocks, what lies behind the end of files, and old names and small files in the
+  /// tree and in the log. Refused on volumes that are damaged or were not unmounted.
   /// </summary>
-  private static void AddUnowned(List<DefragBlockInfo> result,
-      List<(long Start, long End)> owned, long start, long end) {
-    var cursor = start;
-    foreach (var (ownedStart, ownedEnd) in owned) {
-      if (ownedEnd <= cursor) continue;
-      if (ownedStart >= end) break;
-      if (ownedStart > cursor)
-        result.Add(new DefragBlockInfo(cursor, ownedStart - cursor, DefragBlockKind.MetadataReserved));
-      cursor = Math.Max(cursor, ownedEnd);
-      if (cursor >= end) return;
-    }
-    if (cursor < end)
-      result.Add(new DefragBlockInfo(cursor, end - cursor, DefragBlockKind.MetadataReserved));
-  }
-
-  /// <inheritdoc />
-  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
-    ArgumentNullException.ThrowIfNull(image);
-    var extents = this.EnumerateExtents(image).ToList();
-    if (extents.Count == 0) return 0;
-    // The bitmap is per block and says nothing about where a file ends inside
-    // its last one, so there are no cluster tips to trim from it.
-    image.Position = 0;
-    return UnusedSpaceWiper.Wipe(image, extents, image.Length,
-      wipeClusterTips: false, fileSizeLookup: null);
-  }
-
+  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)
+    => ReiserFsOperations.Wipe(image, wipeClusterTips, wipeDeletedEntries);
 }
