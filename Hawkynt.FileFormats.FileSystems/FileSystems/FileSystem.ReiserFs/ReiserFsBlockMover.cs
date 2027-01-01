@@ -1,95 +1,62 @@
 #pragma warning disable CS1591
 using System.Buffers.Binary;
+using Compression.Core.DiskImage;
 using Compression.Registry;
 
 namespace FileSystem.ReiserFs;
 
 /// <summary>
-/// Moves a file's blocks inside a ReiserFS volume, repoints the pointers that
-/// name them, and moves the allocation with them.
+/// Moves blocks of files inside a ReiserFS volume, points to them anew and keeps the block maps
+/// with them. Log, maps and tree stay where they are.
 /// </summary>
 /// <remarks>
-/// <para>A ReiserFS file's out-of-line bytes are addressed one block at a time
-/// by an array of four-byte pointers in an indirect item. Moving a run of them
-/// is the copy, the pointers that named it, and the bitmap bits that say which
-/// blocks are taken. Without the bitmap half, the next file added would be
-/// allocated straight on top of one that had moved.</para>
-///
-/// <para>The pointers are found by the block the first of them still names, so
-/// two files sharing a leaf name cannot send the wrong one somewhere. A run is
-/// only ever reported when its blocks and its pointers are both consecutive,
-/// which is what lets the whole run be repointed by counting forward.</para>
+/// One instance serves the moves of one plan, in their order. Which pointer names a block is read
+/// once; from then on the moves themselves say it, because a run that is held outside the volume is
+/// still named by a pointer to the place where another one may lie by now.
 /// </remarks>
 public sealed class ReiserFsBlockMover : IFilesystemBlockMover {
+  private readonly record struct Owner(long Pointer, string File);
 
-  /// <summary>Byte offset of the superblock inside the image.</summary>
-  private const int SuperblockOffset = 64 * 1024;
-
-  /// <summary>Block the first bitmap occupies.</summary>
-  private const int FirstBitmapBlock = 17;
-
-  private int _blockSize;
+  private readonly Dictionary<long, Owner> _owners = [];
+  private readonly List<(long Block, Owner Owner)> _held = [];
   private long _blockCount;
-  private long _firstDataByte;
 
-  /// <summary>Reads the geometry and where file data may start.</summary>
+  /// <summary>Reads which pointer names which block.</summary>
+  /// <exception cref="NotSupportedException">The volume is damaged, or was not unmounted.</exception>
   public void Init(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
-
-    var superblock = new byte[64];
-    if (image.Length < SuperblockOffset + superblock.Length)
-      throw new InvalidDataException("ReiserFS: the image is too short to hold a superblock.");
-    image.Position = SuperblockOffset;
-    image.ReadExactly(superblock);
-
-    this._blockCount = BinaryPrimitives.ReadUInt32LittleEndian(superblock.AsSpan(0));
-    var blockSize = BinaryPrimitives.ReadUInt16LittleEndian(superblock.AsSpan(44));
-    this._blockSize = blockSize == 0 ? 4096 : blockSize;
-
-    image.Position = 0;
-    using var reader = new ReiserFsReader(image);
-    var first = long.MaxValue;
-    foreach (var entry in reader.Entries) {
-      if (entry.IsDirectory) continue;
-      foreach (var (offset, length, _) in reader.EnumerateDataExtents(entry))
-        if (length > 0) first = Math.Min(first, offset);
-    }
-    this._firstDataByte = first == long.MaxValue
-      ? (long)(FirstBitmapBlock + 1) * this._blockSize
-      : first;
+    using var volume = new ReiserFsVolume(image);
+    ReiserFsOperations.RequireChangeable(volume);
+    (this.BlockSize, this._blockCount) = (volume.BlockSize, volume.BlockCount);
+    this.FirstDataByte = volume.MapBlock(0) * volume.BlockSize + volume.BlockSize;
+    this._owners.Clear();
+    this._held.Clear();
+    foreach (var (item, path) in volume.Paths())
+      foreach (var run in item.Runs)
+        for (var i = 0; i < run.Count; ++i) this._owners.Add(run.Block + i, new(run.Pointer + i * 4L, path));
   }
 
   /// <summary>Block size in bytes, as the superblock records it.</summary>
-  public int BlockSize => this._blockSize;
+  public int BlockSize { get; private set; }
 
-  /// <summary>First byte a file may occupy: past the superblock, journal and bitmaps.</summary>
-  public long FirstDataByte => this._firstDataByte;
+  /// <summary>First byte behind the superblock and the first block map.</summary>
+  public long FirstDataByte { get; private set; }
 
-  /// <summary>
-  /// Each call repoints the run it is given and nothing else, so an owner
-  /// scattered over several runs is simply several calls.
-  /// </summary>
+  /// <summary>Each call changes the pointers of the run it is given and nothing else.</summary>
   public bool RepointsRunsIndependently => true;
 
-  /// <inheritdoc />
-  /// <summary>
-  /// A run may be held outside the volume while the rest of the layout moves,
-  /// which is what lets a full volume be rearranged at all.
-  /// </summary>
+  /// <summary>A run may be held outside the volume while others move, so that a full volume can be arranged too.</summary>
   public bool SupportsHeldRuns => true;
 
-  /// <summary>
-  /// Performs the move extent operation.
-  /// </summary>
+  /// <summary>Copies the bytes of a run, and clears what it leaves behind if asked to.</summary>
   public void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false) {
     if (length <= 0 || srcOffset == dstOffset) return;
-
-    // Overlap-safe: a run shifted forward by less than its own length
-    // overwrites its own tail, and copying that front to back reads bytes
-    // the copy has already replaced.
-    Compression.Core.DiskImage.ExtentCopy.Move(image, srcOffset, dstOffset, length);
-    if (zeroSource)
-      Compression.Core.DiskImage.ExtentCopy.Zero(image, srcOffset, length);
+    ExtentCopy.Move(image, srcOffset, dstOffset, length);
+    if (!zeroSource) return;
+    // Where both places overlap, the moved bytes lie in the old one.
+    if (dstOffset > srcOffset && dstOffset < srcOffset + length) length = dstOffset - srcOffset;
+    else if (dstOffset < srcOffset && srcOffset < dstOffset + length) (srcOffset, length) = (dstOffset + length, srcOffset - dstOffset);
+    ExtentCopy.Zero(image, srcOffset, length);
   }
 
   /// <inheritdoc />
@@ -97,92 +64,57 @@ public sealed class ReiserFsBlockMover : IFilesystemBlockMover {
     => this.UpdateAllocationAfterMove(image, fileName, oldOffset, newOffset, length, releaseOldSpace: true);
 
   /// <inheritdoc />
-  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset,
-      long length, bool releaseOldSpace) {
+  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace) {
     ArgumentNullException.ThrowIfNull(image);
     ArgumentNullException.ThrowIfNull(fileName);
-    if (this._blockSize == 0) this.Init(image);
+    if (this.BlockSize == 0) this.Init(image);
+    if (oldOffset % this.BlockSize != 0 || newOffset % this.BlockSize != 0)
+      throw new NotSupportedException($"ReiserFS: a block of {this.BlockSize} bytes cannot be moved from {oldOffset} to {newOffset}.");
+    var (from, to, count) = (oldOffset / this.BlockSize, newOffset / this.BlockSize, (length + this.BlockSize - 1) / this.BlockSize);
+    if (from == to || count == 0) return;
+    if (newOffset < this.FirstDataByte || to + count > this._blockCount) throw new NotSupportedException($"ReiserFS: {newOffset} is no place for files on this volume.");
 
-    if (newOffset % this._blockSize != 0)
-      throw new NotSupportedException(
-        $"ReiserFS: {newOffset} is not on a {this._blockSize}-byte block boundary, which is all a " +
-        "block pointer can name.");
-
-    var oldBlock = oldOffset / this._blockSize;
-    var newBlock = newOffset / this._blockSize;
-    if (oldBlock == newBlock) return;
-
-    var blocks = (int)((length + this._blockSize - 1) / this._blockSize);
-    var pointerOffset = this.FindPointerNaming(image, fileName, oldOffset, blocks);
-    if (pointerOffset < 0)
-      throw new InvalidOperationException(
-        $"ReiserFS: no pointer run names block {oldBlock}, so '{fileName}' cannot be repointed.");
+    var moved = new Owner[count];
+    for (var i = 0; i < count; ++i) moved[i] = this.Take(from + i, fileName, held: !releaseOldSpace);
+    for (var i = 0; i < count; ++i)
+      if (!this._owners.ContainsKey(from + i)) this.Mark(image, from + i, used: false);
 
     Span<byte> pointer = stackalloc byte[4];
-    for (var i = 0; i < blocks; ++i) {
-      BinaryPrimitives.WriteUInt32LittleEndian(pointer, (uint)(newBlock + i));
-      image.Position = pointerOffset + (long)i * 4;
+    for (var i = 0; i < count; ++i) {
+      // Whoever still has the place is held outside by now.
+      if (this._owners.Remove(to + i, out var displaced)) this._held.Add((to + i, displaced));
+      this._owners.Add(to + i, moved[i]);
+      this.Mark(image, to + i, used: true);
+      BinaryPrimitives.WriteUInt32LittleEndian(pointer, (uint)(to + i));
+      image.Position = moved[i].Pointer;
       image.Write(pointer);
     }
-
-    // The bitmap says which blocks are taken; leaving it behind would let the
-    // next file added to the volume be allocated straight on top of this one.
-    if (releaseOldSpace) this.SetBits(image, oldBlock, blocks, allocated: false);
-    this.SetBits(image, newBlock, blocks, allocated: true);
     image.Flush();
   }
 
-  /// <summary>
-  /// The byte offset of the first pointer of the run that starts at
-  /// <paramref name="offset" /> and covers <paramref name="blocks" />, or -1.
-  /// </summary>
-  private long FindPointerNaming(Stream image, string fileName, long offset, int blocks) {
-    image.Position = 0;
-    using var reader = new ReiserFsReader(image);
-    // Several records can name one place while a run is being held out of the
-    // volume: the run's own, which still points where it was, and whatever has
-    // since moved in. The one being moved is the one named here.
-    var candidates = reader.Entries
-      .Where(e => !e.IsDirectory)
-      .OrderByDescending(e => string.Equals(e.Name, fileName, StringComparison.OrdinalIgnoreCase));
-
-    foreach (var entry in candidates) {
-      foreach (var (runOffset, runLength, pointerOffset) in reader.EnumerateDataExtents(entry)) {
-        if (runOffset != offset) continue;
-        if (runLength < (long)blocks * this._blockSize) continue;
-        return pointerOffset;
+  private Owner Take(long block, string file, bool held) {
+    if (held) {
+      var at = this._held.FindIndex(h => h.Block == block && h.Owner.File.Equals(file, StringComparison.OrdinalIgnoreCase));
+      if (at >= 0) {
+        var owner = this._held[at].Owner;
+        this._held.RemoveAt(at);
+        return owner;
       }
     }
-    return -1;
+    if (this._owners.TryGetValue(block, out var current) && current.File.Equals(file, StringComparison.OrdinalIgnoreCase)) {
+      this._owners.Remove(block);
+      return current;
+    }
+    throw new InvalidOperationException($"ReiserFS: block {block} does not belong to '{file}'.");
   }
 
-  /// <summary>
-  /// Flips <paramref name="count" /> allocation bits from
-  /// <paramref name="startBlock" />. A set bit means allocated.
-  /// </summary>
-  private void SetBits(Stream image, long startBlock, int count, bool allocated) {
-    var blocksPerBitmap = (long)this._blockSize * 8;
-
-    for (var i = 0; i < count; ++i) {
-      var block = startBlock + i;
-      if (block < 0 || block >= this._blockCount) break;
-
-      var bitmapIndex = block / blocksPerBitmap;
-      var bitmapBlock = bitmapIndex == 0 ? FirstBitmapBlock : bitmapIndex * blocksPerBitmap;
-      var bit = block % blocksPerBitmap;
-      var at = bitmapBlock * this._blockSize + (bit >> 3);
-      if (at >= image.Length) break;
-
-      image.Position = at;
-      var current = image.ReadByte();
-      if (current < 0) break;
-
-      var mask = 1 << (int)(bit & 7);
-      var updated = allocated ? current | mask : current & ~mask;
-      if (updated == current) continue;
-
-      image.Position = at;
-      image.WriteByte((byte)updated);
-    }
+  private void Mark(Stream image, long block, bool used) {
+    var perMap = this.BlockSize * 8L;
+    var at = (block < perMap ? this.FirstDataByte - this.BlockSize : block / perMap * perMap * this.BlockSize) + block % perMap / 8;
+    image.Position = at;
+    var value = image.ReadByte();
+    var mask = 1 << (int)(block % 8);
+    image.Position = at;
+    image.WriteByte((byte)(used ? value | mask : value & ~mask));
   }
 }

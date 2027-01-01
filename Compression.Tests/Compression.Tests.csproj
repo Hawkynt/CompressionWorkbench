@@ -389,6 +389,10 @@
                       Exclude="StructuredPseudoArchives\ReferenceVectors\*.py;StructuredPseudoArchives\ReferenceVectors\*.pl;StructuredPseudoArchives\ReferenceVectors\*.ps1;StructuredPseudoArchives\ReferenceVectors\README.md">
       <LogicalName>ReferenceVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Volumes the Linux ReiserFS driver wrote; see ReiserFs/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="ReiserFs\ReferenceVectors\*.gz;ReiserFs\ReferenceVectors\*.manifest">
+      <LogicalName>ReiserFsVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Volumes a Reiser4 kernel wrote under mkfs.reiser4 plugin profiles, with the kernel's read-back;
          see Reiser4/ReferenceVectors/README.md. -->
     <!-- An OCFS2 volume the Linux kernel filled with indexed directories; see Ocfs2/ReferenceVectors/README.md. -->

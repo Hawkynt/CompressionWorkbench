@@ -18304,7 +18304,7 @@ Creator for a Reiser4 filesystem image that starts from what `mkfs.reiser4 -fffy
 
 #### `ReiserFsBlockMover`
 
-Moves a file's blocks inside a ReiserFS volume, repoints the pointers that name them, and moves the allocation with them.
+Moves blocks of files inside a ReiserFS volume, points to them anew and keeps the block maps with them. Log, maps and tree stay where they are.
 
 Implements `IFilesystemBlockMover`.
 
@@ -18312,29 +18312,29 @@ Implements `IFilesystemBlockMover`.
 | --- | --- | --- |
 | `ReiserFsBlockMover` | `ReiserFsBlockMover()` |  |
 | `BlockSize` | `int BlockSize { get; }` | Block size in bytes, as the superblock records it. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: past the superblock, journal and bitmaps. |
-| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Each call repoints the run it is given and nothing else, so an owner scattered over several runs is simply several calls. |
-| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | A run may be held outside the volume while the rest of the layout moves, which is what lets a full volume be rearranged at all. |
-| `Init` | `void Init(Stream image)` | Reads the geometry and where file data may start. |
-| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Performs the move extent operation. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte behind the superblock and the first block map. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Each call changes the pointers of the run it is given and nothing else. |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | A run may be held outside the volume while others move, so that a full volume can be arranged too. |
+| `Init` | `void Init(Stream image)` | Reads which pointer names which block. |
+| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Copies the bytes of a run, and clears what it leaves behind if asked to. |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `ReiserFsEntry`
 
-Represents a reiser fs entry.
+A file, folder, link or device on a ReiserFS volume.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `ReiserFsEntry` | `ReiserFsEntry()` |  |
 | `IsDirectory` | `bool IsDirectory { get; init; }` | Gets a value indicating whether is directory. |
-| `LastModified` | `DateTime? LastModified { get; init; }` | Gets or sets the last modified. |
+| `LastModified` | `DateTime? LastModified { get; init; }` | When the content was changed last, in UTC. |
 | `Name` | `string Name { get; init; }` | Gets or sets the name. |
 | `Size` | `long Size { get; init; }` | Gets or sets the size. |
 
 #### `ReiserFsFormatDescriptor`
 
-R/W descriptor for ReiserFS v3.6 filesystem images (superblock at offset 65536, R5 directory hash, 4 KB blocks). References: `https://github.com/torvalds/linux/tree/v6.6/fs/reiserfs` — Linux reference implementation (v6.6 LTS tree; the driver was removed from later kernels)reiserfsprogs (`mkreiserfs` / `debugreiserfs`) — canonical userspace tooling`https://en.wikipedia.org/wiki/ReiserFS` — Wikipedia article
+Descriptor for ReiserFS v3 filesystem images (superblock at offset 65536). References: `https://github.com/torvalds/linux/tree/v6.6/fs/reiserfs` — Linux reference implementation (v6.6 LTS tree; the driver was removed from later kernels)reiserfsprogs (`mkreiserfs` / `debugreiserfs`) — canonical userspace tooling`https://en.wikipedia.org/wiki/ReiserFS` — Wikipedia article
 
 Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IArchiveWriteConstraints`, `IFilesystemExtentMap`, `IFormatDescriptor`, `IFormatOptionsSchema`, `ILayoutOptimizable`, `IWipeEmpty`.
 
@@ -18346,7 +18346,7 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Category` | `FormatCategory Category { get; }` | Gets the category. |
 | `CompoundExtensions` | `IReadOnlyList<string> CompoundExtensions { get; }` | Gets the compound extensions. |
 | `DefaultExtension` | `string DefaultExtension { get; }` | Gets the default extension. |
-| `Description` | `string Description { get; }` | ReiserFS v3.6 filesystem image — R/W. The writer emits a real spec-compliant multi-leaf S+tree image (superblock at +65536, R5-hashed directory entries, INDIRECT items with dedicated data blocks for file bodies > 1 KB, internal pages above leaves). `IArchiveModifiable` Add tries a GENUINE in-place splice first (`ReiserFsInPlaceAdder`): for a single-leaf (tree_height 2) image it allocates a fresh objectid, inserts the file's STAT_DATA + DIRECT/INDIRECT items plus the R5-hashed dirent into the root leaf, appends any INDIRECT data blocks past the tree, and updates the bitmap / block counts — leaving every existing INDIRECT data block byte-identical at its original offset. Cases the in-place path does not handle (multi-leaf descent / split, nested sub-directory targets, replace-by-name, leaf overflow) fall back to a read-modify-rebuild via `ReiserFsWriter`; Remove always rebuilds. Both paths pass reiserfsck. |
+| `Description` | `string Description { get; }` | Reads volumes of format 3.5 and 3.6 with any hash and block size, and changes them in place; makes volumes of format 3.6 with blocks of 4 KiB. |
 | `DisplayName` | `string DisplayName { get; }` | Gets the display name. |
 | `Extensions` | `IReadOnlyList<string> Extensions { get; }` | Gets the extensions. |
 | `Family` | `AlgorithmFamily Family { get; }` | Gets the family. |
@@ -18357,23 +18357,25 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `MinTotalArchiveSize` | `long? MinTotalArchiveSize { get; }` | Gets the min total archive size. |
 | `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | The one tunable the writer honours: the volume label written into the superblock `s_label` field (16 bytes) via `Label` and read back as `ReiserFsReader.Label`. The 4 KB block size and R5 hash are fixed by the v3.6 layout, so they are not exposed. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces, on name collision) the given files inside an existing ReiserFS image. Routed through `ReiserFsModifier` which does the full read-modify-rebuild via `ReiserFsWriter`. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows. Refused on volumes that are damaged or were not unmounted. |
 | `CanAccept` | `bool CanAccept(ArchiveInputInfo input, out string reason)` | Performs the can accept operation. |
 | `CreateFromStreams` | `void CreateFromStreams(Stream output, IEnumerable<StreamingArchiveInput> inputs, FormatCreateOptions options)` | Two-pass streaming creation. ReiserFS v3.6 has NO block checksums by design, so file bodies are fully streamable. Bodies above the writer's DIRECT/tail threshold (1 KiB) become INDIRECT items backed by dedicated data blocks: pass 1 builds the S+tree with those data-block runs left zero; pass 2 seeks to each run and copies its bytes from `OpenStream` in 64 KiB chunks. Tail-packed bodies ≤ 1 KiB live inside shared leaves, so the writer reads those small bodies up front (a bounded read). The output is byte-identical to `Create` for the same inputs. Falls back to the buffered default on a non-seekable target. |
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Performs the create operation. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Mode-aware ReiserFS v3.6 defragmentor via read-extract-rebuild dispatch through `DefragRebuilder`. The writer always emits a fresh contiguous-from-start single-leaf image (superblock at +65536, root SD + DIRENTRY + per-file SD/DIRECT items, R5-hashed key ordering). |
-| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Enumerates the extents. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files where the volume lies, and keeps the result only if every file reads as before. Links, devices, owners, times and attributes are not touched. Refused on volumes that are damaged or were not unmounted. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | What every block holds: the files by their names, everything else as not movable, and what is free. A volume that cannot be read claims nothing. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Native in-memory single-entry extraction routed through the bounded `OpenEntry`. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file and folder that is known to be whole, then names what is damaged. A link is written as a file that holds its target, a device as an empty one. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
-| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a single filesystem entry as a bounded read-only stream. The reader produces the decoded file bytes by walking the entry's extent or block chain; the matched bytes are wrapped in a `BoundedEntryStream` sized to the entry's logical length so cluster/extent slack past the entry's end is physically unreachable through this view. |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries from an existing ReiserFS image. The rebuild always starts from zeroed bytes so the removed file data leaves no forensic trace. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` |  |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. The content is held in a scratch file that goes with the stream. |
+| `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` | Lays a volume out anew with its label, folders and files. Refused where anything else would be lost. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds; the blocks they had are cleared. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` | Makes a volume as small as its files allow. One that would lose something, or not become smaller, is passed on as it is. |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks, what lies behind the end of files, and old names and small files in the tree and in the log. Refused on volumes that are damaged or were not unmounted. |
 
 #### `ReiserFsReader`
 
-Reads a ReiserFS v3 filesystem image. Field offsets follow the Linux kernel `struct reiserfs_super_block` (see `ReiserFsWriter` for the full offset table).
+Reads a ReiserFS volume of format 3.5 or 3.6 as Linux does, with what is only in its log.
 
 Implements `IDisposable`.
 
@@ -18381,13 +18383,14 @@ Implements `IDisposable`.
 | --- | --- | --- |
 | `ReiserFsReader` | `ReiserFsReader(Stream stream, bool leaveOpen = true)` | Initializes a new instance of `ReiserFsReader`. |
 | `BlockSize` | `int BlockSize { get; }` | Block size in bytes, as the superblock records it. |
-| `Entries` | `IReadOnlyList<ReiserFsEntry> Entries { get; }` | Gets the entries. |
-| `Label` | `string Label { get; }` | Volume label from the superblock `s_label` field (16 bytes, NUL-trimmed ASCII). |
+| `Damage` | `string Damage { get; }` | The first thing that is wrong with the volume, or null. |
+| `Entries` | `IReadOnlyList<ReiserFsEntry> Entries { get; }` | Every file, folder, link and device that Linux shows. |
+| `Label` | `string Label { get; }` | Volume label from the superblock `s_label` field (16 bytes, up to the first zero); empty in format 3.5, which has none. |
 | `Length` | `long Length { get; }` | Total size of the backing image in bytes. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `EnumerateDataExtents` | `IEnumerable<ValueTuple<long, long, long>> EnumerateDataExtents(ReiserFsEntry entry)` | Where on disk `entry`'s bytes actually sit, as runs of whole blocks, along with the byte offset of the first pointer that names each run. |
-| `ExtractTo` | `long ExtractTo(ReiserFsEntry entry, Stream destination)` | Writes `entry`'s body into `destination`, one item at a time. Returns the byte count. |
-| `Extract` | `byte[] Extract(ReiserFsEntry entry)` | Decodes the supplied input. |
+| `EnumerateDataExtents` | `IEnumerable<ValueTuple<long, long, long>> EnumerateDataExtents(ReiserFsEntry entry)` | The blocks of an entry, as runs that follow one another both on the volume and in the item that points to them, each with the place of its first pointer. What lies in the tree itself is not among them. |
+| `ExtractTo` | `long ExtractTo(ReiserFsEntry entry, Stream destination)` | Writes a file, or the target of a link, into `destination` and returns its length. |
+| `Extract` | `byte[] Extract(ReiserFsEntry entry)` | Reads a file, or the target of a link. |
 
 #### `ReiserFsWriter`
 
@@ -18397,6 +18400,7 @@ Writes a SPEC-COMPLIANT ReiserFS v3.6 filesystem image. Multi-leaf S+tree with i
 | --- | --- | --- |
 | `ReiserFsWriter` | `ReiserFsWriter()` |  |
 | `Label` | `string Label { get; set; }` | Volume label written into the superblock `s_label` field (16 bytes, NUL-padded; longer strings are truncated). Defaults to `"worm"` to match the historical writer output. |
+| `AddDirectory` | `void AddDirectory(string name)` | Adds a folder, which may stay empty. |
 | `AddFile` | `void AddFile(string name, byte[] data)` | Performs the add file operation. |
 | `AddStreamingFile` | `void AddStreamingFile(string name, long size, Func<Stream> openStream)` | Adds a streaming file. ReiserFS v3.6 carries NO block checksums (see the header note), so file bodies are fully streamable. Bodies up to `MaxDirectBody` bytes are tail-packed as DIRECT items inside a shared leaf, so those small streaming entries are read in full up front (a bounded ≤1 KiB read) and treated as a normal `AddFile`. Bodies above the threshold become INDIRECT items backed by dedicated data blocks; their bytes are pulled from `openStream` in 64 KiB chunks during `BuildToStreaming` and never buffered as a `byte[]`. The on-disk image is byte-identical to `WriteTo` for the same inputs. |
 | `BuildToStreaming` | `void BuildToStreaming(Stream output)` | Two-pass streaming write: pass 1 builds the complete image byte array with INDIRECT streaming bodies left zero (recorded into a sink); pass 2 seeks to each body's contiguous data-block run and copies it from the opener in 64 KiB chunks. ReiserFS v3.6 has no block checksums, so the emitted bytes are identical to `WriteTo` for the same inputs — only WHERE the body bytes originate changes. Small (≤ `MaxDirectBody`) bodies were already read up front by `AddStreamingFile` and ride the classic in-leaf DIRECT path. Requires a writable, seekable stream. |

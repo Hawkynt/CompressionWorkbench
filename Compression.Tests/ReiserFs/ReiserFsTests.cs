@@ -6,93 +6,12 @@ namespace Compression.Tests.ReiserFs;
 [TestFixture]
 public class ReiserFsTests {
 
-  // Build a minimal ReiserFS v3.6 image with spec-compliant offsets.
-  // Superblock layout (per kernel fs/reiserfs/reiserfs.h):
-  //   +0   u32 s_block_count         +44  u16 s_blocksize
-  //   +4   u32 s_free_blocks         +52  u8[10] s_magic
-  //   +8   u32 s_root_block          +64  u32 s_hash_function_code
-  //   +12  32  journal_params        +68  u16 s_tree_height
-  //                                  +72  u16 s_version
-  //                                  +84  u8[16] s_uuid
   private static byte[] BuildMinimalReiserFs(params (string Name, byte[] Data)[] files) {
-    const int blockSize = 4096;
-    const int sbOff = 65536;
-    const int rootBlock = 18;
-    var imageSize = 512 * 1024;
-    var img = new byte[imageSize];
-
-    // Superblock
-    BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(sbOff), (uint)(imageSize / blockSize));
-    BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(sbOff + 8), rootBlock);
-    BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(sbOff + 44), (ushort)blockSize);
-    "ReIsEr2Fs"u8.CopyTo(img.AsSpan(sbOff + 52));
-    BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(sbOff + 72), 2); // s_version = 3.6
-    img[sbOff + 84] = 0x11; // non-zero uuid byte
-
-    // Root block (leaf, level=1)
-    var rootBlockOff = rootBlock * blockSize;
-    BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(rootBlockOff), 1);
-
-    var nrItems = files.Length > 0 ? 1 + files.Length : 0;
-    BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(rootBlockOff + 2), (ushort)nrItems);
-
-    if (files.Length == 0) return img;
-
-    var dirDehData = new List<byte>();
-    var nameData = new List<byte>();
-    var nameOffsets = new List<int>();
-
-    for (int i = 0; i < files.Length; i++) {
-      nameOffsets.Add(nameData.Count);
-      nameData.AddRange(Encoding.UTF8.GetBytes(files[i].Name));
-      nameData.Add(0);
-    }
-    for (int i = 0; i < files.Length; i++) {
-      var deh = new byte[16];
-      BinaryPrimitives.WriteUInt32LittleEndian(deh.AsSpan(0), 0);
-      BinaryPrimitives.WriteUInt32LittleEndian(deh.AsSpan(4), 2);
-      BinaryPrimitives.WriteUInt32LittleEndian(deh.AsSpan(8), (uint)(100 + i));
-      var nameLocInItem = files.Length * 16 + nameOffsets[i];
-      BinaryPrimitives.WriteUInt16LittleEndian(deh.AsSpan(12), (ushort)nameLocInItem);
-      BinaryPrimitives.WriteUInt16LittleEndian(deh.AsSpan(14), 4); // visible
-      dirDehData.AddRange(deh);
-    }
-
-    var dirItemData = new byte[dirDehData.Count + nameData.Count];
-    dirDehData.ToArray().CopyTo(dirItemData, 0);
-    nameData.ToArray().CopyTo(dirItemData, dirDehData.Count);
-
-    var dirDataOff = rootBlockOff + blockSize - dirItemData.Length;
-    dirItemData.CopyTo(img, dirDataOff);
-
-    // Dir item header — key uses KEY_FORMAT_2 with type=TYPE_DIRENTRY (3)
-    // packed in bits 60-63 of offset_v2 at +8.
-    var ih0Off = rootBlockOff + 24;
-    BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(ih0Off), 1);
-    BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(ih0Off + 4), 2);
-    BinaryPrimitives.WriteUInt64LittleEndian(img.AsSpan(ih0Off + 8), (3UL << 60) | 1UL); // type=DIRENTRY, offset=1
-    BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(ih0Off + 16), (ushort)files.Length);
-    BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(ih0Off + 18), (ushort)dirItemData.Length);
-    BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(ih0Off + 20), (ushort)(dirDataOff - rootBlockOff));
-
-    // Direct items — key uses KEY_FORMAT_2 with type=TYPE_DIRECT (2).
-    for (int i = 0; i < files.Length; i++) {
-      var (_, data) = files[i];
-      var ihOff = rootBlockOff + 24 + (i + 1) * 24;
-      var dataLocation = dirDataOff - (i + 1) * Math.Max(data.Length, 1);
-
-      BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(ihOff), 2);
-      BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(ihOff + 4), (uint)(100 + i));
-      BinaryPrimitives.WriteUInt64LittleEndian(img.AsSpan(ihOff + 8), (2UL << 60) | 1UL); // type=DIRECT, offset=1
-      BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(ihOff + 16), 0xFFFF);
-      BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(ihOff + 18), (ushort)data.Length);
-      BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(ihOff + 20), (ushort)(dataLocation - rootBlockOff));
-
-      if (data.Length > 0 && dataLocation >= rootBlockOff && dataLocation + data.Length <= img.Length)
-        data.CopyTo(img, dataLocation);
-    }
-
-    return img;
+    var writer = new FileSystem.ReiserFs.ReiserFsWriter();
+    foreach (var (name, data) in files) writer.AddFile(name, data);
+    using var image = new MemoryStream();
+    writer.WriteTo(image);
+    return image.ToArray();
   }
 
   [Test, Category("HappyPath")]
@@ -303,21 +222,14 @@ public class ReiserFsTests {
   }
 
   /// <summary>
-  /// Locks the ReiserFS capability surface at R/W. The writer emits a real
-  /// spec-compliant single-leaf image; the in-place modifier delivers
-  /// comp_keys-ordered S+tree leaf insertion (SD + DIRECT items), root
-  /// DIRENTRY splicing, bitmap-chain allocation, and oidmap maintenance.
-  /// Leaf splits and multi-leaf structural changes still throw — that scope
-  /// is multi-week and the descriptor must not advertise it.
+  /// Locks the ReiserFS capability surface at R/W.
   /// </summary>
   [Test, Category("HappyPath")]
   public void Descriptor_AdvertisesInPlaceModifiable() {
     var d = new FileSystem.ReiserFs.ReiserFsFormatDescriptor();
     Assert.That(d, Is.InstanceOf<Compression.Registry.IArchiveModifiable>(),
       "ReiserFS implements IArchiveModifiable so the add/remove/purge verbs run.");
-    // R/W: a mutable filesystem. Add/Remove produce a valid modified image; the
-    // ReiserFsModifier re-packs the volume (existing data may move) — acceptable for a
-    // conceptually read-write container. See Compression.Registry/FormatCapabilities.cs.
+    // R/W: Add/Remove change only the leaves of the tree they touch.
     Assert.That(d.Capabilities.HasFlag(Compression.Registry.FormatCapabilities.CanModify), Is.True,
       "ReiserFS is a read-write filesystem and advertises CanModify.");
     Assert.That(d, Is.InstanceOf<Compression.Registry.IArchiveCreatable>());

@@ -281,6 +281,17 @@ volumes out anew and could lose every file on them. A volume is laid out anew on
 are full and it holds nothing but plain files and folders of this library. Otherwise the edit is
 refused. Created volumes have no free space; an edit adds blocks behind the last one.
 
+ReiserFS (formats 3.5 and 3.6, any hash and block size) has no checksums either, so block maps, sizes,
+the hashes of names, link counts and object numbers are compared with the tree. What is only in the log
+is read from there, as Linux does when it mounts the volume. A volume that is damaged, was not
+unmounted or has its log on another device is not changed. An edit writes the leaves it changes and the
+nodes above them, keeps links, devices, owners and times, and lets a full volume grow; removing a file
+removes its attributes too. Two neighbouring leaves that fit into one are joined: `reiserfsck` accepts
+them, but Linux stops with a panic at the next write. Before, `wipe-empty` destroyed volumes whose
+blocks are not 4 KiB long, and edits damaged or emptied most volumes of Linux. A volume is laid out anew,
+by shrinking it or where its blocks cannot be moved, only if it holds nothing but plain files and
+folders of this library. Created volumes have no free space.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,
@@ -299,12 +310,16 @@ refused. Created volumes have no free space; an edit adds blocks behind the last
 - **In place, verified through the kernel driver on volumes Linux filled and on our own**: NILFS2 —
   files added, replaced and removed at any path, hard links and snapshots kept; Linux mounts, reads,
   writes and cleans the result (`Compression.Tests/Nilfs2/ReferenceVectors/generate-in-vm.sh`).
+- **In place, verified through the kernel driver on volumes Linux filled**: ReiserFS — files added,
+  replaced and removed at any path, blocks moved, on volumes of every hash, both formats and blocks of
+  1, 2 and 4 KiB; Linux reads the result, writes to it and deletes from it
+  (`Compression.Tests/ReiserFs/ReferenceVectors/generate-in-vm.sh`).
 - **In place, verified against our own writer's output only** (not yet against the real tools'
   volumes): GEMDOS, GS/OS, HFS, APFS, F2FS, JFS, UFS, UDF, JFFS2/YAFFS2/UBIFS, the CVF
   family, the retro disk formats, PS1 memory cards, and the in-place archive editors (ZIP family,
   TAR, AR, CPIO, XAR, LZH/LHA, ARJ, ZOO, PDF), the sector-image editors and the disk-image
   containers that delegate to an inner filesystem.
-- **Relayout / re-pack, not yet re-verified for losslessness**: ReiserFS, GFS2, Stacker,
+- **Relayout / re-pack, not yet re-verified for losslessness**: GFS2, Stacker,
   CramFS, EROFS, CAB, RAR, and every descriptor relying on the default `IArchiveModifiable`
   rebuild. `RebuildVerb.EditViaRebuild` round-trips names and bytes through a temporary folder
   and keeps nothing else, so a format whose container carries more than that is a demotion
