@@ -1,16 +1,14 @@
 #pragma warning disable CS1591
 using Compression.Registry;
-using Compression.Registry.Streaming;
+using FileSystem.SysV;
 using static Compression.Registry.FormatHelpers;
 
 namespace FileSystem.Xenix;
 
 /// <summary>
 /// Descriptor for Microsoft/SCO Xenix System V filesystem images.
-/// Carries the genuine Xenix superblock magic 0x2B5544 at s_magic (struct
-/// offset 0x3F8 → file offset 2040), the value the Linux sysv driver matches.
-/// Reads existing Xenix images and emits fresh WORM images via
-/// <see cref="XenixWriter"/>.
+/// Magic <c>0x002B5544</c> at byte 2040 of the volume. Reads, creates and edits volumes with
+/// blocks of 1024 bytes. The layout and its evidence are in <c>docs/SYSV-ON-DISK.md</c>.
 ///
 /// References:
 /// <list type="bullet">
@@ -56,8 +54,8 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   /// Gets the magic signatures.
   /// </summary>
   public IReadOnlyList<MagicSignature> MagicSignatures => [
-    // Genuine Xenix s_magic 0x2B5544 (LE) at file offset 2040 (block 1 + 0x3F8).
     new([0x44, 0x55, 0x2B, 0x00], Offset: 2040, Confidence: 0.70),
+    new([0x00, 0x2B, 0x55, 0x44], Offset: 2040, Confidence: 0.70),  // big-endian
   ];
   /// <summary>
   /// Gets the methods.
@@ -74,44 +72,27 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   /// <summary>
   /// Gets the description.
   /// </summary>
-  public string Description => "Microsoft/SCO Xenix filesystem image — read + WORM emit + in-place Add/Remove via s_free/s_inode cache (Xenix V variant).";
+  public string Description => "Microsoft/SCO Xenix volume: read, create and edit in place.";
 
   /// <summary>
   /// Lists the entries in the supplied container.
   /// </summary>
-  public List<ArchiveEntryInfo> List(Stream stream, string? password) {
-    var r = new XenixReader(stream);
-    return r.Entries.Select((e, i) => new ArchiveEntryInfo(
-      i, e.Name, e.Size, e.Size, "Stored", e.IsDirectory, false, null)).ToList();
-  }
+  public List<ArchiveEntryInfo> List(Stream stream, string? password) => S5Operations.List(stream, xenix: true);
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Extracts files, folders, links (as files that hold their target) and devices (as empty files).
+  /// Every whole file is written before damage is reported.
   /// </summary>
-  public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    var r = new XenixReader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      WriteFile(outputDir, e.Name, r.Extract(e));
-    }
-  }
+  public void Extract(Stream stream, string outputDir, string? password, string[]? files)
+    => S5Operations.Extract(stream, xenix: true, outputDir, files);
 
   /// <summary>
-  /// Performs the open entry operation.
+  /// Opens a file as a stream that ends where the file does. It is empty if there is no such file.
   /// </summary>
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(entryName);
-    if (archive.CanSeek) archive.Position = 0;
-    var r = new XenixReader(archive);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (!string.Equals(e.Name, entryName, StringComparison.OrdinalIgnoreCase)) continue;
-      var bytes = r.Extract(e);
-      return new BoundedEntryStream(new MemoryStream(bytes, writable: false), bytes.Length, leaveOpen: false);
-    }
-    return new BoundedEntryStream(new MemoryStream([], writable: false), 0, leaveOpen: false);
+    return S5Operations.OpenEntry(archive, xenix: true, entryName);
   }
 
   /// <summary>
@@ -125,72 +106,26 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   }
 
   /// <summary>
-  /// WORM-emits a fresh Xenix V image to <paramref name="output"/> containing
-  /// the supplied <paramref name="inputs"/>. Directory components in input
-  /// archive names become real intermediate directory inodes. Names are
-  /// truncated to 14 ASCII bytes per the on-disk dir-entry budget; each file is
-  /// stored through the inode's 10 direct zone slots (max 10 KB with the 1 KB
-  /// block size we emit). Failing those constraints throws
-  /// <see cref="InvalidOperationException"/> with the offending path.
+  /// Creates a Xenix volume with blocks of 1024 bytes. Folders come from the paths of the files.
   /// </summary>
   public void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options) {
     ArgumentNullException.ThrowIfNull(output);
     ArgumentNullException.ThrowIfNull(inputs);
     using var w = new XenixWriter(output, leaveOpen: true);
-    foreach (var (name, data) in FilesOnly(inputs))
-      w.AddFile(name, data);
+    foreach (var (name, data) in FilesOnly(inputs)) w.AddFile(name, data);
     w.Finish();
   }
 
   /// <summary>
-  /// Adds (or replaces by leaf name) files inside an existing Xenix V image
-  /// via <see cref="XenixModifier"/> — O(touched bytes) random-access I/O using
-  /// the s5fs s_free / s_inode caches (refilled from a full scan on first
-  /// mutation, since the WORM writer leaves the caches zeroed). Files are
-  /// flattened to their leaf names (single-level root scope); name length is
-  /// truncated to 14 ASCII bytes per the on-disk dirent budget.
+  /// Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows;
+  /// it is laid out anew only when its inodes are used up and it has nothing that would be lost.
   /// </summary>
-  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
-    ArgumentNullException.ThrowIfNull(archive);
-    ArgumentNullException.ThrowIfNull(inputs);
-    try {
-      foreach (var (name, data) in FilesOnly(inputs)) {
-        // Idempotent replace: drop any existing copy first so the inode + zones
-        // get freed back into the caches before we re-allocate them.
-        XenixModifier.RemoveFile(archive, LeafName(name), wipeData: true);
-        XenixModifier.AddFile(archive, name, data);
-      }
-    } catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or IOException) {
-      // The in-place modifier addresses direct zones only, so a file past ten
-      // blocks has nowhere to go through it — while the writer builds one
-      // happily. Without this the volume could hold a file it could never be
-      // given, which is a difference nobody could explain to a caller.
-      archive.Position = 0;
-      ModifyRebuilder.Add(archive, inputs, ReadEntries, BuildImage,
-        largeVolumeCreator: this);
-    }
-  }
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) => S5Operations.Add(archive, xenix: true, inputs);
 
   /// <summary>
-  /// Removes the named entries from an existing Xenix V image. Names are
-  /// matched against their on-disk (leaf, 14-char-truncated) form so callers
-  /// can pass either the leaf or the original nested path supplied to
-  /// <see cref="Add"/>.
+  /// Removes names where the volume lies. A file goes with its last name, a folder with all it holds.
   /// </summary>
-  public void Remove(Stream archive, string[] entryNames) {
-    ArgumentNullException.ThrowIfNull(archive);
-    ArgumentNullException.ThrowIfNull(entryNames);
-    foreach (var name in entryNames)
-      XenixModifier.RemoveFile(archive, LeafName(name), wipeData: true);
-  }
-
-  private static string LeafName(string name) {
-    var leaf = name;
-    var slash = Math.Max(leaf.LastIndexOf('/'), leaf.LastIndexOf('\\'));
-    if (slash >= 0) leaf = leaf[(slash + 1)..];
-    return leaf;
-  }
-  // ── IArchiveDefragmentable ─────────────────────────────────────────────
+  public void Remove(Stream archive, string[] entryNames) => S5Operations.Remove(archive, xenix: true, entryNames);
 
   /// <summary>
   /// Performs the defragment operation.
@@ -199,83 +134,14 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
     => this.Defragment(archive, new DefragOptions { Mode = DefragMode.ConsolidateAtStart });
 
   /// <summary>
-  /// Lays the volume out again. A file's bytes are addressed one block at a
-  /// time by pointers in its inode and the indirect blocks below it, so a move
-  /// is the copy plus those pointers — cheaper than reading every file out and
-  /// writing a fresh volume, which is what the inherited default did for the
-  /// one mode it offered.
+  /// Moves the blocks of files where the volume lies, builds the free list anew, and keeps the
+  /// result only if every file reads as before.
   /// </summary>
-  public void Defragment(Stream archive, DefragOptions options) {
-    ArgumentNullException.ThrowIfNull(archive);
-    ArgumentNullException.ThrowIfNull(options);
-
-    // The in-place pass is kept only if every payload still reads back: it can
-    // refuse partway, and a rebuild is the honest answer when it does.
-    DefragContentGuard.RunOrRebuild(archive,
-      readContents: stream => ReadEntries(stream).Select(e => e.Data).ToList(),
-      inPlace: () => this.DefragmentWithPlanner(archive, options),
-      rebuild: () => DefragRebuilder.Rebuild(archive, options,
-        readEntries: stream => ReadEntries(stream),
-        buildImage: files => {
-          var built = BuildImage(files);
-          if (built.Length >= archive.Length) return built;
-          var padded = new byte[archive.Length];
-          Array.Copy(built, padded, built.Length);
-          return padded;
-        }));
-  }
-
-  /// <summary>Plans the moves the layout needs and commits them in place.</summary>
-  private void DefragmentWithPlanner(Stream archive, DefragOptions options) {
-    archive.Position = 0;
-    var mover = new XenixBlockMover();
-    mover.Init(archive);
-
-    var extents = XenixExtentMap.Enumerate(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "scanning", 0, 0, -1, archive.Length, extents, "Analysing layout"));
-
-    var moves = Compression.Core.Layout.DefragPlanner.Plan(
-      extents, mover.FirstDataByte, archive.Length, mover.BlockSize,
-      options.Profile, options.Mode, holeSize: options.HoleSize, holeAt: options.HoleAt,
-      metadataZone: options.MetadataZonePlacement);
-    if (moves.Count == 0) {
-      options.OnProgress?.Invoke(new DefragProgressEvent(
-        "complete", 1, -1, -1, archive.Length, extents, "Already defragmented"));
-      return;
-    }
-
-    Compression.Core.Layout.DefragPlannerExecutor.Execute(archive, options, mover, moves,
-      archive.Length, reinitAfterMove: null);
-    XenixModifier.RebuildFreeList(archive);
-
-    archive.Position = 0;
-    var postExtents = XenixExtentMap.Enumerate(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "complete", 1, -1, -1, archive.Length, postExtents, "Defragmentation complete"));
-  }
-
-  /// <summary>Writes a fresh volume holding exactly the files given.</summary>
-  private static byte[] BuildImage(IReadOnlyList<(string Name, byte[] Data)> files) {
-    using var ms = new MemoryStream();
-    using (var writer = new XenixWriter(ms, leaveOpen: true)) {
-      foreach (var (name, data) in files) writer.AddFile(name, data);
-      writer.Finish();
-    }
-    return ms.ToArray();
-  }
-
-  /// <summary>Every file's name and bytes, for the rebuild and the guard.</summary>
-  private static List<(string Name, byte[] Data)> ReadEntries(Stream stream) {
-    if (stream.CanSeek) stream.Position = 0;
-    using var reader = new XenixReader(stream);
-    return reader.Entries.Where(e => !e.IsDirectory)
-                         .Select(e => (e.Name, reader.Extract(e))).ToList();
-  }
-
-  // ── IFilesystemExtentMap / IWipeEmpty ──────────────────────────────────
+  public void Defragment(Stream archive, DefragOptions options) => S5Operations.Defragment(archive, xenix: true, options);
 
   /// <inheritdoc />
+  public void Shrink(Stream input, Stream output) => S5Operations.Shrink(this, xenix: true, input, output);
+
   /// <summary>
   /// A block pointer of zero names no block, so a run of zeros need not be
   /// allocated; and the inode counts the names pointing at it, so identical
@@ -284,60 +150,18 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   public LayoutReclaim ReclaimSupport => LayoutReclaim.Sparse | LayoutReclaim.HardLinks;
 
   /// <inheritdoc />
-  public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options) {
-    ArgumentNullException.ThrowIfNull(source);
-    ArgumentNullException.ThrowIfNull(target);
-    ArgumentNullException.ThrowIfNull(options);
-
-    source.Position = 0;
-    var files = new List<(string Name, byte[] Data)>();
-    {
-      var reader = new XenixReader(source);
-      foreach (var entry in reader.Entries) {
-        if (entry.IsDirectory) continue;
-        files.Add((entry.Name, reader.Extract(entry)));
-      }
-    }
-
-    using var writer = new XenixWriter(target, leaveOpen: true) {
-      MakeSparse = options.MakeSparse,
-      DeduplicateWithLinks = options.DeduplicateWithLinks,
-    };
-    foreach (var (name, data) in files) writer.AddFile(name, data);
-    writer.Finish();
-    options.OnProgress?.Invoke(target.Length, target.Length);
-  }
+  public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)
+    => S5Operations.Rebuild(source, target, xenix: true, options);
 
   /// <summary>
   /// Enumerates the extents.
   /// </summary>
-  public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)
-    => XenixExtentMap.Enumerate(image);
+  public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image) => XenixExtentMap.Enumerate(image);
 
   /// <summary>
-  /// Zero-fills every block no inode claims — which is where a removed file's
-  /// bytes stay until something else takes them.
+  /// Clears free blocks but those that hold the free list, what lies behind the end of files, and
+  /// free inodes and names. Refused on damaged volumes.
   /// </summary>
-  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
-    ArgumentNullException.ThrowIfNull(image);
-    var extents = XenixExtentMap.Enumerate(image).ToList();
-    if (extents.Count == 0) return 0;
-
-    Func<string, long>? sizeLookup = null;
-    if (wipeClusterTips) {
-      try {
-        image.Position = 0;
-        using var reader = new XenixReader(image);
-        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var entry in reader.Entries)
-          if (!entry.IsDirectory) sizes[entry.Name] = entry.Size;
-        sizeLookup = name => sizes.TryGetValue(name, out var size) ? size : -1;
-      } catch {
-        sizeLookup = null;
-      }
-    }
-
-    image.Position = 0;
-    return UnusedSpaceWiper.Wipe(image, extents, image.Length, wipeClusterTips, sizeLookup);
-  }
+  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)
+    => S5Operations.Wipe(image, xenix: true, wipeClusterTips, wipeDeletedEntries);
 }

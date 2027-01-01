@@ -21,7 +21,8 @@ public class SysVTests {
     // Superblock at block 0 + BLOCK_SIZE/2 (offset 512) — where the Linux sysv driver reads it.
     var sb = 512;
     BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(sb + 0, 2), 3);    // s_isize: first data zone (block 3)
-    BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sb + 2, 4), 8);    // s_fsize: 8 blocks
+    BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sb + 2, 4), 8);    // s_fsize: 8 blocks, in the packed layout
+    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(sb + 6, 2), 1);    // s_nfree: only the end of the list
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sb + 504, 4), 0xFD187E20);
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sb + 508, 4), 2);  // 1024-byte blocks
 
@@ -32,6 +33,7 @@ public class SysVTests {
     // Inode 2 (root dir): mode=0x41ED, size=48 (3 entries of 16), zones[0]=3
     var ino2 = ilist + (2 - 1) * 64;
     BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino2 + 0, 2), 0x41ED);
+    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino2 + 2, 2), 2);
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(ino2 + 8, 4), 48);
     Write24(image.AsSpan(ino2 + 12), 3);
 
@@ -39,6 +41,7 @@ public class SysVTests {
     var content = "Hello from System V!\n#1"u8.ToArray();
     var ino3 = ilist + (3 - 1) * 64;
     BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino3 + 0, 2), 0x81A4);
+    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino3 + 2, 2), 1);
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(ino3 + 8, 4), (uint)content.Length);
     Write24(image.AsSpan(ino3 + 12), 4);
 
@@ -71,8 +74,8 @@ public class SysVTests {
     Assert.That(d.Id, Is.EqualTo("SysV"));
     Assert.That(d.Extensions, Does.Contain(".s5"));
     Assert.That(d.Category, Is.EqualTo(FormatCategory.Archive));
-    Assert.That(d.MagicSignatures, Has.Count.EqualTo(1));
-    Assert.That(d.MagicSignatures[0].Offset, Is.EqualTo(1016));
+    // Both byte orders, and behind the boot tracks of diskettes.
+    Assert.That(d.MagicSignatures.Select(m => m.Offset), Is.EqualTo(new[] { 1016, 1016, 9 * 1024 + 1016, 15 * 1024 + 1016, 18 * 1024 + 1016 }));
     Assert.That(d, Is.InstanceOf<IArchiveCreatable>(),
       "WORM promotion: SysV descriptor must opt in to IArchiveCreatable.");
     Assert.That(d.Capabilities.HasFlag(FormatCapabilities.CanCreate), Is.True,
@@ -241,7 +244,7 @@ public class SysVTests {
 
   [Test, Category("HappyPath")]
   public void Writer_SuperblockSpecFields_HaveExpectedOffsets() {
-    // Spec field-offset audit (linux/fs/sysv/super.c). Every offset below
+    // Spec field-offset audit (docs/SYSV-ON-DISK.md). Every offset below
     // must hold for the writer's output to be readable by a real Linux
     // kernel's sysv driver.
     var bytes = SysVWriter.Build([("file", "x"u8.ToArray())]);
@@ -251,31 +254,31 @@ public class SysVTests {
     var isize = BinaryPrimitives.ReadUInt16LittleEndian(sb);
     Assert.That(isize, Is.GreaterThanOrEqualTo((ushort)1), "s_isize must be >= 1");
 
-    // s_fsize at +2 — must equal the image size in 1024-byte blocks.
-    var fsize = BinaryPrimitives.ReadUInt32LittleEndian(sb.Slice(2));
+    // s_fsize at +4 — must equal the image size in 1024-byte blocks.
+    var fsize = BinaryPrimitives.ReadUInt32LittleEndian(sb.Slice(4));
     Assert.That((long)fsize * 1024, Is.EqualTo((long)bytes.Length), "s_fsize must match image length");
 
-    // s_nfree at +6 — non-zero, since the writer reserves trailing free blocks.
-    var nfree = BinaryPrimitives.ReadUInt16LittleEndian(sb.Slice(6));
+    // s_nfree at +8 — non-zero, since the writer reserves trailing free blocks.
+    var nfree = BinaryPrimitives.ReadUInt16LittleEndian(sb.Slice(8));
     Assert.That(nfree, Is.GreaterThan((ushort)0), "s_nfree must be > 0 on a fresh image");
 
-    // s_ninode at +216 — non-zero (writer fills the inode cache).
-    var ninode = BinaryPrimitives.ReadUInt16LittleEndian(sb.Slice(216));
+    // s_ninode at +212 — non-zero (writer fills the inode cache).
+    var ninode = BinaryPrimitives.ReadUInt16LittleEndian(sb.Slice(212));
     Assert.That(ninode, Is.GreaterThan((ushort)0), "s_ninode must be > 0");
 
-    // s_flock/s_ilock/s_fmod/s_ronly at +418..+421 — all zero on a clean fs.
-    Assert.That(sb[418], Is.EqualTo((byte)0), "s_flock must be 0 on clean fs");
-    Assert.That(sb[419], Is.EqualTo((byte)0), "s_ilock must be 0 on clean fs");
-    Assert.That(sb[420], Is.EqualTo((byte)0), "s_fmod  must be 0 on clean fs");
-    Assert.That(sb[421], Is.EqualTo((byte)0), "s_ronly must be 0 on clean fs");
+    // s_flock/s_ilock/s_fmod/s_ronly at +416..+419 — all zero on a clean fs.
+    Assert.That(sb[416], Is.EqualTo((byte)0), "s_flock must be 0 on clean fs");
+    Assert.That(sb[417], Is.EqualTo((byte)0), "s_ilock must be 0 on clean fs");
+    Assert.That(sb[418], Is.EqualTo((byte)0), "s_fmod  must be 0 on clean fs");
+    Assert.That(sb[419], Is.EqualTo((byte)0), "s_ronly must be 0 on clean fs");
 
-    // s_tfree at +434 — total free blocks > 0.
-    var tfree = BinaryPrimitives.ReadUInt32LittleEndian(sb.Slice(434));
+    // s_tfree at +432 — total free blocks > 0.
+    var tfree = BinaryPrimitives.ReadUInt32LittleEndian(sb.Slice(432));
     Assert.That(tfree, Is.GreaterThan(0u), "s_tfree must be > 0");
 
-    // s_tinode at +438 — total free inodes > 0 (the ilist is intentionally
+    // s_tinode at +436 — total free inodes > 0 (the ilist is intentionally
     // over-allocated so the kernel has room to grow).
-    var tinode = BinaryPrimitives.ReadUInt16LittleEndian(sb.Slice(438));
+    var tinode = BinaryPrimitives.ReadUInt16LittleEndian(sb.Slice(436));
     Assert.That(tinode, Is.GreaterThan((ushort)0), "s_tinode must be > 0");
 
     // s_magic at +504, s_type at +508.

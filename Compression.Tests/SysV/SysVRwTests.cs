@@ -130,23 +130,30 @@ public class SysVRwTests {
     Assert.That(r.Extract(r.Entries.Single(e => e.Name == "big.bin")), Is.EqualTo(payload));
   }
 
-  [Test, Category("Sad")]
-  public void Add_FileExceedingDirectZones_Throws() {
+  [Test, Category("Boundary")]
+  public void Add_FileExceedingDirectZones_UsesPointerBlocks() {
     var seed = SysVWriter.Build([("seed.txt", "seed"u8.ToArray())]);
     using var ms = new MemoryStream();
     ms.Write(seed);
     var oversize = new byte[10 * 1024 + 1];
-    Assert.Throws<InvalidOperationException>(
-      () => SysVModifier.AddFile(ms, "huge.bin", oversize));
+    new Random(1).NextBytes(oversize);
+
+    SysVModifier.AddFile(ms, "huge.bin", oversize);
+
+    using var r = new SysVReader(ms);
+    Assert.That(r.Extract(r.Entries.Single(e => e.Name == "huge.bin")), Is.EqualTo(oversize));
   }
 
-  [Test, Category("Sad")]
-  public void Add_NestedPath_ThrowsNotSupported() {
+  [Test, Category("HappyPath")]
+  public void Add_NestedPath_MakesItsFolder() {
     var seed = SysVWriter.Build([("seed.txt", "seed"u8.ToArray())]);
     using var ms = new MemoryStream();
     ms.Write(seed);
-    Assert.Throws<NotSupportedException>(
-      () => SysVModifier.AddFile(ms, "etc/motd", "hi"u8.ToArray()));
+
+    SysVModifier.AddFile(ms, "etc/motd", "hi"u8.ToArray());
+
+    using var r = new SysVReader(ms);
+    Assert.That(r.Entries.Select(e => e.Name), Is.EquivalentTo(new[] { "seed.txt", "etc", "etc/motd" }));
   }
 
   // ── Free-cache exhaustion (forces refill from chain group) ───────────

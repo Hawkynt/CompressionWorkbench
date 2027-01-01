@@ -252,6 +252,10 @@
     <EmbeddedResource Include="MinixFs\ReferenceVectors\*.gz;MinixFs\ReferenceVectors\*.manifest">
       <LogicalName>MinixVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Volumes the Linux sysv driver wrote or read; see SysV/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="SysV\ReferenceVectors\*.gz;SysV\ReferenceVectors\*.manifest">
+      <LogicalName>SysVVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Volumes the Linux NILFS2 driver wrote; see Nilfs2/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Nilfs2\ReferenceVectors\*.gz;Nilfs2\ReferenceVectors\*.manifest">
       <LogicalName>Nilfs2Vectors.%(Filename)%(Extension)</LogicalName>
