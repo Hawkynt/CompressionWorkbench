@@ -396,18 +396,33 @@ public sealed class UfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     }
 
     if (options.Mode is DefragMode.ConsolidateAtStart or DefragMode.ConsolidateAtEnd or DefragMode.FillHolesLazy or DefragMode.CarveHole) {
-      try {
-        DefragmentWithPlanner(archive, options);
-        return;
-      } catch (Exception planFailure) {
-        // A silent fallback looks exactly like a successful in-place
-        // defragmentation from outside, so the reason is reported.
-        options.OnProgress?.Invoke(new DefragProgressEvent(
-          "fallback", 0, -1, -1, archive.Length, null,
-          $"In-place planning declined ({planFailure.GetType().Name}: " +
-          $"{FirstLine(planFailure.Message)}); rebuilding instead"));
-        archive.Position = 0;
-      }
+      // The pass is kept only if every file reads back as before, and the volume goes back to
+      // what it was ahead of a rebuild: a pass that stops midway leaves files half moved.
+      var reason = "the files do not read back as before";
+      DefragContentGuard.RunOrRebuild(archive,
+        readContents: stream => {
+          var reader = new UfsReader(stream);
+          return [.. reader.Entries.Where(e => !e.IsDirectory)
+            .Select(e => System.Security.Cryptography.SHA256.HashData(reader.Extract(e)))];
+        },
+        inPlace: () => {
+          try {
+            DefragmentWithPlanner(archive, options);
+          } catch (Exception planFailure) {
+            reason = $"{planFailure.GetType().Name}: {FirstLine(planFailure.Message)}";
+            throw;
+          }
+        },
+        rebuild: () => {
+          // A silent fallback looks exactly like a successful in-place
+          // defragmentation from outside, so the reason is reported.
+          options.OnProgress?.Invoke(new DefragProgressEvent(
+            "fallback", 0, -1, -1, archive.Length, null,
+            $"In-place planning declined ({reason}); rebuilding instead"));
+          archive.Position = 0;
+          DefragmentWithRebuild(archive, options);
+        });
+      return;
     }
 
     DefragmentWithRebuild(archive, options);

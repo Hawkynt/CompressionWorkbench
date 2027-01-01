@@ -108,9 +108,10 @@ public sealed class Pc98BlockMover : IFilesystemBlockMover {
         $"PC-98: no directory entry starts at cluster {oldFirst}, so '{fileName}' cannot be repointed.");
     image.Flush();
 
-    // Only now are the old clusters unreferenced.
+    // Only now are the old clusters unreferenced, except those the run moved onto itself.
     for (var i = 0; i < count; ++i)
-      this.WriteFatEntry(image, oldFirst + i, 0);
+      if (oldFirst + i < newFirst || oldFirst + i >= newFirst + count)
+        this.WriteFatEntry(image, oldFirst + i, 0);
     image.Flush();
   }
 

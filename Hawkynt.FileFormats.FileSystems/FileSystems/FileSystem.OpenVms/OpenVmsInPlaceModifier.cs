@@ -54,6 +54,7 @@ public static class OpenVmsInPlaceModifier {
     // 2. Allocate contiguous data LBNs via BITMAP.SYS.
     var blocks = (data.Length + OpenVmsLayout.BlockSize - 1) / OpenVmsLayout.BlockSize;
     var bitmap = ReadBitmap(archive);
+    ClaimLiveFiles(archive, bitmap);
     var startLbn = blocks > 0 ? bitmap.AllocateRun(blocks) : 0;
     if (blocks > 0 && startLbn < 0)
       throw new IOException($"Volume full: cannot allocate {blocks} contiguous LBN(s) for '{normalized}'.");
@@ -180,15 +181,43 @@ public static class OpenVmsInPlaceModifier {
   }
 
   /// <summary>Reads BITMAP.SYS into an <see cref="OpenVmsBitmap"/>.</summary>
-  private static OpenVmsBitmap ReadBitmap(Stream archive) {
+  internal static OpenVmsBitmap ReadBitmap(Stream archive) {
     var bytes = new byte[OpenVmsLayout.BitmapBlockCount * OpenVmsLayout.BlockSize];
     archive.Position = OpenVmsLayout.LbnToByteOffset(OpenVmsLayout.BitmapStartLbn);
     archive.ReadExactly(bytes);
-    return new OpenVmsBitmap(bytes);
+    return new OpenVmsBitmap(bytes) {
+      ClusterBlocks = ReadClusterBlocks(archive),
+      VolumeBlocks = archive.Length / OpenVmsLayout.BlockSize,
+    };
+  }
+
+  /// <summary>Blocks each bit of BITMAP.SYS stands for, from the home block.</summary>
+  internal static int ReadClusterBlocks(Stream archive) {
+    var home = ReadBlock(archive, OpenVmsLayout.HomeBlockLbn);
+    return Math.Max(1, (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(home.AsSpan(OpenVmsLayout.HbCluster)));
+  }
+
+  /// <summary>
+  /// Marks what the file headers name as allocated. A volume defragmented before the bitmap
+  /// was kept in step, or edited without regard to its cluster size, has files on blocks its
+  /// bitmap calls free.
+  /// </summary>
+  private static void ClaimLiveFiles(Stream archive, OpenVmsBitmap bitmap) {
+    for (var fid = OpenVmsLayout.FirstUserFileId; fid <= OpenVmsLayout.MaxFiles; fid++) {
+      OpenVmsFileHeader header;
+      try {
+        header = OpenVmsFileHeader.Deserialize(ReadBlock(archive, OpenVmsLayout.IndexFileStartLbn + fid - 1));
+      } catch (Exception e) when (e is InvalidDataException or ArgumentOutOfRangeException) {
+        continue;
+      }
+      if (!header.InUse) continue;
+      foreach (var extent in header.Extents)
+        for (var i = 0; i < extent.Count; i++) bitmap.MarkAllocated(extent.StartLbn + i);
+    }
   }
 
   /// <summary>Flushes BITMAP.SYS back to disk.</summary>
-  private static void WriteBitmap(Stream archive, OpenVmsBitmap bitmap) {
+  internal static void WriteBitmap(Stream archive, OpenVmsBitmap bitmap) {
     archive.Position = OpenVmsLayout.LbnToByteOffset(OpenVmsLayout.BitmapStartLbn);
     archive.Write(bitmap.Bytes, 0, OpenVmsLayout.BitmapBlockCount * OpenVmsLayout.BlockSize);
     archive.Flush();

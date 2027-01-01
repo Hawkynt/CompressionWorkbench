@@ -92,6 +92,9 @@ public sealed class Qnx4BlockMover : IFilesystemBlockMover {
         BinaryPrimitives.WriteUInt32LittleEndian(field, newBlock);
         image.Position = at + InodeFirstExtentOffset;
         image.Write(field);
+        // A count of zero means one block, as the reader takes it.
+        var blocks = Math.Max(1u, BinaryPrimitives.ReadUInt32LittleEndian(inode.AsSpan(Qnx4Layout.InExtentSize)));
+        Qnx4Modifier.MoveAllocation(image, oldBlock - 1, newBlock - 1, blocks);
         image.Flush();
         return;
       }

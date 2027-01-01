@@ -231,7 +231,14 @@ public sealed class Ods1FormatDescriptor : IFormatDescriptor, IArchiveFormatOper
       var firstData = reader.Length;
       List<DefragBlockInfo> files = [];
       foreach (var e in reader.Entries) {
-        if (e.IsDirectory || e.Size <= 0) continue;
+        if (e.IsDirectory) continue;
+        if (e.Size <= 0) {
+          // An empty file still holds a block, and removing the file wipes it.
+          if (e.StartLbn != 0 && e.BlockCount > 0)
+            files.Add(new DefragBlockInfo((long)e.StartLbn * Ods1Reader.LbnSize,
+              (long)e.BlockCount * Ods1Reader.LbnSize, DefragBlockKind.MetadataReserved, $"Block of the empty file {e.Name}"));
+          continue;
+        }
         long written = 0;
         foreach (var (lbn, blocks) in e.Extents ?? [(e.StartLbn, e.BlockCount)]) {
           var offset = (long)lbn * Ods1Reader.LbnSize;

@@ -317,6 +317,7 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
 
     Compression.Core.Layout.DefragPlannerExecutor.Execute(archive, options, mover, moves,
       archive.Length, reinitAfterMove: null);
+    SysVModifier.RebuildFreeList(archive);
 
     archive.Position = 0;
     var postExtents = SysVExtentMap.Enumerate(archive).ToList();

@@ -152,11 +152,11 @@ public sealed class Gfs2BlockMover : IFilesystemBlockMover {
     }
 
     // The group bitmaps say which blocks are taken; leaving them behind would
-    // let the next file added be allocated straight on top of this one.
-    for (var i = 0; i < blocks; ++i) {
-      if (releaseOldSpace) this.SetState(image, oldBlock + i, StateFree);
-      this.SetState(image, newBlock + i, StateUsed);
-    }
+    // let the next file added be allocated straight on top of this one. All of
+    // the old run goes first, so the blocks both runs share stay taken.
+    if (releaseOldSpace)
+      for (var i = 0; i < blocks; ++i) this.SetState(image, oldBlock + i, StateFree);
+    for (var i = 0; i < blocks; ++i) this.SetState(image, newBlock + i, StateUsed);
     image.Flush();
   }
 

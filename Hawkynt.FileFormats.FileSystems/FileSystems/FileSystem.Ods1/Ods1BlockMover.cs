@@ -100,10 +100,18 @@ public sealed class Ods1BlockMover : IFilesystemBlockMover {
             "pass cannot restate.");
       }
 
+      // The pointer counts every block the file holds. Blocks past the ones that were copied
+      // would be taken from whoever holds them at the new place.
+      var blocks = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(mapOffset)) + 1u;
+      if (blocks > (length + LbnSize - 1) / LbnSize)
+        throw new NotSupportedException(
+          $"ODS-1: '{fileName}' holds {blocks} blocks, more than were moved.");
+
       BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(mapOffset + 2), (ushort)(newLbn >> 16));
       BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(mapOffset + 4), (ushort)(newLbn & 0xFFFF));
       image.Position = at + mapOffset + 2;
       image.Write(header.AsSpan(mapOffset + 2, 4));
+      Ods1Modifier.MoveAllocation(image, oldLbn, newLbn, blocks);
       image.Flush();
       return;
     }

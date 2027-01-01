@@ -99,7 +99,12 @@ public sealed class HpfsBlockMover : IFilesystemBlockMover {
   }
 
   /// <inheritdoc />
-  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length) {
+  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)
+    => this.UpdateAllocationAfterMove(image, fileName, oldOffset, newOffset, length, releaseOldSpace: true);
+
+  /// <inheritdoc />
+  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset,
+      long length, bool releaseOldSpace) {
     ArgumentNullException.ThrowIfNull(image);
     ArgumentNullException.ThrowIfNull(fileName);
     if (!this._initialised) this.Init(image);
@@ -131,7 +136,9 @@ public sealed class HpfsBlockMover : IFilesystemBlockMover {
 
     // The bitmap says which sectors are taken; leaving it behind would let the
     // next file added to the volume be allocated straight on top of this one.
-    this.SetBits(image, oldLba, runLbas, free: true);
+    // A run that was held outside the volume left its old space long ago; another file may be there.
+    if (releaseOldSpace)
+      this.SetBits(image, oldLba, runLbas, free: true);
     this.SetBits(image, newLba, runLbas, free: false);
     image.Flush();
   }

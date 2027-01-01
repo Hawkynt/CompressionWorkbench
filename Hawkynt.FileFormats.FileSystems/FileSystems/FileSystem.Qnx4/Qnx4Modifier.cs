@@ -94,6 +94,7 @@ public static class Qnx4Modifier {
     // Snapshot the root cluster + bitmap so we can plan the allocation.
     var rootCluster = ReadRootCluster(image);
     var bitmap = ReadBitmap(image);
+    ClaimLiveFiles(rootCluster, bitmap);
 
     // Find the first free root-cluster entry slot (entries 3..31 — entries 0..2
     // are reserved for root-self + .bitmap + .inodes).
@@ -285,6 +286,29 @@ public static class Qnx4Modifier {
   }
 
   // ── Bitmap helpers ──────────────────────────────────────────────────────
+
+  /// <summary>Takes a moved extent's new blocks in <c>.bitmap</c> and releases those it left.</summary>
+  internal static void MoveAllocation(Stream image, uint oldBlock, uint newBlock, uint blocks) {
+    var bitmap = ReadBitmap(image);
+    for (var b = 0u; b < blocks; b++) SetBitmapBit(bitmap, oldBlock + b, false);
+    for (var b = 0u; b < blocks; b++) SetBitmapBit(bitmap, newBlock + b, true);
+    WriteBitmap(image, bitmap);
+  }
+
+  /// <summary>
+  /// Marks what the inodes name as allocated. A volume defragmented before the bitmap was kept
+  /// in step has files on blocks its bitmap calls free.
+  /// </summary>
+  private static void ClaimLiveFiles(byte[] rootCluster, byte[] bitmap) {
+    for (var slot = 2; slot < InodesPerBlock * RootDirBlocks; slot++) {
+      var at = SlotOffset(slot);
+      if (!IsLiveStatus(rootCluster[at + Qnx4Layout.InStatus])) continue;
+      var first = BinaryPrimitives.ReadUInt32LittleEndian(rootCluster.AsSpan(at + Qnx4Layout.InExtentBlock));
+      if (first == 0) continue;
+      var blocks = Math.Max(1u, BinaryPrimitives.ReadUInt32LittleEndian(rootCluster.AsSpan(at + Qnx4Layout.InExtentSize)));
+      for (var b = 0u; b < blocks && first - 1 + b < bitmap.Length * 8u; b++) SetBitmapBit(bitmap, first - 1 + b, true);
+    }
+  }
 
   private static byte[] ReadBitmap(Stream image) {
     var buf = new byte[BlockSize];

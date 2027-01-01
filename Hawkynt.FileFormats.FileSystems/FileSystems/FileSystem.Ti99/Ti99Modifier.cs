@@ -58,6 +58,7 @@ public static class Ti99Modifier {
     var fdir = ReadSector(image, FdirSector);
     var totalSectors = BinaryPrimitives.ReadUInt16BigEndian(vib.AsSpan(0x0A, 2));
     if (totalSectors < 2) throw new InvalidDataException("TI-99: invalid total sector count.");
+    ClaimLiveFiles(image, vib, fdir);
 
     // Find a free FDIR slot.
     var fdirSlot = -1;
@@ -160,6 +161,31 @@ public static class Ti99Modifier {
   }
 
   // ── Bitmap helpers ──────────────────────────────────────────────────
+
+  /// <summary>Takes a moved run's new sectors in the bitmap and releases those it left.</summary>
+  internal static void MoveAllocation(Stream image, int oldStart, int newStart, int sectors) {
+    var vib = ReadSector(image, VibSector);
+    for (var s = 0; s < sectors; s++) ClearBitmap(vib, oldStart + s);
+    for (var s = 0; s < sectors; s++) SetBitmap(vib, newStart + s);
+    WriteSector(image, VibSector, vib);
+  }
+
+  /// <summary>
+  /// Marks what the descriptors name as used. A volume defragmented before the bitmap was
+  /// kept in step has files on sectors its bitmap calls free.
+  /// </summary>
+  private static void ClaimLiveFiles(Stream image, byte[] vib, byte[] fdir) {
+    for (var i = 0; i < FdirEntries; i++) {
+      var fdrSector = BinaryPrimitives.ReadUInt16BigEndian(fdir.AsSpan(i * 2, 2));
+      if (fdrSector == 0 || (long)(fdrSector + 1) * SectorSize > image.Length) continue;
+      SetBitmap(vib, fdrSector);
+      var fdr = ReadSector(image, fdrSector);
+      var start = fdr[0x1C] | ((fdr[0x1D] & 0x0F) << 8);
+      if (start == 0) continue;
+      var sectors = BinaryPrimitives.ReadUInt16BigEndian(fdr.AsSpan(0x0E, 2));
+      for (var s = 0; s < sectors; s++) SetBitmap(vib, start + s);
+    }
+  }
 
   private static bool IsUsed(byte[] vib, int sector) {
     var byteIdx = BitmapOffset + sector / 8;

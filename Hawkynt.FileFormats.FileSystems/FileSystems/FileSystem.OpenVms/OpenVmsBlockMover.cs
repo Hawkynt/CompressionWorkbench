@@ -17,11 +17,19 @@ namespace FileSystem.OpenVms;
 /// </remarks>
 public sealed class OpenVmsBlockMover : IFilesystemBlockMover {
 
-  /// <summary>Allocation unit in bytes.</summary>
-  public int BlockSize => OpenVmsLayout.BlockSize;
+  private int _clusterBlocks = 1;
 
-  /// <summary>First byte a file may occupy: past the volume's own structures.</summary>
-  public long FirstDataByte => OpenVmsLayout.MetadataBytes;
+  /// <summary>Reads how many blocks the volume allocates at a time.</summary>
+  public void Init(Stream image) {
+    ArgumentNullException.ThrowIfNull(image);
+    this._clusterBlocks = OpenVmsInPlaceModifier.ReadClusterBlocks(image);
+  }
+
+  /// <summary>Allocation unit in bytes: one cluster.</summary>
+  public int BlockSize => this._clusterBlocks * OpenVmsLayout.BlockSize;
+
+  /// <summary>First byte a file may occupy: the first cluster past the volume's own structures.</summary>
+  public long FirstDataByte => (OpenVmsLayout.MetadataBytes + (long)this.BlockSize - 1) / this.BlockSize * this.BlockSize;
 
   /// <inheritdoc />
   public void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false) {
@@ -69,11 +77,22 @@ public sealed class OpenVmsBlockMover : IFilesystemBlockMover {
           "which this pass cannot restate.");
 
       var pointer = header.Extents[0];
+      // Blocks past the ones that were copied would be taken from whoever holds them at the
+      // new place.
+      if (pointer.Count > (length + OpenVmsLayout.BlockSize - 1) / OpenVmsLayout.BlockSize)
+        throw new NotSupportedException(
+          $"OpenVMS: '{fileName}' holds {pointer.Count} blocks, more than were moved.");
       header.Extents[0] = new OpenVmsFileHeader.RetrievalPointer(newLbn, pointer.Count);
 
       // Serialize rewrites the header's checksum along with the pointer.
       image.Position = at;
       image.Write(header.Serialize());
+
+      // BITMAP.SYS: what the file left first, so that the blocks both runs share stay taken.
+      var bitmap = OpenVmsInPlaceModifier.ReadBitmap(image);
+      bitmap.FreeRun(oldLbn, pointer.Count);
+      for (var i = 0; i < pointer.Count; ++i) bitmap.MarkAllocated(newLbn + i);
+      OpenVmsInPlaceModifier.WriteBitmap(image, bitmap);
       image.Flush();
       return;
     }

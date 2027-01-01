@@ -102,8 +102,10 @@ public sealed class FatxBlockMover : IFilesystemBlockMover {
         $"FATX: no directory record starts at cluster {oldFirst}, so '{fileName}' cannot be repointed.");
     image.Flush();
 
+    // Not the clusters the run moved onto itself: those are the new chain.
     for (var i = 0; i < count; ++i)
-      this.WriteFatEntry(image, (uint)(oldFirst + i), 0);
+      if (oldFirst + i < newFirst || oldFirst + i >= newFirst + count)
+        this.WriteFatEntry(image, (uint)(oldFirst + i), 0);
     image.Flush();
   }
 

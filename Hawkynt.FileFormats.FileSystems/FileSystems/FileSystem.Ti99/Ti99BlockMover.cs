@@ -95,8 +95,8 @@ public sealed class Ti99BlockMover : IFilesystemBlockMover {
 
       image.Position = at + FdrClusterListOffset;
       image.Write(descriptor.AsSpan(FdrClusterListOffset, 2));
+      Ti99Modifier.MoveAllocation(image, oldStart, newStart, Math.Max(1, (int)totalSectors));
       image.Flush();
-      _ = totalSectors;
       return;
     }
 
