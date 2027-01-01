@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using System.Buffers.Binary;
+using Compression.Core.DiskImage;
 using Compression.Registry;
 using static FileSystem.BcacheFs.BcacheFsFormat;
 
@@ -24,11 +25,9 @@ public sealed class BcacheFsBlockMover : IFilesystemBlockMover {
 
   /// <summary>One extent key's pointer: where it points, and where that word is.</summary>
   /// <remarks>
-  /// Two sectors are kept, not one. The pass is told where a run started, even for
-  /// a run it lifted out of the volume and put back later, so that is what a
-  /// pointer answers to; where the run is now is the answer, and matching on it
-  /// would let a run that has landed on another's old address claim that other's
-  /// pointer.
+  /// A run is named by where it is when the pass moves it. Only a run the pass lifted out of the
+  /// volume is not there any more: its place may already be another's, which is why landing on a
+  /// pointer's place marks it as held.
   /// </remarks>
   private sealed class Slot {
     internal required long NodeOffset { get; init; }
@@ -36,6 +35,9 @@ public sealed class BcacheFsBlockMover : IFilesystemBlockMover {
     internal required long OriginalSector { get; init; }
     internal required long Sector { get; set; }
     internal required int Sectors { get; init; }
+
+    /// <summary>Whether another run was laid down where this one was: its bytes wait outside the volume.</summary>
+    internal bool Held { get; set; }
 
     /// <summary>Where the key holding this pointer sorts, which its backpointer repeats.</summary>
     internal required Bpos ExtentPosition { get; init; }
@@ -153,60 +155,49 @@ public sealed class BcacheFsBlockMover : IFilesystemBlockMover {
     ArgumentNullException.ThrowIfNull(image);
     if (sourceOffset == destinationOffset || length <= 0) return;
 
-    var buffer = new byte[Math.Min(length, BucketBytes)];
-    var moved = 0L;
-    while (moved < length) {
-      var chunk = (int)Math.Min(buffer.Length, length - moved);
-      image.Position = sourceOffset + moved;
-      image.ReadExactly(buffer, 0, chunk);
-      image.Position = destinationOffset + moved;
-      image.Write(buffer, 0, chunk);
-      moved += chunk;
-    }
-
+    ExtentCopy.Move(image, sourceOffset, destinationOffset, length);
     if (!zeroSource) return;
 
-    Array.Clear(buffer);
-    var cleared = 0L;
-    while (cleared < length) {
-      var chunk = (int)Math.Min(buffer.Length, length - cleared);
-      image.Position = sourceOffset + cleared;
-      image.Write(buffer, 0, chunk);
-      cleared += chunk;
-    }
+    // Where both places overlap, the moved bytes lie in the old one.
+    if (destinationOffset > sourceOffset && destinationOffset < sourceOffset + length)
+      length = destinationOffset - sourceOffset;
+    else if (destinationOffset < sourceOffset && sourceOffset < destinationOffset + length)
+      (sourceOffset, length) = (destinationOffset + length, sourceOffset - destinationOffset);
+    ExtentCopy.Zero(image, sourceOffset, length);
   }
 
   /// <inheritdoc />
   public void UpdateAllocationAfterMove(Stream image, string fileName,
-      long sourceOffset, long destinationOffset, long length) {
+      long sourceOffset, long destinationOffset, long length)
+    => this.UpdateAllocationAfterMove(image, fileName, sourceOffset, destinationOffset, length, releaseOldSpace: true);
+
+  /// <inheritdoc />
+  public void UpdateAllocationAfterMove(Stream image, string fileName,
+      long sourceOffset, long destinationOffset, long length, bool releaseOldSpace) {
     ArgumentNullException.ThrowIfNull(image);
     _ = fileName;   // a pointer is found by where it points, not by whose bytes they are
-    if (sourceOffset == destinationOffset) return;
 
-    var sourceSector = sourceOffset / SectorSize;
-    var sectors = (int)((length + SectorSize - 1) / SectorSize);
+    var source = sourceOffset / SectorSize;
+    var destination = destinationOffset / SectorSize;
+    var sectors = (length + SectorSize - 1) / SectorSize;
 
-    // Where the run began is what the pass names it by, and no two runs began in
-    // the same place. Where it happens to be now is not usable as a name: another
-    // run may have been laid down there in the meantime.
-    //
     // One move can carry several pointers. A pointer may not cross a bucket, so a
     // run spanning n buckets holds at least n of them; repointing only the one
     // that starts where the run starts moves everybody's bytes and leaves all but
     // the first pointing at the bytes left behind.
-    var delta = (destinationOffset - sourceOffset) / SectorSize;
-    var end = sourceSector + sectors;
-    var carried = this._slots.Where(s => s.OriginalSector >= sourceSector && s.OriginalSector < end).ToArray();
-    if (carried.Length != 0) {
-      foreach (var moved in carried)
-        moved.Sector = moved.OriginalSector + delta;
-      return;
+    Slot[] At(long start, bool held)
+      => [.. this._slots.Where(s => s.Held == held && s.Sector >= start && s.Sector < start + sectors)];
+
+    // Space that is not released was given up when the run was lifted out of the volume. If
+    // nothing took the run's place since, its pointers were never marked.
+    var carried = At(source, held: !releaseOldSpace);
+    if (carried.Length == 0) carried = At(source, held: releaseOldSpace);
+
+    foreach (var displaced in At(destination, held: false).Except(carried)) displaced.Held = true;
+    foreach (var slot in carried) {
+      slot.Sector += destination - source;
+      slot.Held = false;
     }
-
-    var slot = this._slots.FirstOrDefault(s => s.Sector == sourceSector && s.Sectors == sectors);
-    if (slot == null) return;
-
-    slot.Sector = destinationOffset / SectorSize;
   }
 
   /// <summary>

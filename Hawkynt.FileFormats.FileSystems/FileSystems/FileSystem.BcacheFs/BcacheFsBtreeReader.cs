@@ -26,16 +26,17 @@ internal static class BcacheFsBtreeReader {
     var root = volume.Root(id);
     if (root == null)
       return new BcacheFsBtreeReadResult(
-        id, [], [], [], diagnostics.Append($"btree {id} has no effective root.").ToArray(), false);
+        id, [], [], [], diagnostics.Append($"btree {id} has no effective root.").ToArray(), false, [BcacheFsKeyRange.Everything]);
 
     if (!BcacheFsExtentCodec.TryReadBtreePointer(root.Key, volume.Superblock, out var rootPointer, out var rootError))
       return new BcacheFsBtreeReadResult(
-        id, [], [], [], diagnostics.Append($"btree {id} root: {rootError}").ToArray(), false);
+        id, [], [], [], diagnostics.Append($"btree {id} root: {rootError}").ToArray(), false, [BcacheFsKeyRange.Everything]);
 
     var nodes = new List<BcacheFsBtreeNodeRecord>();
     var leafSlots = new List<BcacheFsRawKey>();
     var rawLeafRuns = new List<BcacheFsBsetRecord>();
     var visited = new HashSet<BcacheFsPhysicalNodeIdentity>();
+    var gaps = new List<BcacheFsKeyRange>();
     var complete = ReadSubtree(
       volume,
       (byte)id,
@@ -45,10 +46,12 @@ internal static class BcacheFsBtreeReader {
       leafSlots,
       rawLeafRuns,
       diagnostics,
-      visited);
+      visited,
+      gaps);
+    if (!complete && gaps.Count == 0) gaps.Add(BcacheFsKeyRange.Everything);
 
     leafSlots.Sort((a, b) => Compare(a.Position, b.Position));
-    return new BcacheFsBtreeReadResult(id, nodes, leafSlots, rawLeafRuns, diagnostics, complete);
+    return new BcacheFsBtreeReadResult(id, nodes, leafSlots, rawLeafRuns, diagnostics, complete, gaps);
   }
 
   private static bool ReadSubtree(
@@ -60,7 +63,8 @@ internal static class BcacheFsBtreeReader {
       List<BcacheFsRawKey> leafSlots,
       List<BcacheFsBsetRecord> rawLeafRuns,
       List<string> diagnostics,
-      HashSet<BcacheFsPhysicalNodeIdentity> visited) {
+      HashSet<BcacheFsPhysicalNodeIdentity> visited,
+      List<BcacheFsKeyRange> gaps) {
     if (expectedLevel >= BcacheFsOnDiskCatalog.MaxBtreeDepth) {
       diagnostics.Add($"btree {btreeId} level {expectedLevel} exceeds maximum depth {BcacheFsOnDiskCatalog.MaxBtreeDepth - 1}.");
       return false;
@@ -92,18 +96,21 @@ internal static class BcacheFsBtreeReader {
     foreach (var key in slots.Values.OrderBy(k => k.Position, BposComparer.Instance)) {
       if (key.Type is not (BcacheFsKeyType.BtreePtr or BcacheFsKeyType.BtreePtrV2)) {
         diagnostics.Add($"btree {btreeId} interior level {node.Level} contains key type {key.RawType} at {Format(key.Position)}.");
+        gaps.Add(new(node.MinKey, node.MaxKey));
         complete = false;
         continue;
       }
 
       if (!BcacheFsExtentCodec.TryReadBtreePointer(key, volume.Superblock, out var child, out var childError)) {
         diagnostics.Add($"btree {btreeId} child at {Format(key.Position)}: {childError}");
+        gaps.Add(new(node.MinKey, node.MaxKey));
         complete = false;
         continue;
       }
 
       if (Compare(child!.MaxKey, node.MinKey) < 0 || Compare(child.MaxKey, node.MaxKey) > 0) {
         diagnostics.Add($"btree {btreeId} child max {Format(child.MaxKey)} lies outside parent range {Format(node.MinKey)}..{Format(node.MaxKey)}.");
+        gaps.Add(new(node.MinKey, node.MaxKey));
         complete = false;
         continue;
       }
@@ -111,22 +118,26 @@ internal static class BcacheFsBtreeReader {
       if (!child.Legacy) {
         if (Compare(child.MinKey, child.MaxKey) > 0) {
           diagnostics.Add($"btree {btreeId} child range {Format(child.MinKey)}..{Format(child.MaxKey)} is inverted.");
+          gaps.Add(new(node.MinKey, node.MaxKey));
           complete = false;
           continue;
         }
         if (Compare(child.MinKey, node.MinKey) < 0 || Compare(child.MinKey, node.MaxKey) > 0) {
           diagnostics.Add($"btree {btreeId} child min {Format(child.MinKey)} lies outside parent range {Format(node.MinKey)}..{Format(node.MaxKey)}.");
+          gaps.Add(new(node.MinKey, node.MaxKey));
           complete = false;
           continue;
         }
         if (previousChildMax is { } previous && Compare(previous, child.MinKey) >= 0) {
           diagnostics.Add($"btree {btreeId} interior level {node.Level} has overlapping child ranges at {Format(child.MinKey)}.");
+          gaps.Add(new(node.MinKey, node.MaxKey));
           complete = false;
           continue;
         }
       }
 
       previousChildMax = child.MaxKey;
+      var known = gaps.Count;
       if (!ReadSubtree(
           volume,
           btreeId,
@@ -136,8 +147,12 @@ internal static class BcacheFsBtreeReader {
           leafSlots,
           rawLeafRuns,
           diagnostics,
-          visited))
+          visited,
+          gaps)) {
+        // An unreadable child loses the keys it is responsible for; one further down has named its own.
+        if (gaps.Count == known) gaps.Add(new(child.Legacy ? node.MinKey : child.MinKey, child.MaxKey));
         complete = false;
+      }
     }
 
     return complete;
@@ -730,12 +745,20 @@ internal sealed record BcacheFsBtreeReadResult(
   IReadOnlyList<BcacheFsRawKey> MaterializedLeafSlots,
   IReadOnlyList<BcacheFsBsetRecord> RawLeafRuns,
   IReadOnlyList<string> Diagnostics,
-  bool Complete) {
+  bool Complete,
+  IReadOnlyList<BcacheFsKeyRange> Gaps) {
   internal IEnumerable<BcacheFsJournalKeyUpdate> AccountingJournalDeltas(BcacheFsCoreVolume volume)
     => volume.Overlay.KeyUpdates.Where(k =>
       k.BtreeId == (byte)this.BtreeId &&
       k.Level == 0 &&
       k.Key.Type == BcacheFsKeyType.Accounting);
+}
+
+/// <summary>The keys, both ends included, a part of a tree that could not be read is responsible for.</summary>
+internal readonly record struct BcacheFsKeyRange(Bpos Min, Bpos Max) {
+  internal static readonly BcacheFsKeyRange Everything = new(Bpos.Min, new Bpos(ulong.MaxValue, ulong.MaxValue, uint.MaxValue));
+
+  internal bool Meets(Bpos min, Bpos max) => Compare(this.Min, max) <= 0 && Compare(min, this.Max) <= 0;
 }
 
 internal sealed record BcacheFsBtreeNodeRecord(

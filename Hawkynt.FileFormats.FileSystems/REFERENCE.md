@@ -8447,6 +8447,7 @@ Implements `IFilesystemBlockMover`.
 | `SettleAllocation` | `void SettleAllocation(Stream image)` | Rewrites the trees that say which buckets hold data, now that the data is in different buckets. |
 | `Settle` | `void Settle(Stream image)` | Writes every pointer back and re-stamps the node that holds them. |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long sourceOffset, long destinationOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long sourceOffset, long destinationOffset, long length, bool releaseOldSpace)` |  |
 
 #### `BcacheFsFormatDescriptor`
 
@@ -8483,9 +8484,9 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `DefragmentVolume` | `void DefragmentVolume(IReadOnlyList<Stream> devices, DefragOptions options)` | Defragments a volume spread over `devices`: every file's data laid down again, file after file, at the front (`ConsolidateAtStart`) or back (`ConsolidateAtEnd`) of the members' data areas, member 0 filled first, with the volume's copies on different members. A volume of one member gets the single-device pass (`Defragment`) with all its modes. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
 | `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Runs the bcachefs-specific offline relocation engine. It operates from the physical bucket map, may COW-relocate metadata according to the requested metadata zone/interleave policy, then moves data around the resulting live metadata barriers and republishes allocation metadata from the final map. There is no extract/re-create fallback. |
-| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Enumerates the extents. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | What is in use on the volume: superblocks, journal, every node of every tree, and every region of data any snapshot holds. Nothing for a volume that is damaged or cannot be opened. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Performs the extract entry to memory operation. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file, link and directory that is known to be whole, then names what is damaged or cannot be read here. A link is written as a file that holds its target, a device or a pipe as an empty one. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Performs the open entry operation. |
 | `OpenVolume` | `BcacheFsReader OpenVolume(IReadOnlyList<Stream> devices)` | Opens a volume spread over several member `devices` (every image `bcachefs format` was given, in any order) for reading. |
@@ -8509,14 +8510,18 @@ Implements `IDisposable`.
 | `BcacheFsReader` | `BcacheFsReader(Stream stream, bool leaveOpen = true)` | Initializes a new instance of `BcacheFsReader`. |
 | `BcacheFsReader` | `BcacheFsReader(Stream stream, string passphrase, bool leaveOpen = true)` | Initializes a new instance of `BcacheFsReader` for a volume that may be encrypted: `passphrase` unwraps its key when the key is wrapped (a volume formatted without a passphrase needs none). |
 | `Directories` | `IReadOnlyList<string> Directories { get; }` | Directories the volume holds, by full path. |
+| `DirectoryMetadata` | `IReadOnlyDictionary<string, ArchiveEntryMetadata> DirectoryMetadata { get; }` | Times, owner and mode of every directory whose inode was read, by full path. |
 | `Encrypted` | `bool Encrypted { get; }` | True when the volume is encrypted (and was unlocked, when `Valid`). |
-| `Entries` | `IReadOnlyList<Entry> Entries { get; }` | Every file and symbolic link the volume holds, by full path. |
+| `Entered` | `bool Entered { get; }` | True when the volume could be entered: what it holds is listed, as far as it could be read. It may still be damaged (`Valid` is false then, and `Status` says why). |
+| `Entries` | `IReadOnlyList<Entry> Entries { get; }` | Every file, symbolic link and special file the volume holds, by full path. A subvolume or a snapshot is a directory where it was made, as it is through the kernel. |
 | `ExtendedAttributes` | `IReadOnlyDictionary<string, IReadOnlyDictionary<string, byte[]>> ExtendedAttributes { get; }` | Extended attributes, by the full path of the file, link or directory that carries them (the empty path is the root), each by its full name such as `user.comment`. Nodes without any are absent. |
 | `Label` | `string Label { get; }` | The label the superblock carries. |
 | `Length` | `long Length { get; }` | The volume's length in bytes. |
 | `NeedsPassphrase` | `bool NeedsPassphrase { get; }` | True when the volume's key is wrapped by a passphrase that was not given or did not fit. |
 | `Status` | `string Status { get; }` | Why the volume did not read, when it did not. |
-| `Valid` | `bool Valid { get; }` | True when the volume's superblock and b-tree roots read as they should. |
+| `Subvolumes` | `int Subvolumes { get; }` | Subvolumes and snapshots reached, the volume's own root among them. |
+| `Valid` | `bool Valid { get; }` | True when the volume's superblock and b-trees read as they should. |
+| `CheckOtherTrees` | `IReadOnlyList<string> CheckOtherTrees()` | Reads the trees a listing does not need (allocation, back references, accounting), and returns what is wrong with them. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
 | `ExtractTo` | `void ExtractTo(Entry entry, Stream output)` | Writes one file's bytes to `output`. |
 | `Read` | `byte[] Read(Entry entry)` | The whole of one file. |
@@ -8530,14 +8535,16 @@ Implements `IEquatable<Entry>`.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Entry` | `Entry(string Name, long Size, ulong Inode, IReadOnlyList<Extent> Extents, ArchiveEntryMetadata Metadata)` | One file: its path, its length, where its bytes are, and its times, owner and mode. |
+| `Damaged` | `bool Damaged { get; init; }` | True when the bytes are `Unreadable` because the volume is damaged, not because something is missing here. |
 | `Extents` | `IReadOnlyList<Extent> Extents { get; init; }` |  |
 | `FirstSector` | `long FirstSector { get; }` | Where the file's first byte is, or zero when it holds none. |
 | `Inode` | `ulong Inode { get; init; }` |  |
+| `IsSpecial` | `bool IsSpecial { get; init; }` | A pipe, a socket or a device: it has a name and no bytes. |
 | `LinkTarget` | `string LinkTarget { get; init; }` | Where a symbolic link points, or null for a regular file. |
 | `Metadata` | `ArchiveEntryMetadata Metadata { get; init; }` |  |
 | `Name` | `string Name { get; init; }` |  |
 | `Size` | `long Size { get; init; }` |  |
-| `Unreadable` | `string Unreadable { get; init; }` | Why the file's bytes cannot be read here — a compressed or encrypted extent — or null when they can. |
+| `Unreadable` | `string Unreadable { get; init; }` | Why the file's bytes cannot be read here, or null when they can. |
 
 #### `BcacheFsReader.Extent`
 

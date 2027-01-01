@@ -20,6 +20,14 @@ Linux tools. `generate.sh` documents how they were made; it is not a build input
 | `manifest-compressed.txt` | `generate-compressed.sh` | SHA-256, length and path of every file in the compressed tree: text spanning many extents, a repeating binary pattern, incompressible noise (stored plain beside the rest), an odd-sized file, a file smaller than a block, and a sparse file. |
 | `manifest.txt` | `generate.sh` | SHA-256, length and path of every file in the tree; `L` lines are links and their targets, `D` lines directories, `M` lines a file's permission bits (octal), owner, group, and modification and change times in nanoseconds since the epoch. |
 
+| `linux-6.16-tree.img.gz` | `generate-in-vm.sh`, Linux 6.16 | 290 files in one folder, a file of many pieces, holes, hard links, long and absolute links, cloned files, a device, a pipe, an empty folder, names outside ASCII, extended attributes, deleted files. Metadata version 1.28. |
+| `linux-6.16-compressed.img.gz` | the same | A smaller such tree, `--compression=zstd`, 4 KiB blocks. |
+| `linux-6.16-casefold.img.gz` | the same | The smaller tree beside a folder that ignores the case of names. |
+| `linux-6.16-snapshots.img.gz`, `linux-6.8-snapshots.img.gz` | the same, Linux 6.16 and 6.8 | A subvolume, a snapshot of it and a read-only one of the root, and files changed, cut, added, renamed and deleted after each. |
+| `linux-6.16-journal.img.gz` | the same | The machine was reset while the volume was mounted: the newest changes are in the journal only, and a deleted file was still open. |
+| `linux-6.8-plain.img.gz` | the same, Linux 6.8 | Files, folders and one link only, some overwritten in the middle: what edits here carry. |
+| `*.manifest` | the same | Every entry as the kernel that wrote the volume read it back: SHA-256 and length, `link` and target, `dir` or `node` (device or pipe); then the path. |
+
 Every image passed `bcachefs fsck -n` from the tools that wrote it; the kernel
 image passed both Ubuntu's 1.3.4 and v1.39.6. `generate-compressed.sh` makes the
 compressed set (`KERNEL_IMAGES=1` adds the kernel one); captured 2026-10-19.
@@ -30,3 +38,9 @@ captured 2026-11-24.
 Captured 2026-10-01 on Ubuntu under WSL2 (kernel 6.6, which has no bcachefs
 driver, so the userspace tools were the only writers). Compressed with
 `gzip -9 -n`; each expands to 33 554 432 bytes.
+
+The set of `generate-in-vm.sh` was captured 2027-01-01 with the kernels of Arch Linux, 6.8.0-arch1 and
+6.16.0-arch2, and bcachefs-tools 1.3.6 and 1.25.3, in a virtual machine; each expands to 67 108 864 bytes.
+Linux has had no bcachefs of its own since 6.18. `bcachefs fsck -n` of 1.3.6 stops with an assertion on volumes Linux
+6.8 wrote, so 1.6.4 judged `plain` and 1.25.3, after its upgrade, `snapshots`. `generate-in-vm.sh <folder> check <image>...`
+lets the kernel read changed copies and then write to them.

@@ -11,10 +11,10 @@ public class BcacheFsDriverCoreTests {
     Assert.Multiple(() => {
       Assert.That(BcacheFsOnDiskCatalog.MetadataVersion, Is.EqualTo((1 << 10) | 38));
       Assert.That(BcacheFsOnDiskCatalog.MaxBtreeDepth, Is.EqualTo(4));
-      Assert.That(BcacheFsOnDiskCatalog.KnownBtrees, Has.Count.EqualTo(28));
+      Assert.That(BcacheFsOnDiskCatalog.KnownBtrees, Has.Count.EqualTo(29));
       Assert.That(BcacheFsOnDiskCatalog.KnownBtrees[0], Is.EqualTo(BcacheFsBtreeId.Extents));
-      Assert.That(BcacheFsOnDiskCatalog.KnownBtrees[^1], Is.EqualTo(BcacheFsBtreeId.StripeBackpointers));
-      Assert.That(BcacheFsOnDiskCatalog.KnownKeyTypes, Has.Count.EqualTo(38));
+      Assert.That(BcacheFsOnDiskCatalog.KnownBtrees[^1], Is.EqualTo(BcacheFsBtreeId.Damage));
+      Assert.That(BcacheFsOnDiskCatalog.KnownKeyTypes, Has.Count.EqualTo(42));
       Assert.That((byte)BcacheFsKeyType.LoggedOpStripeUpdate, Is.EqualTo(37));
       Assert.That(Enum.GetValues<BcacheFsSuperblockFieldType>(), Has.Length.EqualTo(17));
       Assert.That(Enum.GetValues<BcacheFsJournalEntryType>(), Has.Length.EqualTo(16));

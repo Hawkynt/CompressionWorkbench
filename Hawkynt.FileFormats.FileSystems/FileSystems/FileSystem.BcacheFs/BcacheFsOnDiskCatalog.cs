@@ -3,7 +3,7 @@
 namespace FileSystem.BcacheFs;
 
 /// <summary>
-/// Canonical identifiers from the bcachefs 1.38 on-disk format.
+/// Canonical identifiers from the bcachefs 1.40 on-disk format.
 /// </summary>
 /// <remarks>
 /// Keep this file boring and exhaustive. Higher layers must not infer support
@@ -18,6 +18,10 @@ internal static class BcacheFsOnDiskCatalog {
   internal const int MetadataVersionMajor = 1;
   internal const int MetadataVersionMinor = 38;
   internal const ushort MetadataVersion = (MetadataVersionMajor << 10) | MetadataVersionMinor;
+
+  /// <summary>The newest version whose trees and key types are all named here: 1.40, <c>inline_data_csum</c>.</summary>
+  internal const ushort NewestKnownVersion = (MetadataVersionMajor << 10) | 40;
+
   internal const int MaxBtreeDepth = 4;
   internal const int MaxBtreeId = 62;
   internal const ulong JournalSetMagicXor = 0x245235C1A3625032UL;
@@ -103,6 +107,7 @@ internal enum BcacheFsBtreeId : byte {
   ReconcileHipriPhysical = 25,
   BucketToStripe = 26,
   StripeBackpointers = 27,
+  Damage = 28,
 }
 
 internal enum BcacheFsKeyType : byte {
@@ -144,6 +149,10 @@ internal enum BcacheFsKeyType : byte {
   InodeAllocCursor = 35,
   ExtentWhiteout = 36,
   LoggedOpStripeUpdate = 37,
+  Damage = 38,
+  LoggedOpInodeOptPropagate = 39,
+  InlineDataV2 = 40,
+  IndirectInlineDataV2 = 41,
 }
 
 internal enum BcacheFsJournalEntryType : byte {
