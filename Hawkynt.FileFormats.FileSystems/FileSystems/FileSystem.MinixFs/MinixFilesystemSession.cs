@@ -290,7 +290,7 @@ internal sealed class MinixFilesystemSession : IFilesystemSession {
       var bytes = new byte[(int)inode.Size];
       _ = _volume.ReadFileBytes(inode, 0, bytes);
       var length = bytes.Length > 0 && bytes[^1] == 0 ? bytes.Length - 1 : bytes.Length;
-      return Encoding.Latin1.GetString(bytes, 0, length);
+      return MinixName.Decode(bytes.AsSpan(0, length));
     }
   }
 
@@ -442,10 +442,7 @@ internal sealed class MinixFilesystemSession : IFilesystemSession {
   }
 
   private byte[] EncodeSymbolicLink(string target) {
-    foreach (var c in target)
-      if (c > byte.MaxValue)
-        throw new ArgumentException("Mounted MINIX symbolic-link targets must be representable as Latin-1 bytes.", nameof(target));
-    var payload = Encoding.Latin1.GetBytes(target);
+    var payload = Encoding.UTF8.GetBytes(target);
     var withNul = new byte[payload.Length + 1];
     payload.CopyTo(withNul, 0);
     return withNul;

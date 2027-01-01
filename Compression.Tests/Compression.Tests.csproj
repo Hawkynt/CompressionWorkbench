@@ -248,6 +248,10 @@
     <EmbeddedResource Include="Codecs\Nes2a03\ReferenceVectors\*.nsf;Codecs\Nes2a03\ReferenceVectors\*.tsv;Codecs\Nes2a03\ReferenceVectors\*.spec">
       <LogicalName>FdsVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Volumes the Linux MINIX driver wrote; see MinixFs/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="MinixFs\ReferenceVectors\*.gz;MinixFs\ReferenceVectors\*.manifest">
+      <LogicalName>MinixVectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Volumes the Linux NILFS2 driver wrote; see Nilfs2/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Nilfs2\ReferenceVectors\*.gz;Nilfs2\ReferenceVectors\*.manifest">
       <LogicalName>Nilfs2Vectors.%(Filename)%(Extension)</LogicalName>

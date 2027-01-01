@@ -1,6 +1,6 @@
 #pragma warning disable CS1591
 using Compression.Registry;
-using Compression.Registry.Streaming;
+using FileSystem.MinixFs;
 using static Compression.Registry.FormatHelpers;
 
 namespace FileSystem.MinixV1;
@@ -93,40 +93,22 @@ public sealed class MinixV1FormatDescriptor : IFormatDescriptor, IArchiveFormatO
   /// <summary>
   /// Lists the entries in the supplied container.
   /// </summary>
-  public List<ArchiveEntryInfo> List(Stream stream, string? password) {
-    var r = new MinixV1Reader(stream);
-    return r.Entries.Select((e, i) => new ArchiveEntryInfo(
-      i, e.Name, e.Size, e.Size, "Stored", e.IsDirectory, false, null)).ToList();
-  }
+  public List<ArchiveEntryInfo> List(Stream stream, string? password) => MinixOperations.List(MinixOperations.Open(stream, MinixMountedVersion.V1));
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every file and folder that is known to be whole, then names what is damaged. A link
+  /// is written as a file that holds its target, a device as an empty one.
   /// </summary>
-  public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    var r = new MinixV1Reader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      WriteFile(outputDir, e.Name, r.Extract(e));
-    }
-  }
+  public void Extract(Stream stream, string outputDir, string? password, string[]? files)
+    => MinixOperations.Extract(MinixOperations.Open(stream, MinixMountedVersion.V1), outputDir, files);
 
   /// <summary>
-  /// Opens a single file entry as a bounded stream over the inode's reassembled
-  /// data zones. Reads past the entry's logical size return 0 (EOF).
+  /// Opens a file as a stream that ends where the file does. It is empty if there is no such file.
   /// </summary>
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(entryName);
-    if (archive.CanSeek) archive.Position = 0;
-    var r = new MinixV1Reader(archive);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (!string.Equals(e.Name, entryName, StringComparison.OrdinalIgnoreCase)) continue;
-      var bytes = r.Extract(e);
-      return new BoundedEntryStream(new MemoryStream(bytes, writable: false), bytes.Length, leaveOpen: false);
-    }
-    return new BoundedEntryStream(new MemoryStream([], writable: false), 0, leaveOpen: false);
+    return MinixOperations.OpenEntry(MinixOperations.Open(archive, MinixMountedVersion.V1), entryName);
   }
 
   /// <summary>Native in-memory single-entry extraction routed through the bounded <see cref="OpenEntry"/>.</summary>
@@ -151,53 +133,25 @@ public sealed class MinixV1FormatDescriptor : IFormatDescriptor, IArchiveFormatO
   }
 
   /// <summary>
-  /// Adds (or replaces by name) files inside an existing Minix v1 image via
-  /// <see cref="MinixV1InPlaceModifier"/> — TRUE in-place O(touched bytes) I/O
-  /// (allocate inode + data zones, append zones at EOF when the image is full,
-  /// write the directory entry). Falls back to a whole-image rebuild only for
-  /// nested paths or payloads beyond the direct + single-indirect ceiling.
+  /// Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows;
+  /// it is laid out anew only when its tables are full and it has nothing that would be lost.
   /// </summary>
-  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
-    try {
-      foreach (var (name, data) in FilesOnly(inputs)) {
-        MinixV1InPlaceModifier.RemoveFile(archive, name, wipeData: true);
-        MinixV1InPlaceModifier.AddFile(archive, name, data);
-      }
-    } catch (IOException) {
-      archive.Position = 0;
-      ModifyRebuilder.Add(archive, inputs,
-        readEntries: stream => {
-          var r = new MinixV1Reader(stream);
-          return r.Entries.Where(e => !e.IsDirectory).Select(e => (e.Name, r.Extract(e)));
-        },
-        buildImage: BuildImage, largeVolumeCreator: this);
-    }
-  }
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) => MinixOperations.Add(archive, inputs, Builder(archive));
 
-  /// <summary>Removes the named entries in-place via <see cref="MinixV1InPlaceModifier"/>.</summary>
-  public void Remove(Stream archive, string[] entryNames) {
-    var leftover = new List<string>();
-    foreach (var name in entryNames) {
-      var leaf = name.Replace('\\', '/').TrimStart('/');
-      if (leaf.Contains('/') || !MinixV1InPlaceModifier.RemoveFile(archive, leaf, wipeData: true))
-        leftover.Add(name);
-    }
-    if (leftover.Count == 0) return;
-    archive.Position = 0;
-    ModifyRebuilder.Remove(archive, leftover.ToArray(),
-      readEntries: stream => {
-        var r = new MinixV1Reader(stream);
-        return r.Entries.Where(e => !e.IsDirectory).Select(e => (e.Name, r.Extract(e)));
-      },
-      buildImage: BuildImage, largeVolumeCreator: this);
-  }
+  /// <summary>
+  /// Removes names where the volume lies. A file goes with its last name, a folder with all it holds.
+  /// </summary>
+  public void Remove(Stream archive, string[] entryNames) => MinixOperations.Remove(archive, entryNames);
 
-  private byte[] BuildImage(IReadOnlyList<(string Name, byte[] Data)> files) {
-    using var ms = new MemoryStream();
-    using var w = new MinixV1Writer(ms, leaveOpen: true);
-    foreach (var (n, d) in files) w.AddFile(n, d);
-    w.Finish();
-    return ms.ToArray();
+  private static Func<IReadOnlyList<(string Name, byte[] Data)>, byte[]> Builder(Stream volume) {
+    var longNames = MinixOperations.NameLength(volume) == 30;
+    return files => {
+      using var image = new MemoryStream();
+      using var writer = new MinixV1Writer(image, leaveOpen: true, longNames: longNames);
+      foreach (var (name, data) in files) writer.AddFile(name, data);
+      writer.Finish();
+      return image.ToArray();
+    };
   }
 
   /// <summary>
@@ -207,73 +161,13 @@ public sealed class MinixV1FormatDescriptor : IFormatDescriptor, IArchiveFormatO
     => this.Defragment(archive, new DefragOptions { Mode = DefragMode.ConsolidateAtStart });
 
   /// <summary>
-  /// Lays the volume out again. A file's bytes are addressed one zone at a time
-  /// by two-byte pointers in its inode and the indirect blocks below it, so a
-  /// move is the copy, those pointers, and the bit per zone that says whether
-  /// it is taken.
+  /// Moves the blocks of files and links where the volume lies, and keeps the result only if
+  /// every one reads as before. Links, devices, owners and times are not touched.
   /// </summary>
-  /// <remarks>
-  /// This used to refuse outright, on the grounds that the volume was read-only
-  /// and had no writer. It has had both a writer and an in-place modifier for
-  /// some time; what it did not have was a way to say where anything is, which
-  /// <see cref="MinixV1ExtentMap" /> now does.
-  /// </remarks>
-  public void Defragment(Stream archive, DefragOptions options) {
-    ArgumentNullException.ThrowIfNull(archive);
-    ArgumentNullException.ThrowIfNull(options);
+  public void Defragment(Stream archive, DefragOptions options) => MinixOperations.Defragment(archive, options, Builder(archive));
 
-    // The in-place pass is kept only if every payload still reads back: it can
-    // refuse partway, and a rebuild is the honest answer when it does.
-    DefragContentGuard.RunOrRebuild(archive,
-      readContents: stream => ReadEntries(stream).Select(e => e.Data).ToList(),
-      inPlace: () => this.DefragmentWithPlanner(archive, options),
-      rebuild: () => DefragRebuilder.Rebuild(archive, options,
-        readEntries: stream => ReadEntries(stream),
-        buildImage: files => {
-          var built = this.BuildImage(files);
-          if (built.Length >= archive.Length) return built;
-          var padded = new byte[archive.Length];
-          Array.Copy(built, padded, built.Length);
-          return padded;
-        }));
-  }
-
-  /// <summary>Plans the moves the layout needs and commits them in place.</summary>
-  private void DefragmentWithPlanner(Stream archive, DefragOptions options) {
-    archive.Position = 0;
-    var mover = new MinixV1BlockMover();
-    mover.Init(archive);
-
-    var extents = MinixV1ExtentMap.Enumerate(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "scanning", 0, 0, -1, archive.Length, extents, "Analysing layout"));
-
-    var moves = Compression.Core.Layout.DefragPlanner.Plan(
-      extents, mover.FirstDataByte, archive.Length, mover.BlockSize,
-      options.Profile, options.Mode, holeSize: options.HoleSize, holeAt: options.HoleAt,
-      metadataZone: options.MetadataZonePlacement);
-    if (moves.Count == 0) {
-      options.OnProgress?.Invoke(new DefragProgressEvent(
-        "complete", 1, -1, -1, archive.Length, extents, "Already defragmented"));
-      return;
-    }
-
-    Compression.Core.Layout.DefragPlannerExecutor.Execute(archive, options, mover, moves,
-      archive.Length, reinitAfterMove: null);
-
-    archive.Position = 0;
-    var postExtents = MinixV1ExtentMap.Enumerate(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "complete", 1, -1, -1, archive.Length, postExtents, "Defragmentation complete"));
-  }
-
-  /// <summary>Every file's name and bytes, for the rebuild and the guard.</summary>
-  private static List<(string Name, byte[] Data)> ReadEntries(Stream stream) {
-    if (stream.CanSeek) stream.Position = 0;
-    using var reader = new MinixV1Reader(stream);
-    return reader.Entries.Where(e => !e.IsDirectory)
-                         .Select(e => (e.Name, reader.Extract(e))).ToList();
-  }
+  /// <inheritdoc />
+  public void Shrink(Stream input, Stream output) => MinixOperations.Shrink(this, input, output);
 
   /// <summary>
   /// A zone pointer of zero names no zone, so a run of zeros need not be
@@ -285,57 +179,22 @@ public sealed class MinixV1FormatDescriptor : IFormatDescriptor, IArchiveFormatO
   /// <inheritdoc />
   public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options) {
     ArgumentNullException.ThrowIfNull(source);
-    ArgumentNullException.ThrowIfNull(target);
     ArgumentNullException.ThrowIfNull(options);
-
-    source.Position = 0;
-    var files = new List<(string Name, byte[] Data)>();
-    using (var reader = new MinixV1Reader(source)) {
-      foreach (var entry in reader.Entries) {
-        if (entry.IsDirectory) continue;
-        files.Add((entry.Name, reader.Extract(entry)));
-      }
-    }
-
-    using var writer = new MinixV1Writer(target, leaveOpen: true) {
+    using var writer = new MinixV1Writer(target, leaveOpen: true, longNames: MinixOperations.NameLength(source) == 30) {
       MakeSparse = options.MakeSparse,
       DeduplicateWithLinks = options.DeduplicateWithLinks,
     };
-    foreach (var (name, data) in files) writer.AddFile(name, data);
-    writer.Finish();
-    options.OnProgress?.Invoke(target.Length, target.Length);
+    MinixOperations.Rebuild(source, target, options, writer.AddFile, writer.Finish);
   }
-
-  // ── IFilesystemExtentMap / IWipeEmpty ──────────────────────────────────
 
   /// <inheritdoc />
   public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)
     => MinixV1ExtentMap.Enumerate(image);
 
   /// <summary>
-  /// Zero-fills every zone the bitmap leaves clear — which is where a removed
-  /// file's bytes stay until something else claims them.
+  /// Clears free blocks, what lies behind the end of files, and free inodes and names. Refused on
+  /// damaged volumes.
   /// </summary>
-  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
-    ArgumentNullException.ThrowIfNull(image);
-    var extents = MinixV1ExtentMap.Enumerate(image).ToList();
-    if (extents.Count == 0) return 0;
-
-    Func<string, long>? sizeLookup = null;
-    if (wipeClusterTips) {
-      try {
-        image.Position = 0;
-        using var reader = new MinixV1Reader(image);
-        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var entry in reader.Entries)
-          if (!entry.IsDirectory) sizes[entry.Name] = entry.Size;
-        sizeLookup = name => sizes.TryGetValue(name, out var size) ? size : -1;
-      } catch {
-        sizeLookup = null;
-      }
-    }
-
-    image.Position = 0;
-    return UnusedSpaceWiper.Wipe(image, extents, image.Length, wipeClusterTips, sizeLookup);
-  }
+  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)
+    => MinixOperations.Wipe(image, wipeClusterTips, wipeDeletedEntries);
 }

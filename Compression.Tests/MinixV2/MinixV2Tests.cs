@@ -49,6 +49,13 @@ public class MinixV2Tests {
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(ino2 + 8,  4), (uint)content.Length);
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(ino2 + 24, 4), 6);
 
+    image[inodeTable + 2] = 2;      // nlinks: "." and ".."
+    image[inodeTable + 64 + 2] = 1; // nlinks: "hello.txt"
+
+    // Bit 0 of each bitmap is reserved; inodes 1 and 2 and the first two data zones are in use.
+    image[2 * 1024] = 0x07;
+    image[3 * 1024] = 0x07;
+
     // Root directory data at zone 5 (block 5)
     var rootDir = 5 * 1024;
     BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(rootDir + 0, 2), 1);

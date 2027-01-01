@@ -123,11 +123,24 @@ public class MinixFsInPlaceModifyTests {
   }
 
   [Test, Category("Boundary")]
-  public void V3_Add_TooLarge_Throws() {
+  public void V3_Add_PastTheDirectPointers_IsStored() {
     using var ms = BuildV3Image([("keep.txt", "k"u8.ToArray())]);
-    var huge = new byte[8 * 1024]; // 8 zones — exceeds direct ceiling (7).
+    var content = Enumerable.Range(0, 8 * 1024).Select(i => (byte)(i * 7)).ToArray(); // the inode names 7 zones
+
+    FileSystem.MinixFs.MinixFsInPlaceModifier.AddFile(ms, "large.bin", content);
+
+    var r = new FileSystem.MinixFs.MinixFsReader(ms);
+    Assert.That(r.Extract(r.Entries.Single(e => e.Name == "large.bin")), Is.EqualTo(content));
+  }
+
+  [Test, Category("Boundary")]
+  public void V3_Add_WithoutRoom_Throws_AndLeavesTheImageAlone() {
+    using var ms = BuildV3Image([("keep.txt", "k"u8.ToArray())]);
+    var before = ms.ToArray();
+
     Assert.Throws<IOException>(() =>
-      FileSystem.MinixFs.MinixFsInPlaceModifier.AddFile(ms, "huge.txt", huge));
+      FileSystem.MinixFs.MinixFsInPlaceModifier.AddFile(ms, "huge.txt", new byte[64 * 1024])); // 32 zones are free
+    Assert.That(ms.ToArray(), Is.EqualTo(before));
   }
 
   // ── V1 / V2 (synthesized image) ───────────────────────────────────────

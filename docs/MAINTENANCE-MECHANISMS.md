@@ -268,6 +268,14 @@ Edits and defragmentation are refused on those volumes and on own ones that Linu
 they know only the directory of this library. Linux does not see such an edit, and one that adds
 more than a few KiB keeps it from mounting the volume.
 
+MINIX (all three versions) has no checksums, so what the volume says twice is compared first: blocks
+with the zone bitmap, inodes with theirs, names with the link counts, as `fsck.minix` does. A volume
+where they differ is not changed. Edits, defragmentation and wipes work on volumes of any maker and
+leave other names of a file, links, devices, owners and times alone; before, an edit laid v1 and v2
+volumes out anew and could lose every file on them. A volume is laid out anew only when its tables
+are full and it holds nothing but plain files and folders of this library. Otherwise the edit is
+refused. Created volumes have no free space; an edit adds blocks behind the last one.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,

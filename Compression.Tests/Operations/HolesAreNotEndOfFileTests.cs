@@ -117,6 +117,7 @@ public class HolesAreNotEndOfFileTests {
           if (ReadLe(bytes, at + width, width) != firstBlock + 1) continue;
 
           for (var b = 0; b < width; ++b) bytes[at + width + b] = 0;
+          if (formatId.StartsWith("Minix", StringComparison.Ordinal)) FreeMinixBlock(bytes, firstBlock + 1);
           File.WriteAllBytes(image, bytes);
           return true;
         }
@@ -124,6 +125,16 @@ public class HolesAreNotEndOfFileTests {
     }
 
     return false;
+  }
+
+  /// <summary>
+  /// A block that no file names but the bitmap still calls used is damage, and fsck.minix says so;
+  /// a real hole has none.
+  /// </summary>
+  private static void FreeMinixBlock(byte[] image, uint block) {
+    var geometry = FileSystem.MinixFs.MinixMountedGeometry.Parse(new MemoryStream(image));
+    var bit = block - geometry.FirstDataZone + 1;
+    image[geometry.ZoneBitmapOffset + bit / 8] &= (byte)~(1 << (int)(bit % 8));
   }
 
   private static ulong ReadLe(byte[] data, int at, int width) {

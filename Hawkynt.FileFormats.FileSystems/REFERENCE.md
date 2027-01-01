@@ -15255,15 +15255,21 @@ Implements `IBlockDeviceFilesystemDriverProvider`, `IFilesystemDriverAdapter`, `
 
 #### `MinixFsBlockMover`
 
-In-place Minix v3 block mover. Moves zone-aligned extents within a MinixFS image and patches inode zone pointers + zone bitmap so the file remains reachable. Streaming: the image is never loaded whole. Reads go through a `SectorCache`; metadata updates (inode zone pointers, zone bitmap bits) are targeted single-region writes with `Flush` barriers between steps so a crash mid-update leaves the image in an fsck-recoverable state.
+Moves blocks of files inside a MINIX volume of any version, points to them anew and keeps the zone bitmap with them. Folders and pointer blocks stay where they are.
 
 Implements `IFilesystemBlockMover`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `MinixFsBlockMover` | `MinixFsBlockMover()` |  |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block, which is also a zone. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` |  |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` |  |
+| `Init` | `void Init(Stream image)` | Reads which pointer names which block. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
-| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` | Performs the update allocation after move operation. |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `MinixFsEntry`
 
@@ -15275,15 +15281,15 @@ Represents a minix fs entry.
 | `InodeNumber` | `int InodeNumber { get; init; }` | Gets or sets the inode number. |
 | `IsDirectory` | `bool IsDirectory { get; init; }` | Gets a value indicating whether is directory. |
 | `Name` | `string Name { get; init; }` | Gets or sets the name. |
-| `Size` | `int Size { get; init; }` | Gets or sets the size. |
+| `Size` | `long Size { get; init; }` | Gets or sets the size. |
 
 #### `MinixFsExtentMap`
 
-Walks a Minix filesystem image (v1/v2/v3) and yields the actual on-disk byte layout: the boot block + superblock + inode/zone bitmaps + inode table as a single `MetadataReserved` run, each directory's zones as `MetadataReserved` (they hold directory entries, not file payload), and each regular file's data zones as `Used` runs. Unclaimed zones are reported as `Free`. This replaces the earlier synthetic layout that fabricated `offset += size` extents — those never matched the real zone offsets, so any consumer that zero-filled the gaps (e.g. the unused-space wiper) would have corrupted live file data, inode tables and bitmaps.For a regular file whose data zones are contiguous, a single Used extent is emitted with the file's name as `FileName` so the wiper can locate the zone tip via a size lookup. A file split across non-contiguous zone runs emits one Used extent per run with a name that is deliberately absent from the size lookup, so tip trimming never misfires on a run that does not start at file offset zero.
+Reports where the bytes of a MINIX volume of any version are: its structures, folders and pointer blocks as reserved, the blocks of each file and link under its first name, and what is free. Each run of a file is an extent of its own, in the order of the file. A block that is marked as in use but belongs to nothing is reserved, and so is what lies behind the volume.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the value. |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the extents; none if the volume cannot be read. |
 
 #### `MinixFsFormatDescriptor`
 
@@ -15307,31 +15313,32 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
 | `ReclaimSupport` | `LayoutReclaim ReclaimSupport { get; }` | A zone pointer of zero names no zone, so a run of zeros need not be allocated; and the inode counts the names pointing at it, so identical files can share one copy under several of them. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files inside an existing MinixFs image using `MinixFsInPlaceModifier` for TRUE in-place O(touched bytes) random-access I/O across V1, V2 and V3 superblock variants — only the inode bitmap byte, zone bitmap byte, the new inode slot, the affected directory zone and the file's data zones are written; every other byte of the image stays identical. Falls back to whole-image rebuild only when the image has no free inode/zone or the file exceeds the direct-pointer ceiling. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows; it is laid out anew only when its tables are full and it has nothing that would be lost. |
 | `CreateFromStreams` | `void CreateFromStreams(Stream output, IEnumerable<StreamingArchiveInput> inputs, FormatCreateOptions options)` | Two-pass streaming creation: pre-known per-input sizes drive the Minix v3 zone allocation in pass 1; pass 2 writes the metadata image with each file's data zones left zero, then streams each input's bytes from its `OpenStream` factory into its first allocated zone via 64 KB chunks. The output is byte-identical to `Create` for the same inputs (Minix has no data checksums). Falls back to the buffered default when the target stream is not seekable. Note: Minix v3 caps a file at 7 direct zones (7168 bytes), so large-file streaming is bounded by that ceiling. |
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Performs the create operation. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Mode-aware MinixFs defragmentor. Tries the planner-driven in-place path first, falling back to the rebuild path on error. |
-| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Walks the superblock, inode table and per-inode zone pointers to yield the real on-disk byte layout — metadata region, directory zones, and each file's data-zone runs at their true offsets. See `MinixFsExtentMap`. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files and links where the volume lies, and keeps the result only if every one reads as before. Links, devices, owners and times are not touched. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` |  |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Native in-memory single-entry extraction routed through the bounded `OpenEntry`. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file and folder that is known to be whole, then names what is damaged. A link is written as a file that holds its target, a device as an empty one. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
-| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a single filesystem entry as a bounded read-only stream. The reader produces the decoded file bytes by walking the entry's extent or block chain; the matched bytes are wrapped in a `BoundedEntryStream` sized to the entry's logical length so cluster/extent slack past the entry's end is physically unreachable through this view. |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries from an existing MinixFs image using `MinixFsInPlaceModifier` for true in-place O(touched bytes) random-access I/O across V1/V2/V3. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zeros all unused space in a Minix image: free zones and the cluster-tip slack between a file's logical size (i_size) and the end of its last 1024-byte zone. Data zones are reached through the inode's zone pointers and the writer allocates them contiguously per file, so a size lookup keyed by file name lets the generic `UnusedSpaceWiper` trim each tip precisely without touching the inode table, bitmaps or directory zones. |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks, what lies behind the end of files, and free inodes and names. Refused on damaged volumes. |
 
 #### `MinixFsInPlaceModifier`
 
-TRUE in-place R/W modifier for Minix v1/v2/v3 filesystem images. Performs O(touched bytes) random-access mutation: only the superblock, the relevant inode/zone bitmap bytes, the affected inode slot, the root directory zone, and the file's data zones are read or written. All other bytes of the image remain byte-identical. The version is autodetected from the superblock magic at byte offsets 1040 (V1/V2) or 1048 (V3) of the image: 0x137F — V1, 14-char names0x138F — V1, 30-char names0x2468 — V2, 14-char names0x2478 — V2, 30-char names0x4D5A — V3, 60-char namesHonest scope: file data is stored only via direct-zone pointers. Larger files (single-indirect, double-indirect, triple-indirect allocation) are deferred — callers asking for files larger than `7 * blockSize` must fall back to rebuild. Subdirectory creation is deferred for the same reason. Existing indirect-allocated file content is still correctly freed on Remove, however.
+Changes single files of a MINIX volume of any version and maker where they lie. Only the bitmaps, the inodes, the folder and the blocks concerned are written, and they are written together: after an error the image is as it was.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a file to the existing image in-place. The file is stored via direct-zone pointers only. |
-| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes a named file from the image in-place. Returns `false` if not found. Frees every direct-pointer data zone the inode lists; indirect-allocated zones (single/double/triple) are also enumerated and freed. |
-| `Replace` | `static bool Replace(Stream image, string name, byte[] data)` | Replaces the data of a named file in-place. If the new data fits in the inode's already-allocated direct zones, the data is rewritten verbatim (zones unchanged); otherwise the file is fully reallocated — old direct zones are freed and new zones (still direct-only) are allocated. |
+| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Stores a file under a path and makes the folders that are missing. |
+| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Takes a name away, and the file with its last one. Returns false if there is none. |
+| `Replace` | `static bool Replace(Stream image, string name, byte[] data)` | Gives a file other content and keeps its inode and the blocks it has. Returns false if there is none. |
 
 #### `MinixFsReader`
 
@@ -15342,9 +15349,10 @@ Implements `IDisposable`.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `MinixFsReader` | `MinixFsReader(Stream stream, bool leaveOpen = false)` |  |
+| `Damage` | `string Damage { get; }` | The first thing that is wrong with the volume, or null. |
 | `Entries` | `IReadOnlyList<MinixFsEntry> Entries { get; }` |  |
 | `Dispose` | `void Dispose()` |  |
-| `Extract` | `byte[] Extract(MinixFsEntry entry)` |  |
+| `Extract` | `byte[] Extract(MinixFsEntry entry)` | Reads a file, or the target of a link. |
 
 #### `MinixFsWriter`
 
@@ -15368,19 +15376,19 @@ Implements `IDisposable`.
 
 #### `MinixV1BlockMover`
 
-Moves a file's zones inside a Minix V1 volume, repoints the pointers that name them, and moves the allocation with them.
+Moves blocks of files inside a MINIX v1 volume, points to them anew and keeps the zone bitmap with them. Folders and pointer blocks stay where they are.
 
 Implements `IFilesystemBlockMover`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `MinixV1BlockMover` | `MinixV1BlockMover()` |  |
-| `BlockSize` | `int BlockSize { get; }` | A zone, which is a block at the zone size this writer uses. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: past the bitmaps and the inode table. |
-| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Each call repoints the run it is given and nothing else, so an owner scattered over several runs is simply several calls. |
-| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | A run may be held outside the volume while the rest of the layout moves, which is what lets a full volume be rearranged at all. |
-| `Init` | `void Init(Stream image)` | Reads the geometry and where file data may start. |
-| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Performs the move extent operation. |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block, which is also a zone. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` |  |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` |  |
+| `Init` | `void Init(Stream image)` | Reads which pointer names which block. |
+| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
@@ -15394,15 +15402,15 @@ Represents a minix v 1 entry.
 | `InodeNumber` | `int InodeNumber { get; init; }` | Gets or sets the inode number. |
 | `IsDirectory` | `bool IsDirectory { get; init; }` | Gets a value indicating whether is directory. |
 | `Name` | `string Name { get; init; }` | Gets or sets the name. |
-| `Size` | `int Size { get; init; }` | Gets or sets the size. |
+| `Size` | `long Size { get; init; }` | Gets or sets the size. |
 
 #### `MinixV1ExtentMap`
 
-Reports where a Minix V1 volume's bytes are: its structures, each file's zones under its name, and what nothing holds.
+Reports where a MINIX v1 volume's bytes are; see `MinixFsExtentMap`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the value. |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the extents; none if the volume cannot be read. |
 
 #### `MinixV1FormatDescriptor`
 
@@ -15427,28 +15435,29 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | Minix v1 geometry (1024-byte blocks, 32-byte inodes) is fixed, but the on-disk directory-name width is a genuine format variant the writer honours: 14-byte names (magic 0x137F) or 30-byte names (magic 0x138F). Selecting "30" changes both the superblock magic and every directory entry's size. |
 | `ReclaimSupport` | `LayoutReclaim ReclaimSupport { get; }` | A zone pointer of zero names no zone, so a run of zeros need not be allocated; and the inode counts the names pointing at it, so identical files can share one copy under several of them. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files inside an existing Minix v1 image via `MinixV1InPlaceModifier` — TRUE in-place O(touched bytes) I/O (allocate inode + data zones, append zones at EOF when the image is full, write the directory entry). Falls back to a whole-image rebuild only for nested paths or payloads beyond the direct + single-indirect ceiling. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows; it is laid out anew only when its tables are full and it has nothing that would be lost. |
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Creates a fresh Minix v1 image holding the supplied inputs. Path separators in an input's archive name produce nested directory inodes, each with its own `"."`/`".."` entries. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Lays the volume out again. A file's bytes are addressed one zone at a time by two-byte pointers in its inode and the indirect blocks below it, so a move is the copy, those pointers, and the bit per zone that says whether it is taken. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files and links where the volume lies, and keeps the result only if every one reads as before. Links, devices, owners and times are not touched. |
 | `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` |  |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Native in-memory single-entry extraction routed through the bounded `OpenEntry`. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file and folder that is known to be whole, then names what is damaged. A link is written as a file that holds its target, a device as an empty one. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
-| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a single file entry as a bounded stream over the inode's reassembled data zones. Reads past the entry's logical size return 0 (EOF). |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries in-place via `MinixV1InPlaceModifier`. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zero-fills every zone the bitmap leaves clear — which is where a removed file's bytes stay until something else claims them. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` |  |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks, what lies behind the end of files, and free inodes and names. Refused on damaged volumes. |
 
 #### `MinixV1InPlaceModifier`
 
-TRUE in-place R/W modifier for original Minix v1 filesystem images. Performs O(touched bytes) random-access mutation against the real mkfs.minix on-disk layout: only the superblock zone-count field, the relevant inode/zone bitmap bytes, the affected inode slot, the touched directory zone and the file's data zones (plus a single-indirect pointer block when needed) are read or written. Every other byte stays byte-identical. The v1 bitmaps follow the classic mkfs.minix convention: the inode bitmap addresses inode `i` at bit `i` (bit 0 reserved), and the zone bitmap addresses zone `Z` at bit `Z - firstDataZone + 1` (bit 0 reserved). When the image has no free zone, fresh zones are appended at the end of the image (the bitmap and `s_nzones` grow with it) — a genuine in-place grow, not a re-pack.Honest scope: files are stored through the 7 direct zones plus the one single-indirect zone (up to 7 + 512 = 519 zones ≈ 531 KB). Anything larger, or a request the bitmap cannot satisfy, throws `IOException` so the descriptor can fall back to a full rebuild. Subdirectory creation is also deferred to rebuild. Existing double-indirect content is still freed on Remove.
+Changes single files of a MINIX v1 volume of any maker where they lie. Only the bitmaps, the inodes, the folder and the blocks concerned are written, and they are written together: after an error the image is as it was. A full volume is given another block behind its last one.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a regular file to the root directory in-place. |
-| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes a named regular file from the root directory in-place. |
-| `Replace` | `static bool Replace(Stream image, string name, byte[] data)` | Replaces a named regular file's data in-place. |
+| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Stores a file under a path and makes the folders that are missing. |
+| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Takes a name away, and the file with its last one. Returns false if there is none. |
+| `Replace` | `static bool Replace(Stream image, string name, byte[] data)` | Gives a file other content and keeps its inode and the blocks it has. Returns false if there is none. |
 
 #### `MinixV1Reader`
 
@@ -15459,18 +15468,19 @@ Implements `IDisposable`.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `MinixV1Reader` | `MinixV1Reader(Stream stream)` | Initializes a new instance of `MinixV1Reader`. |
+| `Damage` | `string Damage { get; }` | The first thing that is wrong with the volume, or null. |
 | `Entries` | `IReadOnlyList<MinixV1Entry> Entries { get; }` | Gets the entries. |
 | `FirstDataZoneOffset` | `long FirstDataZoneOffset { get; }` | First zone that may hold file data: the one past the inode table. |
 | `InodeBitmapBlocks` | `ushort InodeBitmapBlocks { get; }` | Blocks the inode bitmap occupies, from the superblock. |
 | `InodeTableStart` | `long InodeTableStart { get; }` | Byte offset where the inode table starts. |
-| `Magic` | `ushort Magic { get; }` | Gets or sets the magic. |
-| `NameLength` | `int NameLength { get; }` | Gets or sets the name length. |
+| `Magic` | `ushort Magic { get; }` | Gets the magic. |
+| `NameLength` | `int NameLength { get; }` | Gets the name length. |
 | `ZoneBitmapBlocks` | `ushort ZoneBitmapBlocks { get; }` | Blocks the zone bitmap occupies, from the superblock. |
 | `ZoneBitmapOffset` | `long ZoneBitmapOffset { get; }` | Byte offset of the zone bitmap. |
 | `ZoneSize` | `static int ZoneSize { get; }` | Bytes per block, which is also a zone at this zone size. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `EnumerateDataExtents` | `IEnumerable<ValueTuple<long, long, long>> EnumerateDataExtents(MinixV1Entry entry)` | Where on disk `entry`'s bytes actually sit, as runs of whole zones, along with the byte offset of the first pointer that names each run. |
-| `Extract` | `byte[] Extract(MinixV1Entry entry)` | Decodes the supplied input. |
+| `EnumerateDataExtents` | `IEnumerable<ValueTuple<long, long, long>> EnumerateDataExtents(MinixV1Entry entry)` | Where on disk `entry`'s bytes actually sit, as runs of whole zones in the order of the file, along with the byte offset of the first pointer that names each run. A run ends where the zones, the file or the pointers do not go on one behind the other. |
+| `Extract` | `byte[] Extract(MinixV1Entry entry)` | Reads a file, or the target of a link. |
 
 #### `MinixV1Writer`
 
@@ -15494,19 +15504,19 @@ Implements `IDisposable`.
 
 #### `MinixV2BlockMover`
 
-Moves a file's zones inside a Minix V1 volume, repoints the pointers that name them, and moves the allocation with them.
+Moves blocks of files inside a MINIX v2 volume, points to them anew and keeps the zone bitmap with them. Folders and pointer blocks stay where they are.
 
 Implements `IFilesystemBlockMover`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `MinixV2BlockMover` | `MinixV2BlockMover()` |  |
-| `BlockSize` | `int BlockSize { get; }` | A zone, which is a block at the zone size this writer uses. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: past the bitmaps and the inode table. |
-| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Each call repoints the run it is given and nothing else, so an owner scattered over several runs is simply several calls. |
-| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | A run may be held outside the volume while the rest of the layout moves, which is what lets a full volume be rearranged at all. |
-| `Init` | `void Init(Stream image)` | Reads the geometry and where file data may start. |
-| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Performs the move extent operation. |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block, which is also a zone. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` |  |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` |  |
+| `Init` | `void Init(Stream image)` | Reads which pointer names which block. |
+| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
@@ -15520,15 +15530,15 @@ Represents a minix v 2 entry.
 | `InodeNumber` | `int InodeNumber { get; init; }` | Gets or sets the inode number. |
 | `IsDirectory` | `bool IsDirectory { get; init; }` | Gets a value indicating whether is directory. |
 | `Name` | `string Name { get; init; }` | Gets or sets the name. |
-| `Size` | `int Size { get; init; }` | Gets or sets the size. |
+| `Size` | `long Size { get; init; }` | Gets or sets the size. |
 
 #### `MinixV2ExtentMap`
 
-Reports where a Minix V1 volume's bytes are: its structures, each file's zones under its name, and what nothing holds.
+Reports where a MINIX v2 volume's bytes are; see `MinixFsExtentMap`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the value. |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the extents; none if the volume cannot be read. |
 
 #### `MinixV2FormatDescriptor`
 
@@ -15553,28 +15563,29 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | Minix v2 geometry (1024-byte blocks, 64-byte inodes) is fixed, but the on-disk directory-name width is a genuine format variant the writer honours: 14-byte names (magic 0x2468) or 30-byte names (magic 0x2478). Selecting "30" changes both the superblock magic and every directory entry's size. |
 | `ReclaimSupport` | `LayoutReclaim ReclaimSupport { get; }` | A zone pointer of zero names no zone, so a run of zeros need not be allocated; and the inode counts the names pointing at it, so identical files can share one copy under several of them. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files inside an existing Minix v2 image via `MinixV2InPlaceModifier` — TRUE in-place O(touched bytes) I/O (allocate inode + data zones, append zones at EOF when the image is full, write the directory entry). Falls back to a whole-image rebuild only for nested paths or payloads beyond the direct + single-indirect ceiling. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows; it is laid out anew only when its tables are full and it has nothing that would be lost. |
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Creates a fresh Minix v2 image holding the supplied inputs. Path separators in an input's archive name produce nested directory inodes, each with its own `"."`/`".."` entries. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Lays the volume out again. A file's bytes are addressed one zone at a time by two-byte pointers in its inode and the indirect blocks below it, so a move is the copy, those pointers, and the bit per zone that says whether it is taken. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files and links where the volume lies, and keeps the result only if every one reads as before. Links, devices, owners and times are not touched. |
 | `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` |  |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Native in-memory single-entry extraction routed through the bounded `OpenEntry`. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Writes every file and folder that is known to be whole, then names what is damaged. A link is written as a file that holds its target, a device as an empty one. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
-| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a single file entry as a bounded stream over the inode's reassembled data zones (including triple-indirect blocks for large files). Reads past the entry's logical size return 0 (EOF). |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries in-place via `MinixV2InPlaceModifier`. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zero-fills every zone the bitmap leaves clear — which is where a removed file's bytes stay until something else claims them. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` |  |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks, what lies behind the end of files, and free inodes and names. Refused on damaged volumes. |
 
 #### `MinixV2InPlaceModifier`
 
-TRUE in-place R/W modifier for Minix v2 filesystem images. Performs O(touched bytes) random-access mutation against the real mkfs.minix v2 on-disk layout (64-byte inodes, 32-bit zone numbers): only the superblock zone-count field, the relevant inode/zone bitmap bytes, the affected inode slot, the touched directory zone and the file's data zones (plus a single-indirect pointer block when needed) are read or written. Every other byte stays byte-identical. The v2 bitmaps follow the classic mkfs.minix convention: the inode bitmap addresses inode `i` at bit `i` (bit 0 reserved), and the zone bitmap addresses zone `Z` at bit `Z - firstDataZone + 1` (bit 0 reserved). When the image has no free zone, fresh zones are appended at the end of the image (the bitmap and the 32-bit `s_zones` field grow with it) — a genuine in-place grow, not a re-pack.Honest scope: files are stored through the 7 direct zones plus the one single-indirect zone (7 + 256 = 263 data zones ≈ 269 KB). Anything larger, nested-path adds, or a request the bitmap cannot satisfy throws `IOException` so the descriptor can fall back to a full rebuild. Existing double-/triple-indirect content is still freed on Remove.
+Changes single files of a MINIX v2 volume of any maker where they lie. Only the bitmaps, the inodes, the folder and the blocks concerned are written, and they are written together: after an error the image is as it was. A full volume is given another block behind its last one.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a regular file to the root directory in-place. |
-| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes a named regular file from the root directory in-place. |
-| `Replace` | `static bool Replace(Stream image, string name, byte[] data)` | Replaces a named regular file's data in-place. |
+| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Stores a file under a path and makes the folders that are missing. |
+| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Takes a name away, and the file with its last one. Returns false if there is none. |
+| `Replace` | `static bool Replace(Stream image, string name, byte[] data)` | Gives a file other content and keeps its inode and the blocks it has. Returns false if there is none. |
 
 #### `MinixV2Reader`
 
@@ -15585,17 +15596,18 @@ Implements `IDisposable`.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `MinixV2Reader` | `MinixV2Reader(Stream stream)` | Initializes a new instance of `MinixV2Reader`. |
+| `Damage` | `string Damage { get; }` | The first thing that is wrong with the volume, or null. |
 | `Entries` | `IReadOnlyList<MinixV2Entry> Entries { get; }` | Gets the entries. |
 | `FirstDataZoneOffset` | `long FirstDataZoneOffset { get; }` | First zone that may hold file data: the one past the inode table. |
 | `InodeBitmapBlocks` | `ushort InodeBitmapBlocks { get; }` | Blocks the inode bitmap occupies, from the superblock. |
-| `Magic` | `ushort Magic { get; }` | Gets or sets the magic. |
-| `NameLength` | `int NameLength { get; }` | Gets or sets the name length. |
+| `Magic` | `ushort Magic { get; }` | Gets the magic. |
+| `NameLength` | `int NameLength { get; }` | Gets the name length. |
 | `ZoneBitmapBlocks` | `ushort ZoneBitmapBlocks { get; }` | Blocks the zone bitmap occupies, from the superblock. |
 | `ZoneBitmapOffset` | `long ZoneBitmapOffset { get; }` | Byte offset of the zone bitmap. |
 | `ZoneSize` | `static int ZoneSize { get; }` | Bytes per block, which is also a zone at this zone size. |
 | `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `EnumerateDataExtents` | `IEnumerable<ValueTuple<long, long, long>> EnumerateDataExtents(MinixV2Entry entry)` | Where on disk `entry`'s bytes actually sit, as runs of whole zones, along with the byte offset of the first pointer that names each run. |
-| `Extract` | `byte[] Extract(MinixV2Entry entry)` | Decodes the supplied input. |
+| `EnumerateDataExtents` | `IEnumerable<ValueTuple<long, long, long>> EnumerateDataExtents(MinixV2Entry entry)` | Where on disk `entry`'s bytes actually sit, as runs of whole zones in the order of the file, along with the byte offset of the first pointer that names each run. A run ends where the zones, the file or the pointers do not go on one behind the other. |
+| `Extract` | `byte[] Extract(MinixV2Entry entry)` | Reads a file, or the target of a link. |
 
 #### `MinixV2Writer`
 

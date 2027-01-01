@@ -1,5 +1,4 @@
 #pragma warning disable CS1591
-using Compression.Core.Layout;
 using Compression.Registry;
 using static Compression.Registry.FormatHelpers;
 
@@ -78,46 +77,22 @@ public sealed class MinixFsFormatDescriptor : IFormatDescriptor, IArchiveFormatO
   /// <summary>
   /// Lists the entries in the supplied container.
   /// </summary>
-  public List<ArchiveEntryInfo> List(Stream stream, string? password) {
-    var r = new MinixFsReader(stream);
-    return r.Entries.Select((e, i) => new ArchiveEntryInfo(
-      i, e.Name, e.Size, e.Size, "Stored", e.IsDirectory, false, null)).ToList();
-  }
+  public List<ArchiveEntryInfo> List(Stream stream, string? password) => MinixOperations.List(MinixOperations.Open(stream));
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Writes every file and folder that is known to be whole, then names what is damaged. A link
+  /// is written as a file that holds its target, a device as an empty one.
   /// </summary>
-  public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    var r = new MinixFsReader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      WriteFile(outputDir, e.Name, r.Extract(e));
-    }
-  }
+  public void Extract(Stream stream, string outputDir, string? password, string[]? files)
+    => MinixOperations.Extract(MinixOperations.Open(stream), outputDir, files);
 
   /// <summary>
-  /// Opens a single filesystem entry as a bounded read-only stream. The
-  /// reader produces the decoded file bytes by walking the entry's extent
-  /// or block chain; the matched bytes are wrapped in a
-  /// <see cref="Compression.Registry.Streaming.BoundedEntryStream"/> sized
-  /// to the entry's logical length so cluster/extent slack past the entry's
-  /// end is physically unreachable through this view.
+  /// Opens a file as a stream that ends where the file does. It is empty if there is no such file.
   /// </summary>
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(entryName);
-    if (archive.CanSeek) archive.Position = 0;
-    var r = new MinixFsReader(archive);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (!string.Equals(e.Name, entryName, StringComparison.OrdinalIgnoreCase)) continue;
-      var bytes = r.Extract(e);
-      return new Compression.Registry.Streaming.BoundedEntryStream(
-        new MemoryStream(bytes, writable: false), bytes.Length, leaveOpen: false);
-    }
-    return new Compression.Registry.Streaming.BoundedEntryStream(
-      new MemoryStream(System.Array.Empty<byte>(), writable: false), 0, leaveOpen: false);
+    return MinixOperations.OpenEntry(MinixOperations.Open(archive), entryName);
   }
 
   /// <summary>Native in-memory single-entry extraction routed through the bounded <see cref="OpenEntry"/>.</summary>
@@ -133,7 +108,7 @@ public sealed class MinixFsFormatDescriptor : IFormatDescriptor, IArchiveFormatO
   /// </summary>
   public void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options) {
     using var w = new MinixFsWriter(output, leaveOpen: true);
-    foreach (var (name, data) in FlatFiles(inputs))
+    foreach (var (name, data) in FilesOnly(inputs))
       w.AddFile(name, data);
     w.Finish();
   }
@@ -168,57 +143,28 @@ public sealed class MinixFsFormatDescriptor : IFormatDescriptor, IArchiveFormatO
   }
 
   /// <summary>
-  /// Adds (or replaces by name) files inside an existing MinixFs image using
-  /// <see cref="MinixFsInPlaceModifier"/> for TRUE in-place
-  /// O(touched bytes) random-access I/O across V1, V2 and V3 superblock
-  /// variants — only the inode bitmap byte, zone bitmap byte, the new
-  /// inode slot, the affected directory zone and the file's data zones
-  /// are written; every other byte of the image stays identical.
-  /// Falls back to whole-image rebuild only when the image has no free
-  /// inode/zone or the file exceeds the direct-pointer ceiling.
+  /// Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows;
+  /// it is laid out anew only when its tables are full and it has nothing that would be lost.
   /// </summary>
-  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
-    try {
-      foreach (var (name, data) in FilesOnly(inputs)) {
-        MinixFsInPlaceModifier.RemoveFile(archive, name, wipeData: true);
-        MinixFsInPlaceModifier.AddFile(archive, name, data);
-      }
-    } catch (IOException) {
-      archive.Position = 0;
-      ModifyRebuilder.Add(archive, inputs,
-        readEntries: stream => {
-          var r = new MinixFsReader(stream);
-          return r.Entries.Where(e => !e.IsDirectory).Select(e => (e.Name, r.Extract(e)));
-        },
-        buildImage: files => {
-          using var ms = new MemoryStream();
-          using var w = new MinixFsWriter(ms, leaveOpen: true);
-          foreach (var (n, d) in files) w.AddFile(n, d);
-          w.Finish();
-          return ms.ToArray();
-        });
-    }
-  }
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) => MinixOperations.Add(archive, inputs, Builder(archive));
 
   /// <summary>
-  /// Removes the named entries from an existing MinixFs image using
-  /// <see cref="MinixFsInPlaceModifier"/> for true in-place
-  /// O(touched bytes) random-access I/O across V1/V2/V3.
+  /// Removes names where the volume lies. A file goes with its last name, a folder with all it holds.
   /// </summary>
-  public void Remove(Stream archive, string[] entryNames) {
-    foreach (var name in entryNames)
-      MinixFsInPlaceModifier.RemoveFile(archive, name, wipeData: true);
+  public void Remove(Stream archive, string[] entryNames) => MinixOperations.Remove(archive, entryNames);
+
+  private static Func<IReadOnlyList<(string Name, byte[] Data)>, byte[]> Builder(Stream volume) {
+    var version = MinixMountedGeometry.Parse(volume, requireWhole: false);
+    return files => {
+      if (version.Version != MinixMountedVersion.V3)
+        throw new NotSupportedException($"MINIX: the volume was left unchanged: a volume of {version.VersionName} cannot be laid out anew as one of MINIX v3.");
+      using var image = new MemoryStream();
+      using var writer = new MinixFsWriter(image, leaveOpen: true);
+      foreach (var (name, data) in files) writer.AddFile(name, data);
+      writer.Finish();
+      return image.ToArray();
+    };
   }
-
-  // ── IFilesystemBlockMover delegation ───────────────────────────────────
-
-  /// <inheritdoc />
-  public void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)
-    => new MinixFsBlockMover().MoveExtent(image, srcOffset, dstOffset, length, zeroSource);
-
-  /// <inheritdoc />
-  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)
-    => new MinixFsBlockMover().UpdateAllocationAfterMove(image, fileName, oldOffset, newOffset, length);
 
   /// <summary>
   /// Performs the defragment operation.
@@ -227,56 +173,13 @@ public sealed class MinixFsFormatDescriptor : IFormatDescriptor, IArchiveFormatO
     => this.Defragment(archive, new DefragOptions { Mode = DefragMode.ConsolidateAtStart });
 
   /// <summary>
-  /// Mode-aware MinixFs defragmentor. Tries the planner-driven in-place path
-  /// first, falling back to the rebuild path on error.
+  /// Moves the blocks of files and links where the volume lies, and keeps the result only if
+  /// every one reads as before. Links, devices, owners and times are not touched.
   /// </summary>
-  public void Defragment(Stream archive, DefragOptions options) {
-    ArgumentNullException.ThrowIfNull(options);
-    try {
-      DefragmentWithPlanner(archive, options);
-      return;
-    } catch {
-      archive.Position = 0;
-    }
-    DefragmentWithRebuild(archive, options);
-  }
+  public void Defragment(Stream archive, DefragOptions options) => MinixOperations.Defragment(archive, options, Builder(archive));
 
-  private void DefragmentWithPlanner(Stream archive, DefragOptions options) {
-    archive.Position = 0;
-    var imageSize = archive.Length;
-    using var snap = new MemoryStream();
-    archive.CopyTo(snap);
-    var imageData = snap.ToArray();
-    var extents = EnumerateExtents(new MemoryStream(imageData)).ToList();
-    var mover = new MinixFsBlockMover();
-    var moves = Compression.Core.Layout.DefragPlanner.Plan(extents, 0, imageSize, 1024, options.Profile, options.Mode, holeSize: options.HoleSize, holeAt: options.HoleAt);
-    if (moves.Count == 0) return;
-    DefragPlannerExecutor.Execute(archive, options, mover, moves, imageSize);
-  }
-
-  private void DefragmentWithRebuild(Stream archive, DefragOptions options) {
-    DefragRebuilder.Rebuild(archive, options,
-      readEntries: stream => {
-        var r = new MinixFsReader(stream);
-        return r.Entries.Where(e => !e.IsDirectory).Select(e => (e.Name, r.Extract(e)));
-      },
-      buildImage: files => {
-        using var ms = new MemoryStream();
-        using var w = new MinixFsWriter(ms, leaveOpen: true);
-        foreach (var (n, d) in files) w.AddFile(n, d);
-        w.Finish();
-        return ms.ToArray();
-      });
-  }
-
-  /// <summary>
-  /// Walks the superblock, inode table and per-inode zone pointers to yield the
-  /// real on-disk byte layout — metadata region, directory zones, and each
-  /// file's data-zone runs at their true offsets. See
-  /// <see cref="MinixFsExtentMap"/>.
-  /// </summary>
-  public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)
-    => MinixFsExtentMap.Enumerate(image);
+  /// <inheritdoc />
+  public void Shrink(Stream input, Stream output) => MinixOperations.Shrink(this, input, output);
 
   /// <summary>
   /// A zone pointer of zero names no zone, so a run of zeros need not be
@@ -288,59 +191,30 @@ public sealed class MinixFsFormatDescriptor : IFormatDescriptor, IArchiveFormatO
   /// <inheritdoc />
   public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options) {
     ArgumentNullException.ThrowIfNull(source);
-    ArgumentNullException.ThrowIfNull(target);
     ArgumentNullException.ThrowIfNull(options);
-
-    source.Position = 0;
-    var files = new List<(string Name, byte[] Data)>();
-    using (var reader = new MinixFsReader(source, leaveOpen: true)) {
-      foreach (var entry in reader.Entries) {
-        if (entry.IsDirectory) continue;
-        files.Add((entry.Name, reader.Extract(entry)));
-      }
-    }
-
     using var writer = new MinixFsWriter(target, leaveOpen: true) {
       MakeSparse = options.MakeSparse,
       DeduplicateWithLinks = options.DeduplicateWithLinks,
     };
-    foreach (var (name, data) in files) writer.AddFile(name, data);
-    writer.Finish();
-    options.OnProgress?.Invoke(target.Length, target.Length);
+    MinixOperations.Rebuild(source, target, options, writer.AddFile, writer.Finish);
   }
 
-  // ── IWipeEmpty ─────────────────────────────────────────────────────────
+  /// <inheritdoc />
+  public void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)
+    => new MinixFsBlockMover().MoveExtent(image, srcOffset, dstOffset, length, zeroSource);
+
+  /// <inheritdoc />
+  public void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)
+    => new MinixFsBlockMover().UpdateAllocationAfterMove(image, fileName, oldOffset, newOffset, length);
+
+  /// <inheritdoc />
+  public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)
+    => MinixFsExtentMap.Enumerate(image);
 
   /// <summary>
-  /// Zeros all unused space in a Minix image: free zones and the cluster-tip
-  /// slack between a file's logical size (i_size) and the end of its last
-  /// 1024-byte zone. Data zones are reached through the inode's zone pointers
-  /// and the writer allocates them contiguously per file, so a size lookup keyed
-  /// by file name lets the generic <see cref="UnusedSpaceWiper"/> trim each tip
-  /// precisely without touching the inode table, bitmaps or directory zones.
+  /// Clears free blocks, what lies behind the end of files, and free inodes and names. Refused on
+  /// damaged volumes.
   /// </summary>
-  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
-    ArgumentNullException.ThrowIfNull(image);
-    image.Position = 0;
-    var imageSize = image.Length;
-
-    Func<string, long>? fileSizeLookup = null;
-    if (wipeClusterTips) {
-      try {
-        image.Position = 0;
-        var reader = new MinixFsReader(image);
-        var sizeMap = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var entry in reader.Entries)
-          if (!entry.IsDirectory)
-            sizeMap[entry.Name] = entry.Size;
-        fileSizeLookup = name => sizeMap.TryGetValue(name, out var s) ? s : -1;
-      } catch {
-        fileSizeLookup = null;
-      }
-    }
-
-    image.Position = 0;
-    var extents = MinixFsExtentMap.Enumerate(image);
-    return UnusedSpaceWiper.Wipe(image, extents, imageSize, wipeClusterTips, fileSizeLookup);
-  }
+  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)
+    => MinixOperations.Wipe(image, wipeClusterTips, wipeDeletedEntries);
 }

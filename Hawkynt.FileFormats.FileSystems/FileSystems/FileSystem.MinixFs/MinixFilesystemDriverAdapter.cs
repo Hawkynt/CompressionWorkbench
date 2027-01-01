@@ -48,7 +48,7 @@ public sealed class MinixFilesystemDriverAdapter :
       }
 
       var limitations = new List<string> {
-        "Mounted access currently targets canonical one-block-per-zone, 1024-byte-block MINIX layouts; other zone/block geometries fail closed.",
+        "Mounted access covers volumes with one block per zone; other zone sizes fail closed.",
         "MINIX has no on-disk inode generation field, so inode generations are session-local while inode numbers remain native stable identities.",
         geometry.Version == MinixMountedVersion.V1
           ? "MINIX v1 has one shared inode timestamp; mounted atime/mtime updates therefore refer to the same on-disk field."
