@@ -207,7 +207,7 @@ public sealed class AcronisFormatDescriptor : IFormatDescriptor, IArchiveFormatO
 
       // Sanitize the output path to stay inside outputDir (defense against path traversal).
       var safeRel = SanitizeRelativePath(fullName);
-      var outPath = Path.Combine(outputDir, safeRel);
+      var outPath = FormatHelpers.EntryPath(outputDir, safeRel);
       var parent = Path.GetDirectoryName(outPath);
       if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
       File.WriteAllBytes(outPath, result.Data);

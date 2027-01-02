@@ -270,7 +270,7 @@ public sealed class MigrationConverter {
     Directory.CreateDirectory(tempDir);
     try {
       this._srcOps.Extract(this._src, tempDir, password: null, files: [name]);
-      var candidate = Path.Combine(tempDir, name);
+      var candidate = FormatHelpers.EntryPath(tempDir, name);
       if (!File.Exists(candidate)) {
         var any = Directory.GetFiles(tempDir, "*", SearchOption.AllDirectories).FirstOrDefault();
         if (any is null)

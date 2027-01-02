@@ -279,7 +279,8 @@ public static class ModifyRebuilder {
     try {
       System.IO.Directory.CreateDirectory(unpacked);
       archive.Position = 0;
-      ops.Extract(archive, unpacked, null, null);
+      using (FormatHelpers.RequireFullNames())
+        ops.Extract(archive, unpacked, null, null);
 
       var replaced = new System.Collections.Generic.HashSet<string>(
         System.StringComparer.OrdinalIgnoreCase);

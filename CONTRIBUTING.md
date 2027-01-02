@@ -274,7 +274,9 @@ public sealed class YourFormatArchiveOps : IArchiveFormatOperations {
   /// <inheritdoc />
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     // Extract entries to outputDir: paths from FormatHelpers.CreateEntryFile / CreateEntryDirectory,
-    // never Path.Combine(outputDir, name), which a name such as ../x or /x leaves
+    // never Path.Combine(outputDir, name), which a name such as ../x or /x leaves.
+    // They shorten names the host cannot hold; code that extracts in order to pack again wraps the
+    // extraction in FormatHelpers.RequireFullNames(), or the archive would get the shortened names
   }
 
   /// <inheritdoc />

@@ -353,7 +353,8 @@ public static class ArchiveOperations {
     // ══════════════════════════════════════════════════════════════════
     var tempDir = Path.Combine(Path.GetTempPath(), "cwb_convert_" + Guid.NewGuid().ToString("N")[..8]);
     try {
-      Extract(inputPath, tempDir, password, null);
+      using (Compression.Registry.FormatHelpers.RequireFullNames())
+        Extract(inputPath, tempDir, password, null);
       // Build inputs preserving directory structure from temp extraction
       var inputs = new List<ArchiveInput>();
       foreach (var dir in Directory.GetDirectories(tempDir, "*", SearchOption.AllDirectories)) {
@@ -550,7 +551,8 @@ public static class ArchiveOperations {
     var tempDir = Path.Combine(Path.GetTempPath(), "cwb_add_" + Guid.NewGuid().ToString("N")[..8]);
     try {
       Directory.CreateDirectory(tempDir);
-      Extract(archivePath, tempDir, password: opts.Password, files: null);
+      using (Compression.Registry.FormatHelpers.RequireFullNames())
+        Extract(archivePath, tempDir, password: opts.Password, files: null);
 
       // Splat new inputs into the temp tree, preserving their entry names; folders added on
       // their own (empty ones included) become folders.
@@ -574,7 +576,8 @@ public static class ArchiveOperations {
     var tempDir = Path.Combine(Path.GetTempPath(), "cwb_rm_" + Guid.NewGuid().ToString("N")[..8]);
     try {
       Directory.CreateDirectory(tempDir);
-      Extract(archivePath, tempDir, password: opts.Password, files: null);
+      using (Compression.Registry.FormatHelpers.RequireFullNames())
+        Extract(archivePath, tempDir, password: opts.Password, files: null);
       Compression.Registry.RebuildVerb.DeleteNamedEntries(tempDir, entryNames);
 
       Create(archivePath, EnumerateTempInputs(tempDir), opts, format);
@@ -1019,7 +1022,7 @@ public static class ArchiveOperations {
         Extract(imagePath, tempDir, null, null);
         foreach (var e in entries) {
           if (e.IsDirectory) continue;
-          var filePath = Path.Combine(tempDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
+          var filePath = Compression.Registry.FormatHelpers.EntryPath(tempDir, e.Name);
           if (File.Exists(filePath))
             files.Add((e.Name, File.ReadAllBytes(filePath)));
         }

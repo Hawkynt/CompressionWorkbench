@@ -450,7 +450,9 @@ internal static class Transfer {
       var entries = item.IsFolder ? [.. Descendants(archive, item.EntryPath, password)] : new[] { item.EntryPath };
       var into = this.NewPath();
       Directory.CreateDirectory(into);
-      ArchiveOperations.Extract(archive, into, password, files: [.. entries.Where(e => !e.EndsWith('/'))]);
+      // The target takes the names from the disk, so they have to be the archive's own.
+      using (Compression.Registry.FormatHelpers.RequireFullNames())
+        ArchiveOperations.Extract(archive, into, password, files: [.. entries.Where(e => !e.EndsWith('/'))]);
 
       var landed = Path.Combine(into, item.EntryPath.Replace('/', Path.DirectorySeparatorChar));
       if (item.IsFolder) Directory.CreateDirectory(landed);

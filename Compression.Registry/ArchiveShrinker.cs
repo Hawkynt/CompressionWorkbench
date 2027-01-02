@@ -33,7 +33,8 @@ public static class ArchiveShrinker {
     Directory.CreateDirectory(tmpDir);
     try {
       input.Position = 0;
-      ops.Extract(input, tmpDir, null, null);
+      using (FormatHelpers.RequireFullNames())
+        ops.Extract(input, tmpDir, null, null);
 
       var inputs = new List<ArchiveInputInfo>();
       var totalBytes = 0L;

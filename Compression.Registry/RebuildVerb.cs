@@ -289,7 +289,8 @@ public static class RebuildVerb {
     Directory.CreateDirectory(tmpDir);
     try {
       archive.Position = 0;
-      ops.Extract(archive, tmpDir, null, null);
+      using (FormatHelpers.RequireFullNames())
+        ops.Extract(archive, tmpDir, null, null);
       mutate(tmpDir);
 
       var inputs = new List<ArchiveInputInfo>();

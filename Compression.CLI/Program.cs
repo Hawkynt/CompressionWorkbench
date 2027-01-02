@@ -117,9 +117,11 @@ extractCmd.SetAction((ParseResult ctx) => {
   }
 
   Console.Write($"Extracting {archive.Name}...");
+  var shortened = new SortedDictionary<string, string>(StringComparer.Ordinal);
   var sw = Stopwatch.StartNew();
   try {
-    WithPassword(archive.Name, password, pw => { ArchiveOperations.Extract(archive.FullName, outputDir, pw, fileFilter); return 0; });
+    using (FormatHelpers.WatchShortenedNames((name, host) => shortened[name] = host))
+      WithPassword(archive.Name, password, pw => { ArchiveOperations.Extract(archive.FullName, outputDir, pw, fileFilter); return 0; });
   } catch (ArchivePasswordException e) {
     Console.Error.WriteLine();
     Console.Error.WriteLine(e.Message);
@@ -128,6 +130,7 @@ extractCmd.SetAction((ParseResult ctx) => {
   sw.Stop();
   Console.WriteLine($" done ({sw.ElapsedMilliseconds}ms)");
   Console.WriteLine($"Output: {outputDir}");
+  ReportShortenedNames(shortened);
   return 0;
 });
 
@@ -1091,7 +1094,11 @@ autoExtractCmd.SetAction((ParseResult ctx) => {
 
   using var fs = File.OpenRead(file.FullName);
   var extractor = new Compression.Analysis.AutoExtractor();
-  var result = extractor.Extract(fs);
+  var shortened = new SortedDictionary<string, string>(StringComparer.Ordinal);
+  Compression.Analysis.AutoExtractor.ExtractionResult? result;
+  using (FormatHelpers.WatchShortenedNames((name, host) => shortened[name] = host))
+    result = extractor.Extract(fs);
+  ReportShortenedNames(shortened);
 
   if (result == null) {
     Console.Error.WriteLine("Could not detect format.");
@@ -2910,6 +2917,12 @@ try {
 }
 
 // ── Utility functions ────────────────────────────────────────────────
+
+// Tells on standard error which names the host could not hold in full, and what they became.
+static void ReportShortenedNames(IReadOnlyDictionary<string, string> shortened) {
+  foreach (var (name, host) in shortened)
+    Console.Error.WriteLine($"Name too long for this system, shortened: {name} -> {host}");
+}
 
 // The one place for whatever a command did not handle itself: one line on standard error, the stack
 // trace only with CWB_STACKTRACE=1. Returns the exit code.
