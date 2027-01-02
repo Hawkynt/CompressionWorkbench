@@ -2,22 +2,12 @@
 namespace FileSystem.Qnx4;
 
 /// <summary>
-/// Where the fields of a QNX4 inode entry actually are, and how its block
-/// numbers are counted.
+/// Where the fields of a QNX4 volume are, and how its block numbers are counted. The layout and
+/// its evidence are in <c>docs/QNX4-ON-DISK.md</c>.
 /// </summary>
 /// <remarks>
-/// <para>These follow <c>linux/qnx4_fs.h</c>. The offsets used here before were
-/// not that struct: the mode was read out of the first timestamp and the status
-/// byte two bytes early, so a volume this wrote was self-consistent and read by
-/// nothing else. Three things follow from the real layout and each one is a
-/// reason the driver refused a volume.</para>
-///
-/// <para>First, block 1 is not the root directory: it is the superblock, and
-/// the superblock is four inode entries — the root directory, the inode
-/// overflow file, and two boot slots. Second, an extent's block number counts
-/// from one, so the block it names is one lower on disk. Third, the root
-/// directory has to contain an entry called <c>.bitmap</c>, which the driver
-/// looks for before it will mount anything.</para>
+/// Numbers of blocks on disk count from 1. In this code a block counts from 0, as the image does;
+/// <see cref="ExtentValueFor"/> gives the number to store.
 /// </remarks>
 internal static class Qnx4Layout {
 
@@ -52,14 +42,62 @@ internal static class Qnx4Layout {
   internal const int InType = 0x3E;
   internal const int InStatus = 0x3F;
 
+  // ── link record ────────────────────────────────────────────────────────
+  internal const int LinkNameBytes = 48;
+  internal const int LinkBlock = 0x30;
+  internal const int LinkIndex = 0x34;
+  internal const int LinkLongName = 0x35;
+  internal const int LinkHiddenStatus = 0x36;
+
+  // ── extent block ───────────────────────────────────────────────────────
+  internal const int ExtentsPerBlock = 60;
+  internal const int XNext = 0;
+  internal const int XPrevious = 4;
+  internal const int XCount = 8;
+  internal const int XBlocks = 12;
+  internal const int XExtents = 16;
+  internal const int XSignature = 496;
+  internal const int XFirstExtent = 504;
+  internal static ReadOnlySpan<byte> ExtentSignature => "IamXblk\0"u8;
+
+  // ── .longfilenames ─────────────────────────────────────────────────────
+  internal const string LongNamesName = ".longfilenames";
+  internal const int LongNameIndex = 4;
+  internal const int LongNameStatus = 5;
+  internal const int LongNameAt = 6;
+  internal const int LongNameBytes = BlockSize - LongNameAt - 1;
+  internal const int LongNamePrefix = 38;
+
+  /// <summary>Bytes 0 to 19 of <c>.inodes</c>: its mark, and the 16 blocks it is made with.</summary>
+  internal static ReadOnlySpan<byte> InodeFileMark => "IamTHE.inodeFILE\0\0\x10\0"u8;
+
+  /// <summary>What stands in the record <c>.</c> of every folder, its name included, for the blocks it is made with.</summary>
+  internal static byte[] SelfName(uint blocks) => [.. ".\0I\x03QNX\0"u8, (byte)Math.Min(blocks, byte.MaxValue)];
+
+  internal const string BootName = ".boot";
+  internal const string AlternateBootName = ".altboot";
+  internal const string LostFoundName = "lost+found";
+
   // ── status bits ────────────────────────────────────────────────────────
   internal const byte FileUsed = 0x01;
   internal const byte FileModified = 0x02;
   internal const byte FileBusy = 0x04;
   internal const byte FileLink = 0x08;
+  internal const byte FileInode = 0x10;
+  internal const byte FileClean = 0x20;
 
-  internal const ushort ModeDir = 0x4000;
-  internal const ushort ModeReg = 0x8000;
+  internal const ushort FileMode = 0x81A4;
+  internal const ushort FolderMode = 0x41ED;
+
+  /// <summary>Where a record of the superblock is, and every other one that a link record names.</summary>
+  internal static long RecordAt(uint blockNumber, int index) => ByteOffsetOf(blockNumber) + index * InodeSize;
+
+  internal const long RootAt = SuperBlock * BlockSize;
+  internal const long InodeFileAt = RootAt + InodeSize;
+  internal const int LostFoundIndex = 4;
+
+  /// <summary>What is left of a removed name. QNX takes a record of nothing but zeros for the end of the folder.</summary>
+  internal static byte[] RemovedRecord() => [(byte)'x', .. new byte[InodeSize - 1]];
 
   /// <summary>
   /// What an extent's block number becomes on disk. QNX4 counts these from

@@ -10,30 +10,14 @@ namespace Compression.Tests.Qnx4;
 /// via <see cref="Qnx4Modifier"/> + <see cref="Qnx4FormatDescriptor"/>'s
 /// <see cref="IArchiveModifiable"/> surface. The companion WORM tests live
 /// in <see cref="Qnx4WormTests"/> — those exercise fresh-image emission.
-///
-/// Boundaries exercised:
-/// <list type="bullet">
-///   <item>Round-trip Add then List/Extract picks up the new file</item>
-///   <item>Round-trip Remove then List/Extract loses the file</item>
-///   <item>Replacement semantics: Add of an existing name swaps content</item>
-///   <item>Sequence: fill to cap (29), remove one, add one — no leakage</item>
-///   <item>Capacity guard: Add past the 29-user-file root-cluster cap throws
-///         <see cref="NotSupportedException"/></item>
-///   <item>Bitmap consistency after Add/Remove (removed extents flip back to 0,
-///         added extents flip to 1)</item>
-///   <item>Removed file data is wiped from the image bytes (no forensic leak)</item>
-///   <item>Long-name truncation matches WORM behaviour (16-byte slot)</item>
-/// </list>
 /// </summary>
 [TestFixture]
 public class Qnx4RwTests {
 
   private const int BlockSize = 512;
-  private const int InodeSize = 64;
-  // Block 1 is the superblock — four inode entries describing the volume — so
-  // the root directory starts at 2 and everything after it moved up one.
-  private const uint BitmapBlock = 6;
-  private const int MaxUserFiles = 30; // 32 slots minus .bitmap and .inodes
+  // dinit puts the bitmap right behind the boot block and the superblock.
+  private const uint BitmapBlock = 2;
+  private const int ManyFiles = 30;
 
   /// <summary>Builds a fresh single-file QNX4 image via the WORM writer so
   /// every R/W test starts from a known-good baseline.</summary>
@@ -89,7 +73,7 @@ public class Qnx4RwTests {
   }
 
   [Test, Category("Boundary")]
-  public void Add_ZeroByteFile_AllocatesOneBlockAndExtractsEmpty() {
+  public void Add_ZeroByteFile_ExtractsEmpty() {
     using var image = FreshImage();
     Qnx4Modifier.AddFile(image, "zero.bin", []);
     var names = ListNames(image);
@@ -123,17 +107,29 @@ public class Qnx4RwTests {
       "Replacement must not produce duplicate entries.");
   }
 
-  [Test, Category("Boundary")]
-  public void Add_LongName_TruncatesToShortNameLimit() {
+  [TestCase("abcdefghijklmnop")]
+  [TestCase("abcdefghijklmnopq")]
+  [TestCase("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuv")]
+  [TestCase("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw")]
+  [Category("Boundary")]
+  public void Add_LongName_IsKeptWhole(string name) {
     using var image = FreshImage();
-    const string longName = "abcdefghijklmnopqrstuvwxyz"; // 26 bytes, > 16
-    Qnx4Modifier.AddFile(image, longName, "x"u8.ToArray());
+    Qnx4Modifier.AddFile(image, name, "x"u8.ToArray());
 
-    var names = ListNames(image);
-    var truncated = names.SingleOrDefault(n => n.StartsWith("abcdef", StringComparison.Ordinal));
-    Assert.That(truncated, Is.Not.Null,
-      "A 16-byte truncation of the long name must be readable from the listing.");
-    Assert.That(truncated!.Length, Is.LessThanOrEqualTo(16));
+    Assert.That(ListNames(image), Is.EquivalentTo(new[] { "seed.txt", name }));
+    Assert.That(Extract(image, name), Is.EqualTo("x"u8.ToArray()));
+  }
+
+  /// <summary>dinit keeps a hidden record of that name in the root.</summary>
+  [Test, Category("EdgeCase")]
+  public void AFolderCalledLostFound_IsNoSecondOne() {
+    using var image = FreshImage();
+    Qnx4Modifier.AddFile(image, "before/a", "1"u8.ToArray());
+    Qnx4Modifier.AddFile(image, "lost+found/b", "2"u8.ToArray());
+
+    Qnx4Modifier.AddFile(image, "c", "3"u8.ToArray());
+
+    Assert.That(ListNames(image), Is.EquivalentTo(new[] { "seed.txt", "before", "before/a", "lost+found", "lost+found/b", "c" }));
   }
 
   // ── Remove ───────────────────────────────────────────────────────────────
@@ -183,16 +179,15 @@ public class Qnx4RwTests {
   // ── Sequencing ───────────────────────────────────────────────────────────
 
   [Test, Category("Boundary")]
-  public void FillToCap_RemoveOne_AddOne_RoundTrips() {
+  public void FillRoot_RemoveOne_AddOne_RoundTrips() {
     using var image = FreshImage("seed.txt", "s");
-    // Seed already occupies one slot — fill the remaining 28 user slots.
-    for (var i = 0; i < MaxUserFiles - 1; i++) {
+    for (var i = 0; i < ManyFiles - 1; i++) {
       var payload = new byte[] { (byte)i };
       Qnx4Modifier.AddFile(image, $"f{i:00}", payload);
     }
     var names = ListNames(image);
-    Assert.That(names, Has.Count.EqualTo(MaxUserFiles),
-      "Image must hold exactly MaxUserFiles entries after filling.");
+    Assert.That(names, Has.Count.EqualTo(ManyFiles),
+      "Every file must be listed after filling.");
 
     // Remove one in the middle, add a fresh one — the removed slot should be reused.
     Qnx4Modifier.RemoveFile(image, "f10");
@@ -201,22 +196,18 @@ public class Qnx4RwTests {
     var post = ListNames(image);
     Assert.That(post, Does.Not.Contain("f10"));
     Assert.That(post, Does.Contain("newcomer.txt"));
-    Assert.That(post, Has.Count.EqualTo(MaxUserFiles),
-      "Net entry count must stay at cap after remove + add cycle.");
+    Assert.That(post, Has.Count.EqualTo(ManyFiles),
+      "The entry count must be as before after remove + add.");
     Assert.That(Extract(image, "newcomer.txt"), Is.EqualTo("fresh"u8.ToArray()));
   }
 
-  [Test, Category("Sad")]
-  public void Add_PastCapacity_ThrowsRootClusterFull() {
+  [Test, Category("Boundary")]
+  public void Add_MoreFilesThanTheFolderHasRecords_GrowsTheFolder() {
     using var image = FreshImage();
-    // Seed is slot 3; fill the remaining 28 user slots.
-    for (var i = 0; i < MaxUserFiles - 1; i++)
-      Qnx4Modifier.AddFile(image, $"g{i:00}", [(byte)i]);
+    for (var i = 0; i < 200; ++i) Qnx4Modifier.AddFile(image, $"g{i:000}", [(byte)i]);
 
-    var ex = Assert.Throws<NotSupportedException>(
-      () => Qnx4Modifier.AddFile(image, "overflow.txt", "nope"u8.ToArray()));
-    Assert.That(ex!.Message, Does.Contain("root cluster full")
-      .Or.Contains("flat root"));
+    Assert.That(ListNames(image), Has.Count.EqualTo(201));
+    for (var i = 0; i < 200; ++i) Assert.That(Extract(image, $"g{i:000}"), Is.EqualTo(new[] { (byte)i }));
   }
 
   // ── Bitmap consistency ──────────────────────────────────────────────────
@@ -296,7 +287,6 @@ public class Qnx4RwTests {
   public void Descriptor_Add_PipesToModifier() {
     using var image = FreshImage();
     var d = new Qnx4FormatDescriptor();
-    // Name kept ≤ 16 bytes — QNX4 short-name slot fits exactly 16 bytes.
     d.Add(image, [ArchiveInputInfo.InMemory("via-desc.txt", "ok"u8.ToArray())]);
 
     Assert.That(ListNames(image), Does.Contain("via-desc.txt"));
