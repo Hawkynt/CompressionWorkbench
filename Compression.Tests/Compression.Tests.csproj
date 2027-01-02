@@ -256,6 +256,10 @@
     <EmbeddedResource Include="SysV\ReferenceVectors\*.gz;SysV\ReferenceVectors\*.manifest">
       <LogicalName>SysVVectors.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Volumes QNX 6.5 made and filled; see Qnx4/ReferenceVectors/README.md. -->
+    <EmbeddedResource Include="Qnx4\ReferenceVectors\*.gz;Qnx4\ReferenceVectors\*.manifest">
+      <LogicalName>Qnx4Vectors.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <!-- Volumes the Linux NILFS2 driver wrote; see Nilfs2/ReferenceVectors/README.md. -->
     <EmbeddedResource Include="Nilfs2\ReferenceVectors\*.gz;Nilfs2\ReferenceVectors\*.manifest">
       <LogicalName>Nilfs2Vectors.%(Filename)%(Extension)</LogicalName>

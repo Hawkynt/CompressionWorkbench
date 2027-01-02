@@ -6,21 +6,7 @@ using FileSystem.Qnx4;
 namespace Compression.Tests.Qnx4;
 
 /// <summary>
-/// WORM (write-once) coverage for the QNX4 file-system writer.
-///
-/// Boundaries exercised:
-/// <list type="bullet">
-///   <item>Round-trip: writer → reader → byte-equal payload</item>
-///   <item>Empty file (zero bytes still allocates a single extent block)</item>
-///   <item>Multi-block file (forces extent &gt; 1 block)</item>
-///   <item>Multiple files (3-file mixed-size pack)</item>
-///   <item>Path stripping: subdirectory components in input names are flattened to leaf</item>
-///   <item>Name truncation: filenames > 16 bytes are clipped to the QNX4 short-name limit</item>
-///   <item>System inodes (".bitmap" and ".inodes") are emitted but skipped by the reader</item>
-///   <item>Boot block is intact (block 0 untouched / zeroed)</item>
-///   <item>Capacity guard: more files than the flat-root cluster can hold throws</item>
-///   <item>Descriptor.Create() pipes through to the writer</item>
-/// </list>
+/// Volumes that <see cref="Qnx4Writer"/> makes: what goes in comes out, and the layout is the one of <c>dinit</c>.
 /// </summary>
 [TestFixture]
 public class Qnx4WormTests {
@@ -75,15 +61,12 @@ public class Qnx4WormTests {
   }
 
   [Test, Category("Boundary")]
-  public void Writer_EmptyFile_AllocatesAtLeastOneBlock() {
+  public void Writer_EmptyFile_HasNoBlocks() {
     var r = RoundTrip(w => w.AddFile("zero.bin", []));
 
     Assert.That(r.Entries, Has.Count.EqualTo(1));
-    var e = r.Entries[0];
-    Assert.That(e.Size, Is.EqualTo(0));
-    Assert.That(e.ExtentBlockCount, Is.GreaterThanOrEqualTo(1u),
-      "Even empty files reserve one block so the extent walker has something to follow.");
-    Assert.That(r.Extract(e), Is.EqualTo(Array.Empty<byte>()));
+    Assert.That((r.Entries[0].Size, r.Entries[0].ExtentBlockCount), Is.EqualTo((0L, 0u)), "QNX gives an empty file no extent.");
+    Assert.That(r.Extract(r.Entries[0]), Is.Empty);
   }
 
   [Test, Category("Boundary")]
@@ -101,42 +84,72 @@ public class Qnx4WormTests {
   }
 
   [Test, Category("Boundary")]
-  public void Writer_NamePathFlattens_KeepsLeaf() {
+  public void Writer_Path_MakesItsFolders() {
     var payload = Encoding.UTF8.GetBytes("nested");
     var r = RoundTrip(w => w.AddFile("docs/sub/file.txt", payload));
 
-    Assert.That(r.Entries, Has.Count.EqualTo(1));
-    Assert.That(r.Entries[0].Name, Is.EqualTo("file.txt"));
-    Assert.That(r.Extract(r.Entries[0]), Is.EqualTo(payload));
+    Assert.That(r.Entries.Select(e => (e.Name, e.IsDirectory)), Is.EqualTo(new[] { ("docs", true), ("docs/sub", true), ("docs/sub/file.txt", false) }));
+    Assert.That(r.Extract(r.Entries[2]), Is.EqualTo(payload));
+  }
+
+  [TestCase(16)]
+  [TestCase(17)]
+  [TestCase(48)]
+  [TestCase(49)]
+  [TestCase(505)]
+  [Category("Boundary")]
+  public void Writer_LongName_IsKeptWhole(int length) {
+    var name = string.Concat(Enumerable.Range(0, length).Select(i => (char)('a' + i % 26)));
+    var r = RoundTrip(w => w.AddFile(name, "x"u8.ToArray()));
+
+    Assert.That(r.Entries.Select(e => e.Name), Is.EqualTo(new[] { name }));
+    Assert.That(r.Extract(r.Entries[0]), Is.EqualTo("x"u8.ToArray()));
   }
 
   [Test, Category("Boundary")]
-  public void Writer_LongName_TruncatesToShortNameLimit() {
-    var payload = "x"u8.ToArray();
-    // 20 ASCII bytes — longer than the 16-byte QNX4 short-name slot
-    const string longName = "abcdefghijklmnopqrst";
-    var r = RoundTrip(w => w.AddFile(longName, payload));
+  public void Writer_ManyFiles_AreAllThere() {
+    var r = RoundTrip(w => {
+      for (var i = 0; i < 300; ++i) w.AddFile($"f{i:000}", [(byte)i]);
+    });
 
-    Assert.That(r.Entries, Has.Count.EqualTo(1));
-    Assert.That(r.Entries[0].Name.Length, Is.LessThanOrEqualTo(16),
-      "QNX4 short names are capped at 16 bytes — the writer must truncate.");
-    Assert.That(longName.StartsWith(r.Entries[0].Name), Is.True,
-      "Truncated name should be a prefix of the original.");
+    Assert.That(r.Entries.Select(e => e.Name), Is.EquivalentTo(Enumerable.Range(0, 300).Select(i => $"f{i:000}")));
   }
 
-  [Test, Category("Sad")]
-  public void Writer_TooManyFiles_ThrowsCleanly() {
-    var w = new Qnx4Writer();
-    // The root directory is 4 blocks of 8 entries = 32 slots, of which
-    // .bitmap and .inodes take two — the root's own entry is in the
-    // superblock, not here — leaving 30 for files.
-    for (var i = 0; i < 31; i++)
-      w.AddFile($"f{i:00}", [(byte)i]);
+  [Test, Category("Boundary")]
+  public void Writer_NameThereTwice_BelongsToTheLastFile() {
+    var r = RoundTrip(w => {
+      w.AddFile("a", "first"u8.ToArray());
+      w.AddFile("a", "other"u8.ToArray());
+    });
 
+    Assert.That(r.Entries, Has.Count.EqualTo(1));
+    Assert.That(r.Extract(r.Entries[0]), Is.EqualTo("other"u8.ToArray()));
+  }
+
+  // QNX mounts a volume only if its bitmap has just the blocks it needs, which are one more from 4,096 blocks on.
+  [TestCase(4050 * 512)]
+  [TestCase(4052 * 512)]
+  [TestCase(4054 * 512)]
+  [TestCase(4056 * 512)]
+  [TestCase(4058 * 512)]
+  [Category("Boundary")]
+  public void Writer_BitmapHasJustTheBlocksItNeeds(int length) {
     using var ms = new MemoryStream();
-    var ex = Assert.Throws<InvalidOperationException>(() => w.WriteTo(ms));
-    Assert.That(ex!.Message, Does.Contain("WORM scope"));
-    Assert.That(ex.Message, Does.Contain("30"));
+    var w = new Qnx4Writer();
+    w.AddFile("big", new byte[length]);
+    w.WriteTo(ms);
+    var image = ms.ToArray();
+
+    var root = (int)(BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(BlockSize + 0x14)) - 1) * BlockSize;
+    var bitmap = image.AsSpan(root + 2 * InodeSize, InodeSize);
+    Assert.That(ReadInodeName(bitmap[..16]), Is.EqualTo(".bitmap"));
+    var (size, first, count) = (BinaryPrimitives.ReadUInt32LittleEndian(bitmap[0x10..]), BinaryPrimitives.ReadUInt32LittleEndian(bitmap[0x14..]), BinaryPrimitives.ReadUInt32LittleEndian(bitmap[0x18..]));
+    Assert.Multiple(() => {
+      Assert.That(size * 8L * BlockSize, Is.EqualTo(image.Length));
+      Assert.That(first, Is.EqualTo(3u));
+      Assert.That(count, Is.EqualTo((uint)((image.Length / BlockSize + 4095) / 4096)));
+      Assert.That(root, Is.EqualTo((int)(first - 1 + count) * BlockSize), "the root folder has to follow the bitmap.");
+    });
   }
 
   [Test, Category("HappyPath")]
@@ -154,36 +167,20 @@ public class Qnx4WormTests {
 
   [Test, Category("HappyPath")]
   public void Writer_SystemInodesEmitted_ButNotListed() {
-    // The writer emits .bitmap (entry 1) and .inodes (entry 2) but the reader
-    // filters them out as "." -prefixed system entries... actually our reader
-    // only filters "." / ".." — but since these files are real (.bitmap/.inodes
-    // are valid QNX4 short names with no special semantics), the reader will
-    // surface them. The point of this test is to verify they exist on-disk
-    // at the expected slots; user files do not collide with them.
     using var ms = new MemoryStream();
     var w = new Qnx4Writer();
     w.AddFile("user.txt", "x"u8.ToArray());
     w.WriteTo(ms);
     var image = ms.ToArray();
 
-    // .bitmap belongs in the root directory, which is where a driver looks for
-    // it before it will mount anything — not in the superblock, whose four
-    // entries are the root, the inode file and the two boot slots.
-    var bitmapNameOff = 2 * BlockSize;
-    var bitmapName = ReadInodeName(image.AsSpan(bitmapNameOff, 16));
-    Assert.That(bitmapName, Is.EqualTo(".bitmap"));
-
-    // .inodes is the second root directory entry, and also the superblock's
-    // second slot — this checks the directory's copy.
-    var inodesNameOff = 2 * BlockSize + InodeSize;
-    var inodesName = ReadInodeName(image.AsSpan(inodesNameOff, 16));
-    Assert.That(inodesName, Is.EqualTo(".inodes"));
-
-    // The bitmap sits at LBA 6 now: the superblock takes block 1 and the root
-    // directory the four after it.
-    var bitmapBlockOff = 6 * BlockSize;
-    Assert.That(image[bitmapBlockOff] & 1, Is.EqualTo(1),
-      ".bitmap byte 0 bit 0 (boot block allocated) must be set.");
+    // Superblock in block 1, one block of bitmap, then the root folder: its records in the order of dinit.
+    string[] expected = [".", "..", ".bitmap", ".inodes", ".boot", ".altboot", "lost+found"];
+    for (var i = 0; i < expected.Length; ++i)
+      Assert.That(ReadInodeName(image.AsSpan(3 * BlockSize + i * InodeSize, 16)), Is.EqualTo(expected[i]));
+    Assert.That(image[3 * BlockSize + 7 * InodeSize + 0x3F], Is.Not.Zero, "QNX takes a record of zeros for the end of the folder.");
+    Assert.That(image[2 * BlockSize] & 1, Is.EqualTo(1), ".bitmap byte 0 bit 0 (boot block allocated) must be set.");
+    ms.Position = 0;
+    Assert.That(new Qnx4Reader(ms).Entries.Select(e => e.Name), Is.EqualTo(new[] { "user.txt" }));
   }
 
   [Test, Category("HappyPath")]
@@ -217,12 +214,7 @@ public class Qnx4WormTests {
     w.WriteTo(ms);
     var image = ms.ToArray();
 
-    // Entry 0 of block 1 is the root inode, and its status byte is at 0x3F of
-    // that entry — not 0x3D, which is padding. It says USED and nothing else:
-    // the LINK bit marks an entry as a long-name link record, and a driver
-    // that saw it would read the root's name field as a 48-byte link instead.
-    Assert.That(image[0x200 + 0x3F], Is.EqualTo(0x01),
-      "the root entry must be marked used, and not as a link.");
+    Assert.That(image[0x200 + 0x3F], Is.EqualTo(0x21), "the root has to be marked as used and cleanly unmounted.");
 
     var d = new Qnx4FormatDescriptor();
     Assert.That(d.MagicSignatures.Single().Offset, Is.EqualTo(0x200), "the signature is the root entry itself.");

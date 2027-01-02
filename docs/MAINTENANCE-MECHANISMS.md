@@ -311,6 +311,12 @@ is built anew. Coherent and UNIX V7 volumes are handled the same way, V7 in eith
 original Coherent volume was read at all and V7 volumes could not be changed. The layout, its sources and the volumes it was measured on are in
 [SYSV-ON-DISK.md](SYSV-ON-DISK.md).
 
+QNX4 volumes of any maker are edited, defragmented and wiped where they lie, with folders, links, long names and
+files in many pieces. Before, an `add` wrote its root folder and bitmap to fixed blocks, which left original volumes
+unreadable, and created volumes were refused by QNX itself. A removed name leaves a mark in its record,
+because QNX takes an empty record for the end of the folder. A volume grows in place only as far as its bitmap
+reaches; beyond that it is laid out anew if it loses nothing by that, else the edit is refused.
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,

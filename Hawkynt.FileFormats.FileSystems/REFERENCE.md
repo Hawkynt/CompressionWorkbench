@@ -17807,17 +17807,22 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 
 #### `Qnx4BlockMover`
 
-Moves a file's blocks inside a QNX4 volume and repoints its inode.
+Moves blocks of files inside a QNX4 volume and writes their extents anew. Folders, extent blocks and the files of the system stay where they are.
 
 Implements `IFilesystemBlockMover`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Qnx4BlockMover` | `Qnx4BlockMover()` |  |
-| `BlockSize` | `int BlockSize { get; }` | Allocation unit in bytes. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: past the boot block and the root cluster. |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: behind the boot block and the superblock. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` |  |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` |  |
+| `Finish` | `void Finish(Stream image)` | Makes the bitmap fit the files, once every move is done. |
+| `Init` | `void Init(Stream image)` | Reads which file has which block. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `Qnx4Entry`
 
@@ -17826,15 +17831,15 @@ Directory entry from a QNX4 filesystem.
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Qnx4Entry` | `Qnx4Entry()` |  |
-| `ExtentBlockCount` | `uint ExtentBlockCount { get; init; }` | Gets or sets the extent block count. |
-| `FirstExtentBlock` | `uint FirstExtentBlock { get; init; }` | Gets or sets the first extent block. |
+| `ExtentBlockCount` | `uint ExtentBlockCount { get; init; }` | Gets or sets the blocks of the first extent. A file may have more extents. |
+| `FirstExtentBlock` | `uint FirstExtentBlock { get; init; }` | Gets or sets the number of the first block, counted from 1; 0 for an empty file. |
 | `IsDirectory` | `bool IsDirectory { get; init; }` | Gets a value indicating whether is directory. |
 | `Name` | `string Name { get; init; }` | Gets or sets the name. |
 | `Size` | `long Size { get; init; }` | Gets or sets the size. |
 
 #### `Qnx4FormatDescriptor`
 
-R/W descriptor for QNX4 filesystem images. QNX4 has no fixed magic at the start of the image — detection relies on the inode status byte pattern in the root directory cluster (block 1). Add / Remove are routed through `Qnx4Modifier`, which mutates the root cluster (LBA 1-4) and the `.bitmap` (LBA 5) in place. Scope stays flat-root (29 user files) — past that Add throws `NotSupportedException`, matching the WORM writer's capacity guard. Subdirectory emission is still out of scope. References: `https://github.com/torvalds/linux/blob/master/include/uapi/linux/qnx4_fs.h` — canonical on-disk structures`https://github.com/torvalds/linux/tree/master/fs/qnx4` — Linux reference implementation`https://en.wikipedia.org/wiki/QNX` — Wikipedia article
+R/W descriptor for volumes of QNX 4, which QNX 6 reads and writes too. There is no magic number: a volume is known by the record of its root folder in block 1. References: `https://github.com/torvalds/linux/blob/master/include/uapi/linux/qnx4_fs.h` — canonical on-disk structures`https://github.com/torvalds/linux/tree/master/fs/qnx4` — Linux reference implementation`https://en.wikipedia.org/wiki/QNX` — Wikipedia article
 
 Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ILayoutOptimizable`, `IWipeEmpty`.
 
@@ -17853,30 +17858,32 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures. |
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files inside an existing QNX4 image. Routed through `AddFile`: the root cluster + bitmap are mutated in place, the new file's data extent is allocated from the bitmap, and the inode lands in the first free slot (entries 3..31). |
-| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Performs the create operation. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it, all or none. A full volume grows; where its bitmap cannot, it is laid out anew if it loses nothing by that. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Creates a volume as QNX lays it out, without a boot program. Folders come from the paths of the files. |
 | `Defragment` | `void Defragment(Stream archive)` |  |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves only the files that are out of place, repointing each one's inode extent as its blocks arrive. A file here is one contiguous extent named by its inode, so a move is the copy and one four-byte write — where a rebuild would read and rewrite every file to fix a handful of runs. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files where the volume lies, and keeps the result only if every file reads as before. |
 | `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Enumerates the extents. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Performs the extract entry to memory operation. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Extracts files, folders, links (as files that hold their target) and devices (as empty files). Every whole file is written before damage is reported. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
-| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Performs the open entry operation. |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries from an existing QNX4 image. Routed through `RemoveFile`: the dirent is located in the root cluster, the extent is freed in the bitmap, data blocks are zero-wiped, and the inode slot is cleared. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` |  |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. |
+| `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` |  |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks, what lies behind the end of files, and free records. Refused on damaged volumes. |
 
 #### `Qnx4Modifier`
 
-In-place modifier for QNX4 file-system images. Performs Add / Remove against the existing root-directory cluster (LBA 1-4) and updates the on-disk `.bitmap` (LBA 5) in-place — no full image rebuild, no snapshot copy. The companion `Qnx4Writer` still serves the WORM "build a fresh image from a file list" path; this class handles the "mutate an existing image" path that `IArchiveModifiable` exposes.Layout reminders for the image shape produced by `Qnx4Writer`: Block 0 (LBA 0): boot block — zeroed.Blocks 1-4: root directory cluster, 32 × 64-byte inode entries. Entry 0 = root self-reference (status=0x09), entries 1-2 = system files (.bitmap / .inodes, status=0x01), entries 3..31 = user files (status=0x01) or free (status=0x00).Block 5: `.bitmap` — 1 bit per block, LSB-first within each byte.Block 6: `.inodes` — overflow inode storage (unused by our writer).Block 7..: user file data, each file has a single contiguous extent rounded up to whole 512-byte blocks.Scope match with WORM: the modifier respects the same 29-user-file capacity (32 root slots minus 3 system entries). Add throws `NotSupportedException` with a "root cluster full" message when the root cluster has no free entry slot — the same boundary as `Qnx4Writer`'s capacity guard.Spec source: `linux/fs/qnx4/{qnx4.h,inode.c,dir.c,namei.c}`.
+Changes single files of a QNX4 volume where it lies. An edit that fails leaves the volume as it was.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a single file to the existing image. Allocates a contiguous extent from the `.bitmap`, writes the file data into it, then writes a new 64-byte inode into the first free root-cluster slot (entries 3..31). If a file with the same name already exists, it is removed first (its extent freed and dirent cleared) so the new entry replaces it cleanly. |
-| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes the named file from the existing image. Locates the dirent in the root cluster, frees its extent in `.bitmap`, wipes the data blocks (when `wipeData` is true), and clears the inode status byte to zero (marking the slot free). |
+| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a file, or takes the name away from the one that has it. Folders in the path are made as needed, and a full volume grows. |
+| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes a file. What it held and its name are cleared, whatever `wipeData` says. |
 
 #### `Qnx4Reader`
 
-Reader for the QNX4 file system (1991-2001, QNX Software Systems Inc.). QNX4 uses 512-byte blocks and represents each file as a chain of contiguous extents — each extent is described by an `xtnt_t` record (first block + block count). On-disk layout (little-endian): Block 0 boot sector (variable signature) Block 1 root directory cluster (4 blocks of 64-byte inode entries) Inode entry (64 bytes per linux/fs/qnx4/qnx4.h's qnx4_inode_entry): +0x00 di_fname 16 bytes ASCII filename +0x10 di_size 4 bytes (LE) file size in bytes +0x14 di_first_xtnt 8 bytes — extent record: u32 xtnt_blk first block of extent u32 xtnt_size block count of extent +0x1C di_num_xtnts 4 bytes (LE) extra extent count +0x20 di_mode 2 bytes mode (uid|gid|perm) +0x22 di_uid 2 bytes +0x24 di_gid 2 bytes +0x26 di_ftime 4 bytes time +0x2A di_mtime 4 bytes +0x2E di_atime 4 bytes +0x32 di_ctime 4 bytes +0x36 di_zero 6 bytes +0x3C di_type 1 byte +0x3D di_status 1 byte file status (0x08=ACTIVE, 0x04=USED, 0x01=DAMAGED, 0x02=DESTROY) Spec source: linux/fs/qnx4/{qnx4.h,inode.c,namei.c} — kernel-side QNX4 driver maintained from 2.4 through 5.10.
+Reads the files, folders and symbolic links of a QNX4 volume (QNX 4, 1991 to 2001, and the `fs-qnx4` of QNX 6). The layout is in `docs/QNX4-ON-DISK.md`.
 
 Implements `IDisposable`.
 
@@ -17891,14 +17898,14 @@ Implements `IDisposable`.
 
 #### `Qnx4Writer`
 
-Emits valid QNX4 file-system images (WORM — write-once, no in-place mutation). On-disk layout (matching what the Linux qnx4 driver expects): Inode status byte (offset 0x3D in 64-byte entry):`QNX4_FILE_USED = 0x01` — short-name file (≤ 16 bytes filename)`QNX4_FILE_LINK = 0x08` — long-name entry (uses next 2 slots) We use `0x01` for plain user files (16-byte short names) and `0x09` (USED|LINK) for the root inode itself — this matches the on-disk pattern produced by historical QNX4 systems and what the Linux `qnx4` driver validates. Spec source: `linux/fs/qnx4/{qnx4.h,inode.c,dir.c,namei.c}`.
+Writes QNX4 volumes as the `dinit` of QNX lays them out: boot block (empty here), superblock, bitmap, root folder, inode file, files. Folders come from the paths of the files.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `Qnx4Writer` | `Qnx4Writer()` |  |
-| `AddFile` | `void AddFile(string name, byte[] data)` | Adds a single regular file to be written into the root directory. Names are truncated to 16 bytes (QNX4 short-name limit) and any path separators are stripped (we flatten — QNX4 WORM doesn't emit subdirs). |
+| `AddFile` | `void AddFile(string name, byte[] data)` | Adds a file under a path. Names hold up to 505 bytes. |
 | `AddStreamingFile` | `void AddStreamingFile(string name, long size, Func<Stream> openStream)` | Adds a file whose bytes are produced on demand. `size` must match what `openStream` yields; the layout is settled from it before a byte is read. |
-| `WriteTo` | `void WriteTo(Stream output)` | Serialises the accumulated files into a QNX4 image. |
+| `WriteTo` | `void WriteTo(Stream output)` | Writes the volume with all files. |
 
 ### Namespace `FileSystem.Qnx6`
 

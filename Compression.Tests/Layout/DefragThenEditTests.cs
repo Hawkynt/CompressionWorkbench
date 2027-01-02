@@ -108,7 +108,7 @@ public class DefragThenEditTests {
   [TestCase("Ti99", 0, 256)]
   [TestCase("Ods1", 1024, 512)]
   [TestCase("OpenVms", 1024, 16 * 512)]
-  [TestCase("Qnx4", 6 * 512, 512)]
+  [TestCase("Qnx4", 2 * 512, 512)]
   [Category("EdgeCase")]
   public void AFreeMapThatMissedTheMoves_IsNotAllocatedFrom(string formatId, int mapOffset, int mapLength) {
     var format = FormatRegistry.GetById(formatId)!;
@@ -129,7 +129,7 @@ public class DefragThenEditTests {
   [TestCase("Ti99", 0x38, 256)]
   [TestCase("Ods1", 1024, 512)]
   [TestCase("OpenVms", 1024, 512)]
-  [TestCase("Qnx4", 6 * 512, 512)]
+  [TestCase("Qnx4", 2 * 512, 512)]
   [TestCase("Trsdos", 17 * 18 * 256, 5 * 256)]
   [Category("EdgeCase")]
   public void TheFreeMapMatchesTheFilesAfterADefragmentation(string formatId, int mapOffset, int unit) {
