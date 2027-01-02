@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Compression.Registry;
 using FileFormat.Aff;
 
@@ -58,17 +59,46 @@ public class AffExternalConformanceTests {
     Assert.That(File.ReadAllBytes(restored), Is.EqualTo(image));
   }
 
-  [Test]
-  public void GivenOurAff_WhenAffverifyChecksIt_ThenTheHashesAgree() {
+  /// <summary>
+  /// The verdicts of <c>affverify</c> for the stored hashes. It exits with 0 for a wrong hash too, and repeats the
+  /// path of the file, so neither the exit code nor a search for words in the whole output tells anything.
+  /// </summary>
+  private static Dictionary<string, string> AffverifyVerdicts(string path) {
     RequireAfflib();
     if (!FsInteropToolbox.WslHasTool("affverify"))
       Assert.Ignore("affverify not installed.");
-    var ours = Path.Combine(this._tmp, "ours.aff");
+    var r = Run($"affverify {FsInteropToolbox.WinToWsl(path)}");
+    Assert.That(r.ExitCode, Is.EqualTo(0), "affverify refused our file");
+    return r.StdOut.Split('\n')
+      .Select(static line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+      .Where(static words => words is ["Calculated", _, _, _])
+      .ToDictionary(static words => words[1].TrimEnd(':'), static words => words[3]);
+  }
+
+  [Test]
+  public void GivenOurAff_WhenAffverifyChecksIt_ThenTheHashesAgree() {
+    // the folder name holds words of a failure on purpose: affverify prints the path
+    var folder = Directory.CreateDirectory(Path.Combine(this._tmp, "bad-fail-invalid")).FullName;
+    var ours = Path.Combine(folder, "ours.aff");
     using (var fs = File.Create(ours))
       AffImage.Write(fs, AffTests.SampleImage(200_000, 5), pageSize: 65536);
-    var r = Run($"affverify {FsInteropToolbox.WinToWsl(ours)}");
-    Assert.That(r.ExitCode, Is.EqualTo(0));
-    Assert.That(r.StdOut + r.StdErr, Does.Not.Contain("FAIL").IgnoreCase.And.Not.Contain("BAD").IgnoreCase);
+
+    Assert.That(AffverifyVerdicts(ours), Is.EquivalentTo(new Dictionary<string, string> { ["SHA1"] = "VERIFIES", ["MD5"] = "VERIFIES" }));
+  }
+
+  [Test]
+  public void GivenOurAffWithAWrongHash_WhenAffverifyChecksIt_ThenItIsNamedInvalid() {
+    var image = AffTests.SampleImage(200_000, 5);
+    using var written = new MemoryStream();
+    AffImage.Write(written, image, pageSize: 65536);
+    var bytes = written.ToArray();
+    var stored = bytes.AsSpan().IndexOf(SHA1.HashData(image));
+    Assert.That(stored, Is.GreaterThan(0), "the SHA-1 is not stored in the file");
+    bytes[stored] ^= 0xFF;
+    var ours = Path.Combine(this._tmp, "ours.aff");
+    File.WriteAllBytes(ours, bytes);
+
+    Assert.That(AffverifyVerdicts(ours), Is.EquivalentTo(new Dictionary<string, string> { ["SHA1"] = "INVALID", ["MD5"] = "VERIFIES" }));
   }
 
   [TestCase("", 300_000)]
