@@ -24,7 +24,7 @@ public sealed class XenixReader : IDisposable {
   /// <exception cref="InvalidDataException">There is no volume, or nothing of it can be read.</exception>
   public XenixReader(Stream stream) {
     ArgumentNullException.ThrowIfNull(stream);
-    this._tree = new S5Tree(stream, xenix: true);
+    this._tree = new S5Tree(stream, S5Family.Xenix);
     this.Entries = [.. this._tree.Entries.Select(e => new XenixEntry {
       Name = e.Path,
       Size = this._tree.LengthOf(e.Node),

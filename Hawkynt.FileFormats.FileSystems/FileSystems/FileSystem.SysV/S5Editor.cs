@@ -3,7 +3,7 @@ using FileSystem.MinixFs;
 namespace FileSystem.SysV;
 
 /// <summary>
-/// Adds and removes files of a System V or Xenix volume of any maker where they lie. Other names
+/// Adds and removes files of a volume of any maker where they lie. Other names
 /// of the same file, links, devices, owners and rights stay as they are.
 /// </summary>
 internal sealed class S5Editor {
@@ -17,8 +17,8 @@ internal sealed class S5Editor {
   private readonly bool _grows;
   private readonly uint _now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-  private S5Editor(Stream image, bool xenix, bool grows) {
-    using var tree = new S5Tree(image, xenix);
+  private S5Editor(Stream image, S5Family family, bool grows) {
+    using var tree = new S5Tree(image, family);
     RequireChangeable(tree);
     this._image = new MinixEditBuffer(image);
     this._geometry = tree.Geometry.Converted();
@@ -27,7 +27,7 @@ internal sealed class S5Editor {
     this._grows = grows && image.Length <= this._geometry.End;
     if (tree.Geometry.IsLegacy) {
       var label = new byte[6];
-      if (!xenix) {
+      if (family == S5Family.SystemV) {
         this._image.Position = tree.Geometry.Start + 512 + 440;
         this._image.ReadExactly(label);
       }
@@ -36,6 +36,7 @@ internal sealed class S5Editor {
       this._superblock = S5Superblock.Read(this._image, this._geometry, this._now);
     }
     if (!tree.IsListExact) this._superblock.Rebuild(tree.IsUnused);
+    else this._superblock.FreeBlocks = tree.UnusedBlocks;
   }
 
   /// <exception cref="NotSupportedException">The volume is damaged, or of a kind that is only read.</exception>
@@ -47,9 +48,17 @@ internal sealed class S5Editor {
   /// <summary>Changes an image, or leaves it as it was when an error occurs.</summary>
   /// <exception cref="NotSupportedException">The volume is damaged.</exception>
   /// <exception cref="IOException">There is no room.</exception>
-  public static T Edit<T>(Stream image, bool xenix, Func<S5Editor, T> change, bool grows = false) {
+  public static T Edit<T>(Stream image, S5Family family, Func<S5Editor, T> change, bool grows = false) {
     ArgumentNullException.ThrowIfNull(image);
-    var editor = new S5Editor(image, xenix, grows);
+    if (S5Operations.LaidOutAnew(image, family) is { } current) {
+      var done = Edit(current, family, change, grows);
+      image.Position = 0;
+      current.WriteTo(image);
+      image.SetLength(current.Length);
+      return done;
+    }
+
+    var editor = new S5Editor(image, family, grows);
     var result = change(editor);
     editor._superblock.ListInodes(editor._freeInodes);
     editor._superblock.Write();

@@ -9,13 +9,13 @@ public static class SysVModifier {
   public static void AddFile(Stream image, string name, byte[] data) {
     ArgumentNullException.ThrowIfNull(name);
     ArgumentNullException.ThrowIfNull(data);
-    S5Editor.Edit(image, xenix: false, editor => editor.Add(name, data), grows: true);
+    S5Editor.Edit(image, S5Family.SystemV, editor => editor.Add(name, data), grows: true);
   }
 
   /// <summary>Removes a file. Returns false if there is none or the name is that of a folder.</summary>
   public static bool RemoveFile(Stream image, string name) {
     ArgumentNullException.ThrowIfNull(name);
-    return S5Editor.Edit(image, xenix: false, editor => !editor.IsFolder(name) && editor.Remove(name));
+    return S5Editor.Edit(image, S5Family.SystemV, editor => !editor.IsFolder(name) && editor.Remove(name));
   }
 
   /// <summary>Entries of the free list in the superblock, and the number of free blocks.</summary>
@@ -30,5 +30,5 @@ public static class SysVModifier {
     return (superblock.FreeInodeListLength, superblock.FreeInodes);
   }
 
-  private static S5Superblock Superblock(Stream image) => S5Superblock.Read(image, S5Geometry.Parse(image, xenix: false), now: 0);
+  private static S5Superblock Superblock(Stream image) => S5Superblock.Read(image, S5Geometry.Parse(image, S5Family.SystemV), now: 0);
 }

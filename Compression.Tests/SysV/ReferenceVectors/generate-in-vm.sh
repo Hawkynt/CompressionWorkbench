@@ -6,7 +6,7 @@
 #   KV      its version
 #   generate-in-vm.sh <work folder> make <volume>...     volumes and manifests into <work folder>/img
 #   generate-in-vm.sh <work folder> check <image>...     what the kernel reads, before and after writing to it
-# Volumes: <r4|r2|xenix>-<block size>-<le|be>. There is no mkfs for them on Linux: make-empty.py writes the empty ones.
+# Volumes: <r4|r2|xenix|coh|v7>-<block size>-<le|be|pdp>. There is no mkfs for them on Linux: make-empty.py writes the empty ones.
 set -euo pipefail
 : "${KROOT:=/}" "${KV:=$(uname -r)}"; export KROOT KV HERE=$(dirname "$(realpath "$0")")
 WORK=$1; JOB=$2; shift 2; PATH=/usr/bin:/usr/sbin
@@ -35,9 +35,12 @@ while read -r m; do insmod /mod/$m || echo "GUEST FAILED: insmod $m"; done < /mo
 read -r line < /proc/cmdline; V=${line##*volume=}; V=${V%% *}
 dmesg -n 1  # messages of the kernel stay out of the lists; they are printed at the end
 x() { "$@" || echo "GUEST FAILED: $*"; }
-mnt() { x mount -t sysv -o "$1" /dev/vda /mnt; }
+TYPE=${line##*fstype=}; TYPE=${TYPE%% *}
+# The driver finds a Coherent volume by the superblock in block 1, and then reads and writes one in block 0.
+mnt() { [ $TYPE = coh ] && dd if=/dev/vda of=/dev/vda bs=512 skip=1 count=1 conv=notrunc,fsync 2>/dev/null; T=sysv; [ $TYPE = v7 ] && T=v7; x mount -t $T -o "$1" /dev/vda /mnt; }
+umnt() { x umount /mnt; [ $TYPE = coh ] && dd if=/dev/vda of=/dev/vda bs=512 seek=1 count=1 conv=notrunc,fsync 2>/dev/null; }
 manifest() { # one line per entry: SHA-256, "link", "node" or "dir"; size or target; path
-  x umount /mnt; mnt ro; echo "$1"
+  umnt; mnt ro; echo "$1"
   (cd /mnt; find . -type f -printf 'f %P\n' -o -type l -printf 'l %P\n' -o -type d -printf 'd %P\n' -o -printf 'n %P\n' | sort | while read -r t p; do
     case $t in
       f) echo "$(sha256sum "$p" | cut -d' ' -f1) $(stat -c %s "$p") $p";;
@@ -45,7 +48,7 @@ manifest() { # one line per entry: SHA-256, "link", "node" or "dir"; size or tar
       n) echo "node 0 $p";;
       d) [ -n "$p" ] && echo "dir 0 $p";;
     esac; done)
-  echo "END"; df -k /mnt | while read -r l; do echo "DF $l"; done; df -i /mnt | while read -r l; do echo "DF $l"; done; x umount /mnt
+  echo "END"; df -k /mnt | while read -r l; do echo "DF $l"; done; df -i /mnt | while read -r l; do echo "DF $l"; done; umnt
 }
 tree() {
   cd /mnt; mkdir folder folder/deep empty many; cp /files/words.txt folder; echo short > short.txt; : > empty.txt; cp /files/noise.bin .; cp /files/noise.bin gone.bin
@@ -77,7 +80,7 @@ chmod +x $R/init; (cd $R; find . | cpio -o -H newc --quiet) | gzip -1 > init.gz;
 fi
 vm() { # <name> <volume> <image>
   timeout 50 qemu-system-x86_64 -enable-kvm -cpu host -m 512M -smp 1 -kernel "$KROOT/boot/vmlinuz-$KV" -initrd init.gz \
-    -append "console=ttyS0 loglevel=5 panic=1 rdinit=/init volume=$2" -nographic -no-reboot -drive "file=$3,format=raw,if=virtio,cache=unsafe,file.locking=off" </dev/null | tr -d '\r' > $1.log || :
+    -append "console=ttyS0 loglevel=5 panic=1 rdinit=/init fstype=$(case $1 in *coh*) echo coh;; *v7*) echo v7;; *) echo sysv;; esac) volume=$2" -nographic -no-reboot -drive "file=$3,format=raw,if=virtio,cache=unsafe,file.locking=off" </dev/null | tr -d '\r' > $1.log || :
   grep -aq "GUEST DONE" $1.log || { echo "$1: did not finish, see $1.log"; return 1; }
   ! grep -a "GUEST FAILED\|ROOM\|KMSG.*\(sysv_\|oldfs\|SysV\|VFS:\|read-only\|EXT\)" $1.log | grep -v "VFS: \(Found\|Mounted\|Disk quotas\)" | sed "s/^/$1: /;s/KMSG \[[^]]*\] //" | sort | uniq -c | head -${LINES_MAX:-6} | grep . || return 1
 }

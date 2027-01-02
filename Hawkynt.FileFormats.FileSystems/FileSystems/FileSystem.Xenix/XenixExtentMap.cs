@@ -13,6 +13,6 @@ public static class XenixExtentMap {
   /// <summary>Enumerates the extents; none if the volume cannot be read.</summary>
   public static IEnumerable<DefragBlockInfo> Enumerate(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
-    return S5Operations.Layout(image, xenix: true);
+    return S5Operations.Layout(image, S5Family.Xenix);
   }
 }

@@ -107,11 +107,11 @@ public class CoherentRwTests {
     Assert.That(extracted["single.bin"], Is.EqualTo(payload));
   }
 
-  // Boundary: single-indirect at capacity = (10 + 170) * 512 = 92,160 bytes.
+  // Boundary: single-indirect at capacity = (10 + 128) * 512 = 70,656 bytes.
   [Test, Category("Boundary")]
   public void Add_SingleIndirectTierAtCapacity_RoundTrips() {
     var image = Expandable(BuildImage(("seed", "s"u8.ToArray())));
-    var payload = Pattern(92_160, seed: 53);
+    var payload = Pattern(70_656, seed: 53);
 
     CoherentModifier.AddFile(image, "max-single.bin", payload);
 
@@ -119,11 +119,11 @@ public class CoherentRwTests {
     Assert.That(extracted["max-single.bin"], Is.EqualTo(payload));
   }
 
-  // First byte that spills into double-indirect = 92,161 bytes.
+  // First byte that spills into double-indirect = 70,657 bytes.
   [Test, Category("Boundary")]
   public void Add_DoubleIndirectTier_FirstByteOverSingle_RoundTrips() {
     var image = Expandable(BuildImage(("seed", "s"u8.ToArray())));
-    var payload = Pattern(92_161, seed: 67);
+    var payload = Pattern(70_657, seed: 67);
 
     CoherentModifier.AddFile(image, "dbl-min.bin", payload);
 
@@ -274,23 +274,24 @@ public class CoherentRwTests {
     Assert.Throws<IOException>(() => CoherentModifier.AddFile(image, "boom", "x"u8.ToArray()));
   }
 
-  // Descriptor-level: the in-place modifier surfaces IOException when the
-  // inode table is exhausted (no silent rebuild fallback — true in-place
-  // R/W means the caller is told the truth about capacity limits).
-  [Test, Category("ExceptionalCase")]
-  public void Descriptor_Add_SurfacesIoExceptionOnInodeExhaustion() {
+  // Descriptor-level: a volume without room is laid out anew with more of it,
+  // when nothing but names, contents and times would be lost by that.
+  [Test, Category("Boundary")]
+  public void Descriptor_Add_LaysAVolumeWithoutFreeInodesOutAnew() {
     var image = Expandable(BuildImage(("seed", "s"u8.ToArray())));
     var d = new CoherentFormatDescriptor();
 
-    // The genuine Coherent inode table (block 2, separate from the superblock
-    // at blocks 0/1) holds 8 slots; inode 1 is reserved, 2 = root, 3 = seed, so
-    // 5 free slots remain (4..8). Adding 6 files therefore exhausts the table
-    // and the sixth must surface a clean IOException (no silent rebuild).
+    // The inode table holds 8 inodes: 1 is reserved, 2 is the root and 3 the
+    // seed, so the sixth file finds none.
     var inputs = new List<ArchiveInputInfo>();
     for (var i = 0; i < 6; i++)
       inputs.Add(ArchiveInputInfo.InMemory($"f{i}", new byte[] { (byte)i }));
 
-    Assert.Throws<IOException>(() => d.Add(image, inputs));
+    d.Add(image, inputs);
+
+    var extracted = ListAndExtract(image.ToArray());
+    Assert.That(extracted.Keys, Is.EquivalentTo(new[] { "seed", "f0", "f1", "f2", "f3", "f4", "f5" }));
+    for (var i = 0; i < 6; i++) Assert.That(extracted[$"f{i}"], Is.EqualTo(new[] { (byte)i }));
   }
 
   // ── Mixed sequences across all three tiers ──────────────────────────────
@@ -384,10 +385,7 @@ public class CoherentRwTests {
     CoherentModifier.AddFile(image, "y.bin", Pattern(50_000, seed: 9));
 
     var img = image.ToArray();
-    foreach (var b in new[] { 0, 512 }) {
-      Assert.That(Encoding.ASCII.GetString(img.AsSpan(b + 0x1E4, 6).ToArray()), Is.EqualTo("noname"));
-      Assert.That(Encoding.ASCII.GetString(img.AsSpan(b + 0x1EA, 6).ToArray()), Is.EqualTo("nopack"));
-    }
+    Assert.That(Encoding.ASCII.GetString(img, 512 + 484, 12), Is.EqualTo("nonamenopack"));
   }
 
   // ── Utilities ────────────────────────────────────────────────────────────

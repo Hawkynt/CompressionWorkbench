@@ -94,14 +94,14 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// <summary>
   /// Lists the entries in the supplied container.
   /// </summary>
-  public List<ArchiveEntryInfo> List(Stream stream, string? password) => S5Operations.List(stream, xenix: false);
+  public List<ArchiveEntryInfo> List(Stream stream, string? password) => S5Operations.List(stream, S5Family.SystemV);
 
   /// <summary>
   /// Extracts files, folders, links (as files that hold their target) and devices (as empty files).
   /// Every whole file is written before damage is reported.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files)
-    => S5Operations.Extract(stream, xenix: false, outputDir, files);
+    => S5Operations.Extract(stream, S5Family.SystemV, outputDir, files);
 
   /// <summary>
   /// Opens a file as a stream that ends where the file does. It is empty if there is no such file.
@@ -109,7 +109,7 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(entryName);
-    return S5Operations.OpenEntry(archive, xenix: false, entryName);
+    return S5Operations.OpenEntry(archive, S5Family.SystemV, entryName);
   }
 
   /// <summary>
@@ -138,12 +138,12 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows;
   /// it is laid out anew only when its inodes are used up and it has nothing that would be lost.
   /// </summary>
-  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) => S5Operations.Add(archive, xenix: false, inputs);
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) => S5Operations.Add(archive, S5Family.SystemV, inputs);
 
   /// <summary>
   /// Removes names where the volume lies. A file goes with its last name, a folder with all it holds.
   /// </summary>
-  public void Remove(Stream archive, string[] entryNames) => S5Operations.Remove(archive, xenix: false, entryNames);
+  public void Remove(Stream archive, string[] entryNames) => S5Operations.Remove(archive, S5Family.SystemV, entryNames);
 
   /// <summary>
   /// Performs the defragment operation.
@@ -155,10 +155,10 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// Moves the blocks of files where the volume lies, builds the free list anew, and keeps the
   /// result only if every file reads as before.
   /// </summary>
-  public void Defragment(Stream archive, DefragOptions options) => S5Operations.Defragment(archive, xenix: false, options);
+  public void Defragment(Stream archive, DefragOptions options) => S5Operations.Defragment(archive, S5Family.SystemV, options);
 
   /// <inheritdoc />
-  public void Shrink(Stream input, Stream output) => S5Operations.Shrink(this, xenix: false, input, output);
+  public void Shrink(Stream input, Stream output) => S5Operations.Shrink(this, S5Family.SystemV, input, output);
 
   /// <summary>
   /// A block pointer of zero names no block, so a run of zeros need not be
@@ -169,7 +169,7 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
 
   /// <inheritdoc />
   public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)
-    => S5Operations.Rebuild(source, target, xenix: false, options);
+    => S5Operations.Rebuild(source, target, S5Family.SystemV, options);
 
   /// <summary>
   /// Enumerates the extents.
@@ -181,5 +181,5 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// free inodes and names. Refused on damaged volumes.
   /// </summary>
   public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)
-    => S5Operations.Wipe(image, xenix: false, wipeClusterTips, wipeDeletedEntries);
+    => S5Operations.Wipe(image, S5Family.SystemV, wipeClusterTips, wipeDeletedEntries);
 }

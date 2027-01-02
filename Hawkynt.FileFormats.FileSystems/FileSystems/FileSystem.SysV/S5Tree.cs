@@ -26,7 +26,7 @@ internal sealed class S5Node(S5Inode inode) {
 internal sealed record S5Entry(string Path, S5Node Node);
 
 /// <summary>
-/// The files, folders and blocks of a System V or Xenix volume, checked against each other by the
+/// The files, folders and blocks of a volume, checked against each other by the
 /// rules in <c>docs/SYSV-ON-DISK.md</c>.
 /// </summary>
 internal sealed class S5Tree : IDisposable {
@@ -44,7 +44,7 @@ internal sealed class S5Tree : IDisposable {
   private readonly uint _freeBlocks;
 
   /// <exception cref="InvalidDataException">There is no volume, or nothing of it can be read.</exception>
-  public S5Tree(Stream image, bool xenix) {
+  public S5Tree(Stream image, S5Family family) {
     ArgumentNullException.ThrowIfNull(image);
     if (!image.CanSeek) {
       var copy = new MemoryStream();
@@ -52,7 +52,7 @@ internal sealed class S5Tree : IDisposable {
       image = copy;
     }
 
-    var g = this.Geometry = S5Geometry.Parse(image, xenix);
+    var g = this.Geometry = S5Geometry.Parse(image, family);
     this._image = new ImageAccessor(image);
     this.Damage = g.Damage;
     this._claimed = new BitArray((int)(g.BlockCount - g.FirstDataBlock));
@@ -78,7 +78,18 @@ internal sealed class S5Tree : IDisposable {
   /// <summary>Whether the free list names just the blocks nothing else has.</summary>
   public bool IsListExact { get; private set; }
 
+  /// <summary>Blocks that nothing has, whether the list knows them or not.</summary>
+  public uint UnusedBlocks { get; private set; }
+
   public IReadOnlyList<uint> FreeInodes => this._freeInodes;
+
+  /// <summary>The name of the volume in its superblock.</summary>
+  public string Label {
+    get {
+      var bytes = this._image.Read(this.Geometry.Start + this.Geometry.Fields.At + this.Geometry.Fields.Label, 6);
+      return System.Text.Encoding.Latin1.GetString(bytes).TrimEnd('\0', ' ');
+    }
+  }
 
   private S5Node Root => this._nodes[S5Geometry.RootInode];
 
@@ -233,7 +244,7 @@ internal sealed class S5Tree : IDisposable {
     if (depth > 0) {
       node.PointerBlocks.Add(block);
       var pointers = this._image.Read(g.OffsetOf(block), g.BlockSize);
-      for (var i = 0; i < pointers.Length; i += 4) this.Follow(node, g.Read32(pointers.AsSpan(i)), depth - 1, ref at, g.OffsetOf(block) + i, 4);
+      for (var i = 0; i < g.PointersPerBlock; ++i) this.Follow(node, g.ReadPointer(pointers.AsSpan(i * g.PointerSize)), depth - 1, ref at, g.OffsetOf(block) + i * g.PointerSize, g.PointerSize);
       return;
     }
 
@@ -276,7 +287,9 @@ internal sealed class S5Tree : IDisposable {
     var count = g.Read16(this._image.Read(at + f.FreeCount, 2));
     var numbers = this._image.Read(at + f.Free, f.FreeSlots * 4);
     while (true) {
-      if (count == 0 || count > f.FreeSlots) return false;
+      // Coherent ends the list with an empty part. The Seventh Edition has none in the superblock once all is taken.
+      if (count == 0) return g.Layout == S5Layout.Coherent || g.Layout == S5Layout.V7 && this._chunks.Count == 0;
+      if (count > f.FreeSlots) return false;
       for (var i = 0; i < count; ++i) {
         var block = g.Read32(numbers.AsSpan(i * 4));
         if (i == 0 && block == 0) continue;
@@ -303,17 +316,21 @@ internal sealed class S5Tree : IDisposable {
       if (!this._claimed[i] && !this._listed[i]) ++lost;
       if (this._claimed[i] && this._listed[i]) both.Add(this.Geometry.FirstDataBlock + (uint)i);
     }
-    this.IsListExact = this.IsListSound && lost == 0 && both.Count == 0 && unused == this._freeBlocks;
+    this.UnusedBlocks = (uint)unused;
+    var isCounted = this.Geometry.CountsFreeBlocks && unused == this._freeBlocks;
+    this.IsListExact = this.IsListSound && lost == 0 && both.Count == 0 && (isCounted || !this.Geometry.CountsFreeBlocks);
 
     // Blocks the superblock counts as free are not lost, even where the list does not lead to them.
-    var mayMissBlocks = !this.Geometry.IsLegacy && this.Geometry.ReadOnly == null && lost > 0 && unused != this._freeBlocks;
+    var mayMissBlocks = !this.Geometry.IsLegacy && this.Geometry.ReadOnly == null && lost > 0 && !isCounted && (this.IsListSound || this.Geometry.CountsFreeBlocks);
     var folderIsDamaged = this._nodes.Values.Any(n => n is { IsFolder: true, Problem: not null });
     foreach (var node in this._nodes.Values) {
       if (this._contested.Count > 0 && FirstBlockIn(node, this._contested) is { } twice) node.Problem ??= $"block {twice} is named twice";
       if (this.IsListSound && both.Count > 0 && FirstBlockIn(node, both) is { } free) node.Problem ??= $"its block {free} is listed as free";
       if (mayMissBlocks && node.HasGaps) node.Problem ??= "one of its gaps may be a lost block";
       // Names in a folder that cannot be read are missing here, which is no fault of the file.
-      if (node.Names > node.Inode.Names || (node.Names < node.Inode.Names && !folderIsDamaged)) node.Problem ??= $"it has {node.Names} names, but its inode says {node.Inode.Names}";
+      // The root of a Coherent volume counts once more than it has names; mkfs does that, and fsck wants it.
+      if (this.Geometry.Layout == S5Layout.Coherent && node == this.Root && node.Names + 1 == node.Inode.Names) continue;
+      if (this.Geometry.CountsNames && (node.Names > node.Inode.Names || (node.Names < node.Inode.Names && !folderIsDamaged))) node.Problem ??= $"it has {node.Names} names, but its inode says {node.Inode.Names}";
     }
 
     if (this.Root.Problem is { } root) this.Report($"the root folder: {root}");

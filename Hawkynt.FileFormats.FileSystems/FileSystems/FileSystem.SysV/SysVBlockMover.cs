@@ -12,7 +12,7 @@ namespace FileSystem.SysV;
 /// after <see cref="Finish"/>.
 /// </remarks>
 public sealed class SysVBlockMover : IFilesystemBlockMover {
-  private readonly S5Mover _blocks = new(xenix: false);
+  private readonly S5Mover _blocks = new(S5Family.SystemV);
 
   /// <summary>Reads which pointer names which block.</summary>
   public void Init(Stream image) => this._blocks.Init(image);

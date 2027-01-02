@@ -97,7 +97,7 @@ public class CoherentPlannedDefragTests {
 
     image.Position = 0;
     var indirect = new CoherentFormatDescriptor().EnumerateExtents(image)
-      .Where(e => e.FileName == "Coherent indirect block")
+      .Where(e => e.FileName?.StartsWith("indirect:", StringComparison.Ordinal) == true)
       .ToList();
     Assert.That(indirect, Is.Not.Empty, "the probe volume must have indirect blocks to protect");
 

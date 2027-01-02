@@ -5,10 +5,10 @@ using FileSystem.MinixFs;
 
 namespace FileSystem.SysV;
 
-/// <summary>Lays out a new System V or Xenix volume with blocks of 1024 bytes.</summary>
+/// <summary>Lays out a new volume, with blocks of 1024 bytes, or 512 where the system knows no others.</summary>
 internal sealed class S5Writer(S5Layout layout) {
-  private const int BlockSize = 1024;
-  private const int PointersPerBlock = BlockSize / 4;
+  private int BlockSize { get; } = layout is S5Layout.Coherent or S5Layout.V7 ? 512 : 1024;
+  private int PointersPerBlock => this.BlockSize / 4;
 
   /// <summary>Blocks left for additions.</summary>
   private const int SpareBlocks = 49;
@@ -17,13 +17,14 @@ internal sealed class S5Writer(S5Layout layout) {
     public uint Inode;
     public bool IsFolder;
     public byte[] Data = [];
+    public uint Time;
     public int Names = 1;
     public Node? Parent;
     public readonly List<KeyValuePair<string, Node>> Children = [];
     public readonly Dictionary<string, Node> Index = new(StringComparer.Ordinal);
   }
 
-  private readonly List<(string Name, byte[] Data)> _files = [];
+  private readonly List<(string Name, byte[] Data, uint Time)> _files = [];
 
   public string Label { get; set; } = "";
 
@@ -33,10 +34,11 @@ internal sealed class S5Writer(S5Layout layout) {
   /// <summary>Whether files of the same content are stored once, under several names.</summary>
   public bool DeduplicateWithLinks { get; init; }
 
-  public void AddFile(string path, byte[] data) => this._files.Add((path, data));
+  /// <param name="time">When the file was changed, or 0 for now.</param>
+  public void AddFile(string path, byte[] data, uint time = 0) => this._files.Add((path, data, time));
 
   public void WriteTo(Stream output) {
-    var name = layout == S5Layout.Xenix ? "Xenix" : "SysV";
+    var name = this.Shape(0, 0).Name;
     var (folders, files) = this.BuildTree(name);
 
     // Folders first, then files: the root is inode 2, and 1 belongs to bad blocks.
@@ -57,24 +59,24 @@ internal sealed class S5Writer(S5Layout layout) {
     }
     if (next - 1 > ushort.MaxValue) throw new InvalidOperationException($"{name}: a volume holds at most {ushort.MaxValue - 1:N0} files and folders.");
 
-    const int inodesPerBlock = BlockSize / S5Geometry.InodeSize;
+    var inodesPerBlock = (uint)this.BlockSize / S5Geometry.InodeSize;
     var firstDataBlock = S5Geometry.FirstInodeBlock + (next - 1 + inodesPerBlock - 1) / inodesPerBlock;
     var nodes = folders.Concat(stored).ToList();
-    var geometry = Shape(firstDataBlock, firstDataBlock + 1);
+    var geometry = this.Shape(firstDataBlock, firstDataBlock + 1);
     foreach (var folder in folders) folder.Data = Records(folder, geometry);
 
     // What the files take is counted by laying them out with nowhere to write to.
     var end = firstDataBlock;
     foreach (var node in nodes) this.Place(node, null, geometry, ref end);
-    geometry = Shape(firstDataBlock, end + SpareBlocks);
+    geometry = this.Shape(firstDataBlock, end + SpareBlocks);
     if (geometry.End > Array.MaxLength || geometry.BlockCount > S5Geometry.MaxBlocks) throw new InvalidOperationException($"{name}: the files are too large for a volume.");
 
     var bytes = new byte[geometry.End];
     var now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     var block = firstDataBlock;
     foreach (var node in nodes) {
-      var inode = S5Inode.Create(node.Inode, geometry, (ushort)(node.IsFolder ? 0x41ED : 0x81A4), now);
-      inode.Names = checked((ushort)(node.IsFolder ? 2 + node.Children.Count(c => c.Value.IsFolder) : node.Names));
+      var inode = S5Inode.Create(node.Inode, geometry, (ushort)(node.IsFolder ? 0x41ED : 0x81A4), node.Time == 0 ? now : node.Time);
+      inode.Names = checked((ushort)(node.IsFolder ? (layout == S5Layout.Coherent && node.Parent == null ? 3 : 2) + node.Children.Count(c => c.Value.IsFolder) : node.Names));
       inode.Size = (uint)node.Data.Length;
       var slots = this.Place(node, bytes, geometry, ref block);
       for (var i = 0; i < slots.Length; ++i) inode.SetPointer(i, slots[i]);
@@ -82,7 +84,7 @@ internal sealed class S5Writer(S5Layout layout) {
     }
 
     using var image = new MemoryStream(bytes);
-    var superblock = S5Superblock.Create(image, geometry, this.Label.Length == 0 ? [] : S5Geometry.LabelBytes(this.Label), now);
+    var superblock = S5Superblock.Create(image, geometry, layout == S5Layout.Coherent ? S5Geometry.CoherentLabel : this.Label.Length == 0 ? [] : S5Geometry.LabelBytes(this.Label), now);
     superblock.Rebuild(b => b >= end);
     superblock.ListInodes([.. Enumerable.Range((int)next, (int)(geometry.InodeCount + 1 - next)).Select(i => (uint)i)]);
     superblock.Write();
@@ -90,13 +92,13 @@ internal sealed class S5Writer(S5Layout layout) {
   }
 
   private S5Geometry Shape(uint firstDataBlock, long blocks) => new() {
-    Layout = layout, IsBigEndian = false, Start = 0, BlockSize = BlockSize, FirstDataBlock = firstDataBlock, BlockCount = blocks,
+    Layout = layout, Order = layout is S5Layout.Coherent or S5Layout.V7 ? S5Order.Pdp : S5Order.Little, Start = 0, BlockSize = this.BlockSize, FirstDataBlock = firstDataBlock, BlockCount = blocks,
   };
 
   private (List<Node> Folders, List<Node> Files) BuildTree(string format) {
     var root = new Node { IsFolder = true };
     var (folders, files) = (new List<Node> { root }, new List<Node>());
-    foreach (var (path, data) in this._files) {
+    foreach (var (path, data, time) in this._files) {
       var parts = MinixName.Split(path, S5Geometry.NameLength);
       if (parts.Count == 0) continue;
       var folder = root;
@@ -106,7 +108,7 @@ internal sealed class S5Writer(S5Layout layout) {
         folder = inner;
       }
       if (folder.Index.ContainsKey(parts[^1])) throw new InvalidOperationException($"{format}: duplicate entry '{path}': names have at most {S5Geometry.NameLength} bytes.");
-      files.Add(AddChild(folder, parts[^1], new Node { Data = data }));
+      files.Add(AddChild(folder, parts[^1], new Node { Data = data, Time = time }));
     }
     return (folders, files);
   }
@@ -135,9 +137,9 @@ internal sealed class S5Writer(S5Layout layout) {
   /// <summary>Gives a file its blocks, and returns the pointers of its inode. Without an image the blocks are only counted.</summary>
   private uint[] Place(Node node, byte[]? image, S5Geometry geometry, ref uint next) {
     var data = node.Data;
-    var blocks = new uint[(data.Length + BlockSize - 1) / BlockSize];
+    var blocks = new uint[(data.Length + this.BlockSize - 1) / this.BlockSize];
     for (var i = 0; i < blocks.Length; ++i) {
-      var content = data.AsSpan(i * BlockSize, Math.Min(BlockSize, data.Length - i * BlockSize));
+      var content = data.AsSpan(i * this.BlockSize, Math.Min(this.BlockSize, data.Length - i * this.BlockSize));
       if (this.MakeSparse && !node.IsFolder && !content.ContainsAnyExcept((byte)0)) continue;
       blocks[i] = next++;
       if (image != null) content.CopyTo(image.AsSpan((int)geometry.OffsetOf(blocks[i])));
@@ -146,13 +148,13 @@ internal sealed class S5Writer(S5Layout layout) {
     var slots = new uint[S5Geometry.PointerSlots];
     blocks.AsSpan(0, Math.Min(blocks.Length, S5Geometry.DirectBlocks)).CopyTo(slots);
     var at = S5Geometry.DirectBlocks;
-    for (var depth = 1; depth <= 3 && at < blocks.Length; ++depth) slots[S5Geometry.DirectBlocks + depth - 1] = PlacePointers(blocks, ref at, depth, image, geometry, ref next);
+    for (var depth = 1; depth <= 3 && at < blocks.Length; ++depth) slots[S5Geometry.DirectBlocks + depth - 1] = this.PlacePointers(blocks, ref at, depth, image, geometry, ref next);
     return slots;
   }
 
-  private static uint PlacePointers(uint[] blocks, ref int at, int depth, byte[]? image, S5Geometry geometry, ref uint next) {
+  private uint PlacePointers(uint[] blocks, ref int at, int depth, byte[]? image, S5Geometry geometry, ref uint next) {
     var reach = 1L;
-    for (var i = 0; i < depth; ++i) reach *= PointersPerBlock;
+    for (var i = 0; i < depth; ++i) reach *= this.PointersPerBlock;
     var end = (int)Math.Min(blocks.Length, at + reach);
     // A block of pointers that would name nothing is left out as well.
     if (!blocks.AsSpan(at, end - at).ContainsAnyExcept(0u)) {
@@ -161,8 +163,8 @@ internal sealed class S5Writer(S5Layout layout) {
     }
 
     var own = next++;
-    for (var i = 0; i < PointersPerBlock && at < end; ++i) {
-      var pointer = depth == 1 ? blocks[at++] : PlacePointers(blocks, ref at, depth - 1, image, geometry, ref next);
+    for (var i = 0; i < this.PointersPerBlock && at < end; ++i) {
+      var pointer = depth == 1 ? blocks[at++] : this.PlacePointers(blocks, ref at, depth - 1, image, geometry, ref next);
       if (image != null) geometry.Write32(image.AsSpan((int)geometry.OffsetOf(own) + i * 4), pointer);
     }
     return own;

@@ -11,14 +11,14 @@ public static class XenixModifier {
   public static void AddFile(Stream image, string name, byte[] data) {
     ArgumentNullException.ThrowIfNull(name);
     ArgumentNullException.ThrowIfNull(data);
-    S5Editor.Edit(image, xenix: true, editor => editor.Add(name, data), grows: true);
+    S5Editor.Edit(image, S5Family.Xenix, editor => editor.Add(name, data), grows: true);
   }
 
   /// <summary>Removes a file. Returns false if there is none.</summary>
   /// <param name="wipeData">Kept for callers of earlier versions: the blocks are always cleared.</param>
   public static bool RemoveFile(Stream image, string name, bool wipeData = true) {
     ArgumentNullException.ThrowIfNull(name);
-    return S5Editor.Edit(image, xenix: true, editor => editor.IsFolder(name)
+    return S5Editor.Edit(image, S5Family.Xenix, editor => editor.IsFolder(name)
       ? throw new InvalidOperationException($"Xenix: '{name}' is a folder.")
       : editor.Remove(name));
   }

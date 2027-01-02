@@ -105,10 +105,10 @@ public class CoherentInPlaceModifyTests {
     CoherentInPlaceModifier.Add(image, [ArchiveInputInfo.InMemory("x.txt", "hello"u8.ToArray())]);
 
     var after = image.ToArray();
-    // No numeric magic in Coherent: the s_fname "noname" string (offset 484) and s_isize (offset 0) must survive.
-    Assert.That(Encoding.ASCII.GetString(after, 484, 6), Is.EqualTo("noname"));
-    Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(after.AsSpan(0, 2)),
-      Is.EqualTo(BinaryPrimitives.ReadUInt16LittleEndian(before.AsSpan(0, 2))),
+    // No numeric magic in Coherent: the s_fname "noname" string (offset 996) and s_isize (offset 512) must survive.
+    Assert.That(Encoding.ASCII.GetString(after, 996, 6), Is.EqualTo("noname"));
+    Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(after.AsSpan(512, 2)),
+      Is.EqualTo(BinaryPrimitives.ReadUInt16LittleEndian(before.AsSpan(512, 2))),
       "s_isize must not change when Add only grows the data area");
   }
 
@@ -140,9 +140,9 @@ public class CoherentInPlaceModifyTests {
     // The superblock magic + isize fields are at fixed offsets and must
     // survive untouched.
     var after = image.ToArray();
-    Assert.That(Encoding.ASCII.GetString(after, 484, 6), Is.EqualTo("noname"));
-    Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(after.AsSpan(0, 2)),
-      Is.EqualTo(BinaryPrimitives.ReadUInt16LittleEndian(before.AsSpan(0, 2))));
+    Assert.That(Encoding.ASCII.GetString(after, 996, 6), Is.EqualTo("noname"));
+    Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(after.AsSpan(512, 2)),
+      Is.EqualTo(BinaryPrimitives.ReadUInt16LittleEndian(before.AsSpan(512, 2))));
 
     // The keep.bin payload block (identified by its first 32 bytes in BEFORE)
     // is at a fixed block index and must be byte-identical AFTER.
@@ -219,7 +219,7 @@ public class CoherentInPlaceModifyTests {
       Is.EqualTo(before.AsSpan(blockOff, 512).ToArray()));
 
     // Superblock magic + isize untouched.
-    Assert.That(Encoding.ASCII.GetString(after, 484, 6), Is.EqualTo("noname"));
+    Assert.That(Encoding.ASCII.GetString(after, 996, 6), Is.EqualTo("noname"));
   }
 
   [Test, Category("HappyPath")]
@@ -265,14 +265,14 @@ public class CoherentInPlaceModifyTests {
     Assert.That(extracted["doc.bin"], Is.EqualTo(newPayload));
   }
 
-  // Equivalence class: Replace of a missing name falls through to Add — the
-  // file appears with the supplied bytes, return value flags "not in place".
+  // Equivalence class: Replace of a missing name adds it — the file appears with
+  // the supplied bytes, and the return value says that there was none before.
   [Test, Category("ExceptionalCase")]
   public void Replace_MissingEntry_FallsBackToAdd() {
     var image = BuildImage(("keep.bin", Pattern(512, seed: 73)));
 
-    var inPlace = CoherentInPlaceModifier.Replace(image, "new.bin", Pattern(256, seed: 79));
-    Assert.That(inPlace, Is.False);
+    var existed = CoherentInPlaceModifier.Replace(image, "new.bin", Pattern(256, seed: 79));
+    Assert.That(existed, Is.False);
 
     var extracted = ListAndExtract(image.ToArray());
     Assert.That(extracted.Keys, Is.EquivalentTo(new[] { "keep.bin", "new.bin" }));
@@ -280,15 +280,13 @@ public class CoherentInPlaceModifyTests {
   }
 
   // Replace where the new payload is BIGGER than the inode's current zone
-  // footprint forces the realloc fall-back. Round-trip must still succeed.
-  [Test, Category("ExceptionalCase")]
-  public void Replace_LargerThanZones_FallsBackToReallocAndStillRoundTrips() {
+  // footprint takes more blocks. Round-trip must still succeed.
+  [Test, Category("Boundary")]
+  public void Replace_LargerThanZones_TakesMoreBlocksAndStillRoundTrips() {
     var image = BuildImage(("doc.bin", Pattern(1024, seed: 83))); // 2 blocks direct
     var bigger = Pattern(8 * 1024, seed: 89);                     // 16 blocks → won't fit existing 2
 
-    var inPlace = CoherentInPlaceModifier.Replace(image, "doc.bin", bigger);
-    Assert.That(inPlace, Is.False,
-      "Replace must surface the realloc fall-back when the new payload won't fit");
+    Assert.That(CoherentInPlaceModifier.Replace(image, "doc.bin", bigger), Is.True);
 
     var extracted = ListAndExtract(image.ToArray());
     Assert.That(extracted["doc.bin"], Is.EqualTo(bigger));
@@ -328,7 +326,7 @@ public class CoherentInPlaceModifyTests {
 
     // 4) Magic survived all three operations
     var img = image.ToArray();
-    Assert.That(Encoding.ASCII.GetString(img, 484, 6), Is.EqualTo("noname"));
+    Assert.That(Encoding.ASCII.GetString(img, 996, 6), Is.EqualTo("noname"));
   }
 
   // ── Validation: bad magic ────────────────────────────────────────────────
@@ -336,7 +334,7 @@ public class CoherentInPlaceModifyTests {
   [Test, Category("ExceptionalCase")]
   public void Add_OnImageWithBadMagic_Throws() {
     var ms = new MemoryStream();
-    ms.SetLength(4096); // empty buffer — s_fname at offset 484 is zero, not "noname"
+    ms.SetLength(4096); // empty buffer — no size, no root folder
     Assert.Throws<InvalidDataException>(() =>
       CoherentInPlaceModifier.Add(ms, [ArchiveInputInfo.InMemory("x", "y"u8.ToArray())]));
   }

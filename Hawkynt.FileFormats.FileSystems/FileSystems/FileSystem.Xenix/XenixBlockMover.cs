@@ -13,7 +13,7 @@ namespace FileSystem.Xenix;
 /// after <see cref="Finish"/>.
 /// </remarks>
 public sealed class XenixBlockMover : IFilesystemBlockMover {
-  private readonly S5Mover _blocks = new(xenix: true);
+  private readonly S5Mover _blocks = new(S5Family.Xenix);
 
   /// <summary>Reads which pointer names which block.</summary>
   public void Init(Stream image) => this._blocks.Init(image);
