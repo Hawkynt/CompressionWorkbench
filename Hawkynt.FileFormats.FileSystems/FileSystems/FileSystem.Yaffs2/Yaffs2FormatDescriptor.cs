@@ -160,9 +160,7 @@ public sealed class Yaffs2FormatDescriptor
 
     using var _ = image;
     if (files == null || files.Length == 0 || MatchesFilter("FULL.yaffs2", files)) {
-      var full = Path.Combine(outputDir, "FULL.yaffs2");
-      Directory.CreateDirectory(Path.GetDirectoryName(full) ?? outputDir);
-      using var raw = File.Create(full);
+      using var raw = CreateEntryFile(outputDir, "FULL.yaffs2");
       image.CopyTo(0, raw, image.Length);
     }
 

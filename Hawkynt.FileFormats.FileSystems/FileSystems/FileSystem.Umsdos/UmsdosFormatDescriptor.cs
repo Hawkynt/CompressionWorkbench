@@ -45,7 +45,7 @@ public sealed class UmsdosFormatDescriptor : IFormatDescriptor, IArchiveFormatOp
     using var r = new UmsdosReader(stream);
     foreach (var e in r.Entries) {
       if (files != null && files.Length > 0 && !MatchesFilter(e.Name, files)) continue;
-      if (e.IsDirectory) Directory.CreateDirectory(Path.Combine(outputDir, e.Name));
+      if (e.IsDirectory) CreateEntryDirectory(outputDir, e.Name);
       else WriteFile(outputDir, e.Name, r.Extract(e));
     }
   }

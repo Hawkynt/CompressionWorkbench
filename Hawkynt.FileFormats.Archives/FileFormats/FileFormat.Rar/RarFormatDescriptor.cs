@@ -132,7 +132,7 @@ public sealed class RarFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
       if (files != null && !MatchesFilter(e.Name, files)) continue;
       if (e.StreamName != null && files == null) continue;
       if (e.IsSymlink) continue;
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, e.Name)); continue; }
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, e.Name); continue; }
       string? path = null;
       try {
         using (var target = CreateEntryFile(outputDir, e.Name)) {

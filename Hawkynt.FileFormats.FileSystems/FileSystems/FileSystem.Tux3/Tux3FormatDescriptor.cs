@@ -183,9 +183,7 @@ public sealed class Tux3FormatDescriptor :
       if (entry.IsDirectory) continue;
       if (files is { Length: > 0 } && !MatchesFilter(entry.Name, files)) continue;
 
-      var target = Path.Combine(outputDir, entry.Name.Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-      using var output = File.Create(target);
+      using var output = CreateEntryFile(outputDir, entry.Name);
       reader.ExtractTo(entry, output);
     }
   }

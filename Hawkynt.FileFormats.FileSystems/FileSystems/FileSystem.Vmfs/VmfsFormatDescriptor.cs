@@ -47,10 +47,8 @@ public sealed class VmfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     using var r = new VmfsReader(stream);
     foreach (var e in r.Entries) {
       if (files != null && files.Length > 0 && !MatchesFilter(e.Name, files)) continue;
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, e.Name)); continue; }
-      var path = Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-      using var output = File.Create(path);
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, e.Name); continue; }
+      using var output = CreateEntryFile(outputDir, e.Name);
       r.ExtractTo(e, output);
     }
   }

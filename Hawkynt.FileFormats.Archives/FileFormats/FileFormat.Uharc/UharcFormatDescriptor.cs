@@ -107,7 +107,7 @@ public sealed class UharcFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
       if (files != null && !MatchesFilter(e.FileName, files))
         continue;
       if (e.IsDirectory)
-        Directory.CreateDirectory(Path.Combine(outputDir, e.FileName));
+        CreateEntryDirectory(outputDir, e.FileName);
       else
         WriteFile(outputDir, e.FileName, reader.Extract(e));
     }

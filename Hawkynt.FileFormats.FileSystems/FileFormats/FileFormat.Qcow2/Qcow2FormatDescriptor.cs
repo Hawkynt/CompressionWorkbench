@@ -145,9 +145,7 @@ public sealed class Qcow2FormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
       if (files is { Length: > 0 } && !MatchesFilter(name, files)) continue;
       stream.Position = 0;
       using var guest = Qcow2Stream.OpenSnapshotAt(stream, index, password);
-      var target = Path.Combine(outputDir, name.Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-      using var output = File.Create(target);
+      using var output = CreateEntryFile(outputDir, name);
       guest.CopyTo(output);
     }
   }

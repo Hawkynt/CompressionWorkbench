@@ -128,7 +128,7 @@ public sealed class NwfsFormatDescriptor
     foreach (var item in volume.List()) {
       if (item.IsDirectory) {
         if (files is not { Length: > 0 } || MatchesFilter(item.Path, files))
-          Directory.CreateDirectory(Path.Combine(outputDir, item.Path.Replace('/', Path.DirectorySeparatorChar)));
+          CreateEntryDirectory(outputDir, item.Path);
         continue;
       }
       WriteIfMatch(outputDir, item.Path, volume.Read(item), files);

@@ -46,7 +46,7 @@ public abstract class BgaFormatDescriptorBase : IFormatDescriptor, IArchiveForma
     var data = ReadAll(stream);
     foreach (var e in BgaArchive.Read(data, out _)) {
       if (files != null && !MatchesFilter(e.FileName, files)) continue;
-      if (e.IsDirectory) Directory.CreateDirectory(Path.Combine(outputDir, e.FileName));
+      if (e.IsDirectory) CreateEntryDirectory(outputDir, e.FileName);
       else WriteFile(outputDir, e.FileName, BgaArchive.Extract(data, e));
     }
   }

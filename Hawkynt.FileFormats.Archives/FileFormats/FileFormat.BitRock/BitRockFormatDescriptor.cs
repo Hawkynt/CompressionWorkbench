@@ -138,7 +138,7 @@ public sealed class BitRockFormatDescriptor : IFormatDescriptor, IArchiveFormatO
       using var content = File.OpenRead(tmp);
       foreach (var component in BitRockContentScanner.ScanMembers(content)) {
         var root = PayloadPrefix + component.Name;
-        var componentDir = Path.Combine(outputDir, root.Replace('/', Path.DirectorySeparatorChar));
+        var componentDir = EntryPath(outputDir, root);
         BitRockContentScanner.ExtractComponentToDisk(content, component, componentDir,
           files == null ? null : path => MatchesFilter(root + "/" + path, files));
       }

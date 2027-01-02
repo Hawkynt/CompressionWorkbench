@@ -170,7 +170,7 @@ public sealed class MsixFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     foreach (var entry in r.Entries) {
       if (files != null && !MatchesFilter(entry.FileName, files)) continue;
       if (entry.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, entry.FileName));
+        CreateEntryDirectory(outputDir, entry.FileName);
         continue;
       }
       WriteFile(outputDir, entry.FileName, r.ExtractEntry(entry));

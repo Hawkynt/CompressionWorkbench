@@ -165,7 +165,7 @@ public abstract class ZipContainerFormatDescriptor
     var r = new FileFormat.Zip.ZipReader(this.PrepareRead(stream), password: password);
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.FileName, files)) continue;
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, e.FileName)); continue; }
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, e.FileName); continue; }
       WriteFile(outputDir, e.FileName, r.ExtractEntry(e));
     }
   }

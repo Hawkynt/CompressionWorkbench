@@ -113,7 +113,7 @@ public sealed class EggFormatDescriptor :
       if (files != null && !MatchesFilter(e.Name, files))
         continue;
       if (e.IsDirectory) {
-        CreateSafeDirectory(outputDir, e.Name);
+        CreateEntryDirectory(outputDir, e.Name);
         continue;
       }
       WriteFile(outputDir, e.Name, r.Extract(e, password));
@@ -227,14 +227,5 @@ public sealed class EggFormatDescriptor :
       <= 8 => DeflateCompressionLevel.Default,
       _ => DeflateCompressionLevel.Best,
     };
-  }
-
-  private static void CreateSafeDirectory(string baseDir, string entryName) {
-    var safeName = entryName.Replace('\\', '/').TrimStart('/');
-    if (safeName.Contains("..", StringComparison.Ordinal))
-      safeName = Path.GetFileName(safeName);
-    if (safeName.Length == 0)
-      return;
-    Directory.CreateDirectory(Path.Combine(baseDir, safeName));
   }
 }

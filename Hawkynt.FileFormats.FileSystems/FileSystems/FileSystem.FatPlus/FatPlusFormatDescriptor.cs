@@ -152,12 +152,7 @@ public sealed class FatPlusFormatDescriptor : IFormatDescriptor, IArchiveFormatO
 
       // Streaming path: handles files larger than 2 GiB which would otherwise
       // overflow a byte[].
-      var safeName = e.Name.Replace('\\', '/').TrimStart('/');
-      if (safeName.Contains("..")) safeName = Path.GetFileName(safeName);
-      var fullPath = Path.Combine(outputDir, safeName);
-      var dir = Path.GetDirectoryName(fullPath);
-      if (dir != null) Directory.CreateDirectory(dir);
-      using var fs = File.Create(fullPath);
+      using var fs = CreateEntryFile(outputDir, e.Name);
       r.ExtractTo(e, fs);
     }
   }

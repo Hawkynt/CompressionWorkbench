@@ -104,7 +104,7 @@ public sealed class CompactProFormatDescriptor : IFormatDescriptor, IHeaderConfi
     foreach (var (name, entry, resource) in Items(r)) {
       if (files != null && !MatchesFilter(name, files)) continue;
       if (entry.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, name));
+        CreateEntryDirectory(outputDir, name);
         continue;
       }
       var (data, rsrc) = r.ExtractForks(entry, password);

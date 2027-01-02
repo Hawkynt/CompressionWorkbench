@@ -106,7 +106,7 @@ public sealed class DiskDoublerFormatDescriptor : IFormatDescriptor, IArchiveFor
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.Name, files)) continue;
       if (e.IsDirectory)
-        Directory.CreateDirectory(Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar)));
+        CreateEntryDirectory(outputDir, e.Name);
       else
         WriteFile(outputDir, e.Name, r.Extract(e));
     }

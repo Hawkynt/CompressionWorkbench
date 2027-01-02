@@ -273,7 +273,8 @@ public sealed class YourFormatArchiveOps : IArchiveFormatOperations {
 
   /// <inheritdoc />
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    // Extract entries to outputDir
+    // Extract entries to outputDir: paths from FormatHelpers.CreateEntryFile / CreateEntryDirectory,
+    // never Path.Combine(outputDir, name), which a name such as ../x or /x leaves
   }
 
   /// <inheritdoc />

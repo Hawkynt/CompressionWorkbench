@@ -192,9 +192,7 @@ public static class PartitionedDiskLister {
 
     // Unrecognised FS or read failure — dump the partition bytes raw, under the same
     // "{prefix}.raw" name List reports, so extracting a listed entry finds its file.
-    var rawPath = Path.Combine(outputDir, prefix.Replace('/', Path.DirectorySeparatorChar) + ".raw");
-    Directory.CreateDirectory(Path.GetDirectoryName(rawPath)!);
-    using var raw = File.Create(rawPath);
+    using var raw = FormatHelpers.CreateEntryFile(outputDir, prefix + ".raw");
     window.Position = 0;
     window.CopyTo(raw);
   }

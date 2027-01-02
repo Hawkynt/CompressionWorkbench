@@ -115,7 +115,7 @@ public sealed class CxfsFormatDescriptor :
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.Name, files)) continue;
       if (e.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, e.Name.Replace('\\', '/').TrimStart('/')));
+        CreateEntryDirectory(outputDir, e.Name);
         continue;
       }
       byte[] data;
