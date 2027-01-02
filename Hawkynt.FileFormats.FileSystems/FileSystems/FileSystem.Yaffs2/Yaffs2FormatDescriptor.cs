@@ -184,10 +184,7 @@ public sealed class Yaffs2FormatDescriptor
       if (string.IsNullOrEmpty(path)) continue;
 
       if (files != null && files.Length > 0 && !MatchesFilter("files/" + path, files)) continue;
-      var target = Path.Combine(outputDir,
-        ("files/" + path).Replace('/', Path.DirectorySeparatorChar));
-      Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-      using var output = File.Create(target);
+      using var output = CreateEntryFile(outputDir, "files/" + path);
       CopyChunks(image, chunks, obj.Size, output);
     }
   }

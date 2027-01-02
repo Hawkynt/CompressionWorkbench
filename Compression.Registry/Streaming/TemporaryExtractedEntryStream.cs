@@ -34,7 +34,8 @@ internal sealed class TemporaryExtractedEntryStream : Stream {
       if (archive.CanSeek) archive.Position = 0;
       operations.Extract(archive, tempDir, password, [entryName]);
 
-      var wanted = Normalize(entryName);
+      // The name on disk, which is not the entry's where the host cannot hold that one.
+      var wanted = Normalize(Path.GetRelativePath(tempDir, FormatHelpers.EntryPath(tempDir, entryName)));
       string? path = null;
       foreach (var candidate in Directory.EnumerateFiles(tempDir, "*", SearchOption.AllDirectories)) {
         var relative = Normalize(Path.GetRelativePath(tempDir, candidate));

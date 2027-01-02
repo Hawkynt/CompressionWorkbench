@@ -494,7 +494,7 @@ public sealed class Aff4FormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     // ZIP member names may contain URL-encoded colons (aff4%3A...) which are
     // illegal on some filesystems; leave them as-is — the platform handles them.
     var root = Path.GetFullPath(baseDir);
-    var destination = Path.GetFullPath(Path.Combine(root, safeName));
+    var destination = Path.GetFullPath(EntryPath(root, safeName));
     var rootPrefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
     if (!destination.StartsWith(rootPrefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
       destination = Path.Combine(root, "_");

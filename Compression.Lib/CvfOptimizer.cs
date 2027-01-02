@@ -156,7 +156,7 @@ public static class CvfOptimizer {
 
       foreach (var e in entries) {
         if (e.IsDirectory) continue;
-        var diskPath = Path.Combine(tmpDir, NormalizePath(e.Name));
+        var diskPath = FormatHelpers.EntryPath(tmpDir, e.Name);
         if (!File.Exists(diskPath)) continue;
         var bytes = File.ReadAllBytes(diskPath);
         inputs.Add(ArchiveInputInfo.InMemory(e.Name, bytes));
@@ -167,9 +167,6 @@ public static class CvfOptimizer {
 
     return inputs;
   }
-
-  private static string NormalizePath(string name)
-    => name.Replace('\\', '/').TrimStart('/');
 
   private static (int Stored, int Compressed) CountClusterFlags(
       byte[] image, IFormatDescriptor descriptor) {

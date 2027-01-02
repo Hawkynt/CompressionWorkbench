@@ -599,7 +599,7 @@ public sealed class Reiser4FormatDescriptor : IFormatDescriptor, IArchiveFormatO
     if (components.Length == 0 || components.Any(static component => component.Length == 0 ||
         component is "." or ".." || component.Contains(':') || component.Contains('\0')))
       throw new InvalidDataException($"Reiser4: invalid member path '{name}'.");
-    return Path.Combine(root, Path.Combine(components));
+    return EntryPath(root, name);
   }
 
   /// <summary>Updates a native object's mode, owner and timestamps through a staged rebuild.</summary>

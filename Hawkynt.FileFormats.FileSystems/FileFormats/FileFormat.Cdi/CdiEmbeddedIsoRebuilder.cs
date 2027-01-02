@@ -53,7 +53,8 @@ internal static class CdiEmbeddedIsoRebuilder {
         $"Extracting CDI track {active.TrackNumber} filesystem while preserving {sourceTracks.Length} optical track(s)"));
 
       archive.Position = 0;
-      format.Extract(archive, tempDirectory, null, null);
+      using (FormatHelpers.RequireFullNames())
+        format.Extract(archive, tempDirectory, null, null);
       mutate?.Invoke(tempDirectory);
       progress?.CancellationToken.ThrowIfCancellationRequested();
 

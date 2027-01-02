@@ -133,7 +133,8 @@ public static class DeduplicationScanner {
     var tempDir = Path.Combine(Path.GetTempPath(), "cwb_dedup_" + Guid.NewGuid().ToString("N")[..8]);
     try {
       Directory.CreateDirectory(tempDir);
-      ArchiveOperations.Extract(imagePath, tempDir, password: null, files: null);
+      using (Compression.Registry.FormatHelpers.RequireFullNames())
+        ArchiveOperations.Extract(imagePath, tempDir, password: null, files: null);
 
       // Remove duplicate files from temp
       foreach (var rel in filesToRemove) {

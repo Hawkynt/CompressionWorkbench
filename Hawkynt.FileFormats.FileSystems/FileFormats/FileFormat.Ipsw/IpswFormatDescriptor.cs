@@ -416,7 +416,7 @@ public sealed class IpswFormatDescriptor :
       throw new InvalidDataException($"IPSW entry path escapes extraction root: {entryName}");
 
     var root = Path.GetFullPath(baseDir);
-    var candidate = Path.GetFullPath(Path.Combine(root, Path.Combine(segments)));
+    var candidate = Path.GetFullPath(EntryPath(root, normalized));
     var rootPrefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
     if (!candidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) &&
         !string.Equals(candidate, root, StringComparison.OrdinalIgnoreCase))

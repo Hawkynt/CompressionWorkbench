@@ -1,3 +1,7 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+
 namespace Compression.Registry;
 
 /// <summary>
@@ -68,11 +72,47 @@ public static class FormatHelpers {
   /// out, every other one is kept under its host name. Two dots inside a name
   /// (<c>refer..c</c>) are part of it. A name without any other component gives
   /// <paramref name="baseDir"/> itself. An extractor asks here instead of combining the name itself.
+  /// A component longer than the host allows is shortened, see <see cref="WatchShortenedNames"/>.
   /// </summary>
   public static string EntryPath(string baseDir, string entryName)
     => Path.Combine([baseDir, .. entryName.Replace('\\', '/').Split('/')
       .Where(static s => s is not ("" or "." or ".."))
-      .Select(static s => HostFileName(s, OperatingSystem.IsWindows()))]);
+      .Select(static s => {
+        var host = HostFileName(s, OperatingSystem.IsWindows());
+        if (IsTooLong(s, OperatingSystem.IsWindows())) ShortenedName.Value?.Invoke(s, host);
+        return host;
+      })]);
+
+  /// <summary>The longest path component: UTF-16 units on Windows, bytes of UTF-8 elsewhere.</summary>
+  private const int LongestHostName = 255;
+
+  private static readonly AsyncLocal<Action<string, string>?> ShortenedName = new();
+
+  /// <summary>
+  /// Calls <paramref name="onShortened"/> with the original and the shortened form of every path
+  /// component that <see cref="EntryPath"/> has to shorten until the result is disposed, in this
+  /// call flow only. A component is reported each time it is met, so a folder once per file in it.
+  /// An exception of the callback ends the extraction.
+  /// </summary>
+  public static IDisposable WatchShortenedNames(Action<string, string> onShortened) {
+    ArgumentNullException.ThrowIfNull(onShortened);
+    var outer = ShortenedName.Value;
+    ShortenedName.Value = onShortened;
+    return new ShortenedNameScope(outer);
+  }
+
+  /// <summary>
+  /// Refuses, until the result is disposed, every entry whose name the host could only hold
+  /// shortened. For a rebuild that extracts to disk and takes the names back from there: it
+  /// would otherwise rename the entries of the archive.
+  /// </summary>
+  /// <remarks>The extraction throws <see cref="PathTooLongException"/> at such an entry.</remarks>
+  public static IDisposable RequireFullNames() => WatchShortenedNames(static (name, _)
+    => throw new PathTooLongException($"This system cannot hold the name '{name}', which the archive would lose by being rebuilt."));
+
+  private sealed class ShortenedNameScope(Action<string, string>? outer) : IDisposable {
+    public void Dispose() => ShortenedName.Value = outer;
+  }
 
   private static readonly HashSet<string> WindowsDeviceNames = new(StringComparer.OrdinalIgnoreCase) {
     "CON", "PRN", "AUX", "NUL",
@@ -88,7 +128,7 @@ public static class FormatHelpers {
   /// entry name that is legal in its own file system — HFS+'s <c>forward:slash</c>, a
   /// metadata name with U+0000 or a carriage return in it — therefore extracts under a
   /// recognisable name instead of failing the extraction or, for ':' on NTFS, landing in an
-  /// alternate data stream.
+  /// alternate data stream. A name that is still too long is cut, see <see cref="Shorten"/>.
   /// </summary>
   internal static string HostFileName(string name, bool windows) {
     if (name is "" or "." or "..") return name;
@@ -100,9 +140,36 @@ public static class FormatHelpers {
       for (var i = chars.Length - 1; i >= 0 && chars[i] is '.' or ' '; --i)
         chars[i] = '_';
       var result = new string(chars);
-      return WindowsDeviceNames.Contains(result.Split('.')[0].TrimEnd()) ? "_" + result : result;
+      if (WindowsDeviceNames.Contains(result.Split('.')[0].TrimEnd())) result = "_" + result;
+      return IsTooLong(result, windows) ? Shorten(name, result, windows) : result;
     }
-    return new string(chars);
+    var posix = new string(chars);
+    return IsTooLong(posix, windows) ? Shorten(name, posix, windows) : posix;
+  }
+
+  private static int HostLength(ReadOnlySpan<char> name, bool windows) => windows ? name.Length : Encoding.UTF8.GetByteCount(name);
+
+  // No UTF-16 unit takes more than three bytes of UTF-8, so ordinary names are not counted.
+  private static bool IsTooLong(string name, bool windows) => name.Length > LongestHostName / 3 && HostLength(name, windows) > LongestHostName;
+
+  /// <summary>
+  /// <paramref name="host"/> cut to what the host can hold: its beginning, <c>~</c>, twelve hex
+  /// digits of the SHA-256 of the full <paramref name="name"/>, and its extension. The digits keep
+  /// names apart that differ only behind the cut, and give the same entry the same file each time.
+  /// </summary>
+  private static string Shorten(string name, string host, bool windows) {
+    const int LongestExtension = 32;
+    var dot = host.LastIndexOf('.');
+    var extension = dot > 0 && HostLength(host.AsSpan(dot), windows) <= LongestExtension ? host[dot..] : "";
+    var tail = "~" + System.Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(name.AsSpan())).AsSpan(0, 6)) + extension;
+    var room = LongestHostName - HostLength(tail, windows);
+    var end = 0;
+    foreach (var rune in host.EnumerateRunes()) {
+      room -= windows ? rune.Utf16SequenceLength : rune.Utf8SequenceLength;
+      if (room < 0) break;
+      end += rune.Utf16SequenceLength;
+    }
+    return host[..end] + tail;
   }
 
   /// <summary>
