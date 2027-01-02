@@ -13,20 +13,23 @@ public class XenixTests {
   private static byte[] BuildMinimalXenix() {
     var image = new byte[8 * 1024];
     var sb = 1024;
-    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(sb + 0x000, 2), 4);  // s_isize: first data zone
+    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(sb + 0x000, 2), 3);  // s_isize: first data zone
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sb + 0x002, 4), 8);  // s_fsize: total zones
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sb + 0x3F8, 4), 0x002B5544);
+    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(sb + 0x006, 2), 1);  // s_nfree: only the end of the list
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(sb + 0x3FC, 4), 2);
 
     var ilist = 2 * 1024;
     var ino2 = ilist + (2 - 1) * 64;
     BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino2 + 0, 2), 0x41ED);
+    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino2 + 2, 2), 2);
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(ino2 + 8, 4), 48);
     Write24(image.AsSpan(ino2 + 12), 3);
 
     var content = "Xenix from Microsoft '83"u8.ToArray();
     var ino3 = ilist + (3 - 1) * 64;
     BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino3 + 0, 2), 0x81A4);
+    BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(ino3 + 2, 2), 1);
     BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(ino3 + 8, 4), (uint)content.Length);
     Write24(image.AsSpan(ino3 + 12), 4);
 
@@ -54,8 +57,7 @@ public class XenixTests {
     var d = new FileSystem.Xenix.XenixFormatDescriptor();
     Assert.That(d.Id, Is.EqualTo("Xenix"));
     Assert.That(d.Extensions, Does.Contain(".xnx"));
-    Assert.That(d.MagicSignatures, Has.Count.EqualTo(1));
-    Assert.That(d.MagicSignatures[0].Offset, Is.EqualTo(2040));
+    Assert.That(d.MagicSignatures.Select(m => m.Offset), Is.EqualTo(new[] { 2040, 2040 }), "both byte orders");
     Assert.That(d, Is.InstanceOf<IArchiveCreatable>());
     Assert.That(d.Capabilities.HasFlag(FormatCapabilities.CanCreate), Is.True);
   }

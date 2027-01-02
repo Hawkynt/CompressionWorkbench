@@ -162,17 +162,16 @@ public class SysVInPlaceModifyTests {
       Is.EqualTo("second"));
   }
 
-  [Test, Category("Sad")]
-  public void Add_NestedPathInBatch_ThrowsNotSupported() {
+  [Test, Category("HappyPath")]
+  public void Add_NestedPathInBatch_MakesItsFolder() {
     var seed = SysVWriter.Build([("seed.txt", "seed"u8.ToArray())]);
     using var ms = new MemoryStream();
     ms.Write(seed);
 
-    Assert.Throws<NotSupportedException>(
-      () => SysVInPlaceModifier.Add(ms,
-        new List<ArchiveInputInfo> {
-          ArchiveInputInfo.InMemory("etc/motd", "x"u8.ToArray())
-        }));
+    SysVInPlaceModifier.Add(ms, [ArchiveInputInfo.InMemory("etc/motd", "x"u8.ToArray())]);
+
+    using var r = new SysVReader(ms);
+    Assert.That(r.Entries.Select(e => e.Name), Is.EquivalentTo(new[] { "seed.txt", "etc", "etc/motd" }));
   }
 
   // ── Tier 3: Remove — untouched blocks byte-identical, free lists updated ─

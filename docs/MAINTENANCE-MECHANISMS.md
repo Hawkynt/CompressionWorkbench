@@ -302,6 +302,14 @@ longer takes the blocks of files over 10 KiB on Xenix, the occupied clusters of 
 32 MiB or the directory track of TRSDOS disks with 18 sectors to a track, and removing one of two names
 of a file on SysV and Xenix keeps the contents for the other.
 
+System V and Xenix volumes of any maker are edited, defragmented and wiped where they lie; links, devices,
+owners and times stay. Before, every edit wrote the superblock in a layout no other system has, and
+`wipe-empty` cleared the blocks that hold the list of free blocks, so that the free space was lost. Volumes
+of earlier versions get a right superblock with the next change. A volume whose link counts, folders, blocks
+and free list contradict each other is not changed; a free list that only misses blocks or cannot be followed
+is built anew. The layout, its sources and the volumes it was measured on are in
+[SYSV-ON-DISK.md](SYSV-ON-DISK.md).
+
 ### R/W realisation per format
 
 - **In place, verified against the real tools' volumes** (see the matrix): ext2/3/4, FAT12/16/32,
@@ -324,6 +332,10 @@ of a file on SysV and Xenix keeps the contents for the other.
   replaced and removed at any path, blocks moved, on volumes of every hash, both formats and blocks of
   1, 2 and 4 KiB; Linux reads the result, writes to it and deletes from it
   (`Compression.Tests/ReiserFs/ReferenceVectors/generate-in-vm.sh`).
+- **In place, verified through the kernel driver on volumes Linux filled and on original diskettes**:
+  System V and Xenix — files added, replaced and removed at any path, blocks moved; Linux reads the result
+  and, where its driver does not damage the kind itself, writes to it
+  (`Compression.Tests/SysV/ReferenceVectors/generate-in-vm.sh`).
 - **In place, verified against our own writer's output only** (not yet against the real tools'
   volumes): GEMDOS, GS/OS, HFS, APFS, F2FS, JFS, UFS, UDF, JFFS2/YAFFS2/UBIFS, the CVF
   family, the retro disk formats, PS1 memory cards, and the in-place archive editors (ZIP family,

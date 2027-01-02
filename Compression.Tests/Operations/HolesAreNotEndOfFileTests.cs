@@ -118,6 +118,7 @@ public class HolesAreNotEndOfFileTests {
 
           for (var b = 0; b < width; ++b) bytes[at + width + b] = 0;
           if (formatId.StartsWith("Minix", StringComparison.Ordinal)) FreeMinixBlock(bytes, firstBlock + 1);
+          if (formatId is "SysV" or "Xenix") ++bytes[formatId == "SysV" ? 512 + 432 : 1024 + 618];
           File.WriteAllBytes(image, bytes);
           return true;
         }
@@ -129,7 +130,7 @@ public class HolesAreNotEndOfFileTests {
 
   /// <summary>
   /// A block that no file names but the bitmap still calls used is damage, and fsck.minix says so;
-  /// a real hole has none.
+  /// a real hole has none. For System V and Xenix the total of free blocks says the same.
   /// </summary>
   private static void FreeMinixBlock(byte[] image, uint block) {
     var geometry = FileSystem.MinixFs.MinixMountedGeometry.Parse(new MemoryStream(image));

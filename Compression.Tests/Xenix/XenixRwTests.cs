@@ -171,16 +171,21 @@ public class XenixRwTests {
     Assert.That(last!.Message, Does.Contain("inode").IgnoreCase);
   }
 
-  // ── Large-file rejection: > 10 KB is out of scope ──────────────────────
+  // ── Beyond 10 KB a file needs pointer blocks ───────────────────────────
 
-  [Test, Category("Sad")]
-  public void AddFile_LargerThan10KB_ThrowsNotSupported() {
+  [Test, Category("Boundary")]
+  public void AddFile_LargerThan10KB_RoundTrips() {
     var image = BuildSeedImage(("seed", "s"u8.ToArray()));
     using var ms = new MemoryStream();
     ms.Write(image);
 
-    Assert.Throws<NotSupportedException>(() =>
-      FileSystem.Xenix.XenixModifier.AddFile(ms, "too-big", new byte[10 * 1024 + 1]));
+    var content = new byte[10 * 1024 + 1];
+    new Random(1).NextBytes(content);
+
+    FileSystem.Xenix.XenixModifier.AddFile(ms, "longer", content);
+
+    using var r = new FileSystem.Xenix.XenixReader(ms);
+    Assert.That(r.Extract(r.Entries.Single(e => e.Name == "longer")), Is.EqualTo(content));
   }
 
   // ── 10 KB exactly is the boundary that must succeed ────────────────────

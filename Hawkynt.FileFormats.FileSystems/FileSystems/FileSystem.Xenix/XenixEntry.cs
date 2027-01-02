@@ -1,4 +1,6 @@
 #pragma warning disable CS1591
+using FileSystem.SysV;
+
 namespace FileSystem.Xenix;
 
 /// <summary>Directory entry from a Microsoft/SCO Xenix filesystem.</summary>
@@ -19,4 +21,5 @@ public sealed class XenixEntry {
   /// Gets a value indicating whether is directory.
   /// </summary>
   public bool IsDirectory { get; init; }
+  internal S5Node? Node { get; init; }
 }

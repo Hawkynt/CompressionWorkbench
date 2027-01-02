@@ -1,13 +1,12 @@
 #pragma warning disable CS1591
 using Compression.Registry;
-using Compression.Registry.Streaming;
 using static Compression.Registry.FormatHelpers;
 
 namespace FileSystem.SysV;
 
 /// <summary>
 /// R/W descriptor for AT&amp;T UNIX System V (s5fs) filesystem images.
-/// Magic <c>0xFD187E20</c> at file offset 1024+504 = 0x5F8.
+/// Magic <c>0xFD187E20</c> at byte 1016 of the volume.
 ///
 /// References:
 /// <list type="bullet">
@@ -17,40 +16,15 @@ namespace FileSystem.SysV;
 /// </list>
 /// </summary>
 /// <remarks>
-/// <para>
-/// Reads any s5fs image with the documented superblock layout (1024-byte
-/// blocks, 64-byte inodes, 24-bit zone pointers, 16-byte directory entries).
-/// Writes a fresh image targeting the same classic AT&amp;T variant only —
-/// other in-the-wild SysV-family flavours (Coherent, Xenix, SCO, AFS) use
-/// distinct magics and inode shapes and are out of scope for the writer.
-/// </para>
-/// <para>
-/// Mutation surface (<see cref="IArchiveModifiable"/>): true in-place R/W
-/// via <see cref="SysVInPlaceModifier"/> — every Add/Remove/Replace mutates
-/// the existing image at fixed byte offsets without rebuilding, including
-/// the classic V7/SYSV chained free-block group cache (refill from chain
-/// when <c>s_nfree</c> drops to 1; spill to a new chain block when it
-/// would exceed 50) and the in-line <c>s_inode[100]</c> cache with re-scan
-/// refill. Nested-path adds/removes fall back to the rebuild-from-scratch
-/// path so the in-place engine never has to re-walk the directory tree.
-/// Per-file size is bounded at 10 direct zones (10 KB); indirect blocks
-/// are out of scope (same as the WORM writer).
-/// </para>
-/// <para>
-/// Acceptance gates: round-trip via our own reader (necessary), spec
-/// field-offset audit against linux/fs/sysv/super.c and the AT&amp;T System V
-/// Interface Definition (sufficient — the writer comments cite the exact
-/// offsets), and an opt-in WSL <c>mount -t sysv -o loop,ro</c> gate that
-/// skips cleanly when the kernel's sysv driver isn't loadable (the default
-/// WSL2 kernel ships without it).
-/// </para>
+/// Reads and edits volumes with blocks of 512, 1024 and 2048 bytes, of either byte order, with
+/// either form of the superblock, and behind a boot track. New ones have blocks of 1024 bytes and
+/// the superblock of System V for the 386. The layout and its evidence are in
+/// <c>docs/SYSV-ON-DISK.md</c>.
 /// </remarks>
 [FilesystemBlockMover(typeof(SysVBlockMover))]
 public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOperations, IArchiveCreatable, IArchiveShrinkable, IArchiveDefragmentable, IArchiveModifiable, IFormatOptionsSchema, ILayoutOptimizable, IFilesystemExtentMap, IWipeEmpty {
   /// <summary>
-  /// s5fs geometry (1024-byte blocks, 64-byte inodes, single-group layout) is
-  /// fixed at the classic AT&amp;T variant the writer emits, so the only honoured
-  /// knob is the 6-byte volume name in the superblock <c>s_fname[6]</c> field.
+  /// The one thing to choose is the name of the volume, in the superblock field <c>s_fname[6]</c>.
   /// </summary>
   public IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; } = [
     new FormatOptionDescriptor(
@@ -93,9 +67,12 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// Gets the magic signatures.
   /// </summary>
   public IReadOnlyList<MagicSignature> MagicSignatures => [
-    // 0xFD187E20 little-endian at file offset 512+504 = 1016 (0x3F8) — the
-    // superblock sits at block 0 + BLOCK_SIZE/2, where the Linux sysv driver reads it.
     new([0x20, 0x7E, 0x18, 0xFD], Offset: 1016, Confidence: 0.90),
+    new([0xFD, 0x18, 0x7E, 0x20], Offset: 1016, Confidence: 0.90),  // big-endian
+    // Behind the boot track of a diskette with 9, 15 or 18 sectors.
+    new([0x20, 0x7E, 0x18, 0xFD], Offset: 9 * 1024 + 1016, Confidence: 0.85),
+    new([0x20, 0x7E, 0x18, 0xFD], Offset: 15 * 1024 + 1016, Confidence: 0.85),
+    new([0x20, 0x7E, 0x18, 0xFD], Offset: 18 * 1024 + 1016, Confidence: 0.85),
   ];
   /// <summary>
   /// Gets the methods.
@@ -112,49 +89,27 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   /// <summary>
   /// Gets the description.
   /// </summary>
-  public string Description =>
-    "AT&T UNIX System V s5fs filesystem image — true in-place R/W " +
-    "(spec-audited writer + SysVInPlaceModifier mutating inode table and " +
-    "data blocks at fixed byte offsets via the chained free-block group " +
-    "cache + s_inode[100] cache with re-scan refill; Linux sysv kernel " +
-    "driver mountable when host ships sysv.ko).";
+  public string Description => "AT&T UNIX System V (s5fs) volume: read, create and edit in place.";
 
   /// <summary>
   /// Lists the entries in the supplied container.
   /// </summary>
-  public List<ArchiveEntryInfo> List(Stream stream, string? password) {
-    var r = new SysVReader(stream);
-    return r.Entries.Select((e, i) => new ArchiveEntryInfo(
-      i, e.Name, e.Size, e.Size, "Stored", e.IsDirectory, false, null)).ToList();
-  }
+  public List<ArchiveEntryInfo> List(Stream stream, string? password) => S5Operations.List(stream, xenix: false);
 
   /// <summary>
-  /// Decodes the supplied input.
+  /// Extracts files, folders, links (as files that hold their target) and devices (as empty files).
+  /// Every whole file is written before damage is reported.
   /// </summary>
-  public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
-    var r = new SysVReader(stream);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (files != null && !MatchesFilter(e.Name, files)) continue;
-      WriteFile(outputDir, e.Name, r.Extract(e));
-    }
-  }
+  public void Extract(Stream stream, string outputDir, string? password, string[]? files)
+    => S5Operations.Extract(stream, xenix: false, outputDir, files);
 
   /// <summary>
-  /// Performs the open entry operation.
+  /// Opens a file as a stream that ends where the file does. It is empty if there is no such file.
   /// </summary>
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(entryName);
-    if (archive.CanSeek) archive.Position = 0;
-    var r = new SysVReader(archive);
-    foreach (var e in r.Entries) {
-      if (e.IsDirectory) continue;
-      if (!string.Equals(e.Name, entryName, StringComparison.OrdinalIgnoreCase)) continue;
-      var bytes = r.Extract(e);
-      return new BoundedEntryStream(new MemoryStream(bytes, writable: false), bytes.Length, leaveOpen: false);
-    }
-    return new BoundedEntryStream(new MemoryStream([], writable: false), 0, leaveOpen: false);
+    return S5Operations.OpenEntry(archive, xenix: false, entryName);
   }
 
   /// <summary>
@@ -168,99 +123,27 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   }
 
   /// <summary>
-  /// Emits a fresh s5fs image (1024-byte blocks, classic AT&amp;T System V
-  /// variant). Subdirectories are encoded from path separators in the input
-  /// entry names; per-file size cap is 10 KB (10 direct zones).
+  /// Creates a System V volume with blocks of 1024 bytes. Folders come from the paths of the files.
   /// </summary>
   public void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options) {
     ArgumentNullException.ThrowIfNull(output);
     ArgumentNullException.ThrowIfNull(inputs);
     using var w = new SysVWriter(output, leaveOpen: true);
     if (options.HasOption("VolumeLabel")) w.SetVolumeLabel(options.GetOption("VolumeLabel", ""));
-    foreach (var (name, data) in FilesOnly(inputs))
-      w.AddFile(name, data);
+    foreach (var (name, data) in FilesOnly(inputs)) w.AddFile(name, data);
     w.Finish();
   }
 
   /// <summary>
-  /// Adds (or replaces) files inside an existing s5fs image. Flat-root files
-  /// are mutated truly in place by <see cref="SysVInPlaceModifier"/> (real
-  /// free-block chain refill + inode re-scan, no rebuild); anything with a
-  /// path separator or a capacity overflow falls back to
-  /// <see cref="ModifyRebuilder"/> so the descriptor stays consistent for
-  /// out-of-scope inputs.
+  /// Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows;
+  /// it is laid out anew only when its inodes are used up and it has nothing that would be lost.
   /// </summary>
-  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
-    ArgumentNullException.ThrowIfNull(archive);
-    ArgumentNullException.ThrowIfNull(inputs);
-    try {
-      foreach (var (name, data) in FilesOnly(inputs)) {
-        // Nested-path entries can't go through the in-place modifier — fall
-        // through to the rebuild path for the entire input list so the
-        // resulting image stays self-consistent.
-        if (name.Contains('/') || name.Contains('\\'))
-          throw new NotSupportedException("nested path");
-        SysVInPlaceModifier.Add(archive, name, data);
-      }
-    } catch (NotSupportedException) {
-      RebuildAdd(archive, inputs);
-    } catch (InvalidOperationException) {
-      RebuildAdd(archive, inputs);
-    }
-  }
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) => S5Operations.Add(archive, xenix: false, inputs);
 
   /// <summary>
-  /// Removes the named entries from an existing s5fs image via the in-place
-  /// modifier (zeroes file data blocks before returning them to the free
-  /// list, matching the <see cref="IArchiveModifiable.Remove(System.IO.Stream, string[])"/> wipe
-  /// contract). Falls back to the rebuild path for any nested-path entry
-  /// the in-place engine won't touch.
+  /// Removes names where the volume lies. A file goes with its last name, a folder with all it holds.
   /// </summary>
-  public void Remove(Stream archive, string[] entryNames) {
-    ArgumentNullException.ThrowIfNull(archive);
-    ArgumentNullException.ThrowIfNull(entryNames);
-    var rebuildList = new List<string>();
-    foreach (var name in entryNames) {
-      if (name.Contains('/') || name.Contains('\\')) {
-        rebuildList.Add(name);
-        continue;
-      }
-      if (!SysVInPlaceModifier.Remove(archive, name))
-        rebuildList.Add(name);   // not found at root — let the rebuild path filter from nested layers
-    }
-    if (rebuildList.Count > 0)
-      RebuildRemove(archive, rebuildList.ToArray());
-  }
-
-  private void RebuildAdd(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) {
-    archive.Position = 0;
-    ModifyRebuilder.Add(archive, inputs,
-      readEntries: stream => {
-        var r = new SysVReader(stream);
-        return r.Entries.Where(e => !e.IsDirectory).Select(e => (e.Name, r.Extract(e)));
-      },
-      buildImage: BuildImage, largeVolumeCreator: this);
-  }
-
-  private void RebuildRemove(Stream archive, string[] entryNames) {
-    archive.Position = 0;
-    ModifyRebuilder.Remove(archive, entryNames,
-      readEntries: stream => {
-        var r = new SysVReader(stream);
-        return r.Entries.Where(e => !e.IsDirectory).Select(e => (e.Name, r.Extract(e)));
-      },
-      buildImage: BuildImage, largeVolumeCreator: this);
-  }
-
-  private static byte[] BuildImage(IReadOnlyList<(string Name, byte[] Data)> files) {
-    using var ms = new MemoryStream();
-    using var w = new SysVWriter(ms, leaveOpen: true);
-    foreach (var (n, d) in files) w.AddFile(n, d);
-    w.Finish();
-    return ms.ToArray();
-  }
-
-  // ── IArchiveDefragmentable ─────────────────────────────────────────────
+  public void Remove(Stream archive, string[] entryNames) => S5Operations.Remove(archive, xenix: false, entryNames);
 
   /// <summary>
   /// Performs the defragment operation.
@@ -269,73 +152,14 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     => this.Defragment(archive, new DefragOptions { Mode = DefragMode.ConsolidateAtStart });
 
   /// <summary>
-  /// Lays the volume out again. A file's bytes are addressed one block at a
-  /// time by pointers in its inode and the indirect blocks below it, so a move
-  /// is the copy plus those pointers — cheaper than reading every file out and
-  /// writing a fresh volume, which is what the inherited default did for the
-  /// one mode it offered.
+  /// Moves the blocks of files where the volume lies, builds the free list anew, and keeps the
+  /// result only if every file reads as before.
   /// </summary>
-  public void Defragment(Stream archive, DefragOptions options) {
-    ArgumentNullException.ThrowIfNull(archive);
-    ArgumentNullException.ThrowIfNull(options);
-
-    // The in-place pass is kept only if every payload still reads back: it can
-    // refuse partway, and a rebuild is the honest answer when it does.
-    DefragContentGuard.RunOrRebuild(archive,
-      readContents: stream => ReadEntries(stream).Select(e => e.Data).ToList(),
-      inPlace: () => this.DefragmentWithPlanner(archive, options),
-      rebuild: () => DefragRebuilder.Rebuild(archive, options,
-        readEntries: stream => ReadEntries(stream),
-        buildImage: files => {
-          var built = BuildImage(files);
-          if (built.Length >= archive.Length) return built;
-          var padded = new byte[archive.Length];
-          Array.Copy(built, padded, built.Length);
-          return padded;
-        }));
-  }
-
-  /// <summary>Plans the moves the layout needs and commits them in place.</summary>
-  private void DefragmentWithPlanner(Stream archive, DefragOptions options) {
-    archive.Position = 0;
-    var mover = new SysVBlockMover();
-    mover.Init(archive);
-
-    var extents = SysVExtentMap.Enumerate(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "scanning", 0, 0, -1, archive.Length, extents, "Analysing layout"));
-
-    var moves = Compression.Core.Layout.DefragPlanner.Plan(
-      extents, mover.FirstDataByte, archive.Length, mover.BlockSize,
-      options.Profile, options.Mode, holeSize: options.HoleSize, holeAt: options.HoleAt,
-      metadataZone: options.MetadataZonePlacement);
-    if (moves.Count == 0) {
-      options.OnProgress?.Invoke(new DefragProgressEvent(
-        "complete", 1, -1, -1, archive.Length, extents, "Already defragmented"));
-      return;
-    }
-
-    Compression.Core.Layout.DefragPlannerExecutor.Execute(archive, options, mover, moves,
-      archive.Length, reinitAfterMove: null);
-    SysVModifier.RebuildFreeList(archive);
-
-    archive.Position = 0;
-    var postExtents = SysVExtentMap.Enumerate(archive).ToList();
-    options.OnProgress?.Invoke(new DefragProgressEvent(
-      "complete", 1, -1, -1, archive.Length, postExtents, "Defragmentation complete"));
-  }
-
-  /// <summary>Every file's name and bytes, for the rebuild and the guard.</summary>
-  private static List<(string Name, byte[] Data)> ReadEntries(Stream stream) {
-    if (stream.CanSeek) stream.Position = 0;
-    using var reader = new SysVReader(stream);
-    return reader.Entries.Where(e => !e.IsDirectory)
-                         .Select(e => (e.Name, reader.Extract(e))).ToList();
-  }
-
-  // ── IFilesystemExtentMap / IWipeEmpty ──────────────────────────────────
+  public void Defragment(Stream archive, DefragOptions options) => S5Operations.Defragment(archive, xenix: false, options);
 
   /// <inheritdoc />
+  public void Shrink(Stream input, Stream output) => S5Operations.Shrink(this, xenix: false, input, output);
+
   /// <summary>
   /// A block pointer of zero names no block, so a run of zeros need not be
   /// allocated; and the inode counts the names pointing at it, so identical
@@ -344,60 +168,18 @@ public sealed class SysVFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
   public LayoutReclaim ReclaimSupport => LayoutReclaim.Sparse | LayoutReclaim.HardLinks;
 
   /// <inheritdoc />
-  public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options) {
-    ArgumentNullException.ThrowIfNull(source);
-    ArgumentNullException.ThrowIfNull(target);
-    ArgumentNullException.ThrowIfNull(options);
-
-    source.Position = 0;
-    var files = new List<(string Name, byte[] Data)>();
-    {
-      var reader = new SysVReader(source);
-      foreach (var entry in reader.Entries) {
-        if (entry.IsDirectory) continue;
-        files.Add((entry.Name, reader.Extract(entry)));
-      }
-    }
-
-    using var writer = new SysVWriter(target, leaveOpen: true) {
-      MakeSparse = options.MakeSparse,
-      DeduplicateWithLinks = options.DeduplicateWithLinks,
-    };
-    foreach (var (name, data) in files) writer.AddFile(name, data);
-    writer.Finish();
-    options.OnProgress?.Invoke(target.Length, target.Length);
-  }
+  public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)
+    => S5Operations.Rebuild(source, target, xenix: false, options);
 
   /// <summary>
   /// Enumerates the extents.
   /// </summary>
-  public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)
-    => SysVExtentMap.Enumerate(image);
+  public IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image) => SysVExtentMap.Enumerate(image);
 
   /// <summary>
-  /// Zero-fills every block no inode claims — which is where a removed file's
-  /// bytes stay until something else takes them.
+  /// Clears free blocks but those that hold the free list, what lies behind the end of files, and
+  /// free inodes and names. Refused on damaged volumes.
   /// </summary>
-  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true) {
-    ArgumentNullException.ThrowIfNull(image);
-    var extents = SysVExtentMap.Enumerate(image).ToList();
-    if (extents.Count == 0) return 0;
-
-    Func<string, long>? sizeLookup = null;
-    if (wipeClusterTips) {
-      try {
-        image.Position = 0;
-        using var reader = new SysVReader(image);
-        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var entry in reader.Entries)
-          if (!entry.IsDirectory) sizes[entry.Name] = entry.Size;
-        sizeLookup = name => sizes.TryGetValue(name, out var size) ? size : -1;
-      } catch {
-        sizeLookup = null;
-      }
-    }
-
-    image.Position = 0;
-    return UnusedSpaceWiper.Wipe(image, extents, image.Length, wipeClusterTips, sizeLookup);
-  }
+  public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)
+    => S5Operations.Wipe(image, xenix: false, wipeClusterTips, wipeDeletedEntries);
 }

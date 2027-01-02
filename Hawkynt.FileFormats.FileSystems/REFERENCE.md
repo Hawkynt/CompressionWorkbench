@@ -19298,20 +19298,22 @@ Builds a fresh SVR4 / UnixWare Boot File System volume in the shape `mkfs.bfs` p
 
 #### `SysVBlockMover`
 
-Moves a file's blocks inside a System V volume and repoints the pointers that name them.
+Moves blocks of files inside a System V volume and points to them anew. Folders and pointer blocks stay where they are.
 
 Implements `IFilesystemBlockMover`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `SysVBlockMover` | `SysVBlockMover()` |  |
-| `BlockSize` | `int BlockSize { get; }` | Block size in bytes, as the superblock's type code gives it. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: past the superblock and the inode list. |
-| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Each call repoints the run it is given and nothing else, so an owner scattered over several runs is simply several calls. |
-| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | A run may be held outside the volume while the rest of the layout moves, which is what lets a full volume be rearranged at all. |
-| `Init` | `void Init(Stream image)` | Reads the geometry and where file data may start. |
-| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Performs the move extent operation. |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` |  |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` |  |
+| `Finish` | `void Finish(Stream image)` | Builds the list of free blocks anew, once every move is done. |
+| `Init` | `void Init(Stream image)` | Reads which pointer names which block. |
+| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `SysVEntry`
 
@@ -19327,15 +19329,15 @@ Directory entry from a SysV FS image.
 
 #### `SysVExtentMap`
 
-Reports where a System V volume's bytes are: its structures, each file's blocks under its name, and what nothing holds.
+Reports where the bytes of a System V volume are: its structures, folders, pointer blocks and the blocks that hold the free list as reserved, the blocks of each file under its first name, and what is free. Each run of a file is an extent of its own, in the order of the file.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the value. |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the extents; none if the volume cannot be read. |
 
 #### `SysVFormatDescriptor`
 
-R/W descriptor for AT&T UNIX System V (s5fs) filesystem images. Magic `0xFD187E20` at file offset 1024+504 = 0x5F8. References: `https://github.com/torvalds/linux/tree/v6.6/fs/sysv` — Linux sysv driver (v6.6 LTS tree; the driver was removed from later kernels)Maurice J. Bach, "The Design of the UNIX Operating System" (Prentice Hall, 1986) — s5fs internalsAT&T "System V Interface Definition"
+R/W descriptor for AT&T UNIX System V (s5fs) filesystem images. Magic `0xFD187E20` at byte 1016 of the volume. References: `https://github.com/torvalds/linux/tree/v6.6/fs/sysv` — Linux sysv driver (v6.6 LTS tree; the driver was removed from later kernels)Maurice J. Bach, "The Design of the UNIX Operating System" (Prentice Hall, 1986) — s5fs internalsAT&T "System V Interface Definition"
 
 Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `IFormatOptionsSchema`, `ILayoutOptimizable`, `IWipeEmpty`.
 
@@ -19353,82 +19355,80 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Id` | `string Id { get; }` | Gets the id. |
 | `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures. |
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
-| `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | s5fs geometry (1024-byte blocks, 64-byte inodes, single-group layout) is fixed at the classic AT&T variant the writer emits, so the only honoured knob is the 6-byte volume name in the superblock `s_fname[6]` field. |
+| `OptionsSchema` | `IReadOnlyList<FormatOptionDescriptor> OptionsSchema { get; }` | The one thing to choose is the name of the volume, in the superblock field `s_fname[6]`. |
 | `ReclaimSupport` | `LayoutReclaim ReclaimSupport { get; }` | A block pointer of zero names no block, so a run of zeros need not be allocated; and the inode counts the names pointing at it, so identical files can share one copy under several of them. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces) files inside an existing s5fs image. Flat-root files are mutated truly in place by `SysVInPlaceModifier` (real free-block chain refill + inode re-scan, no rebuild); anything with a path separator or a capacity overflow falls back to `ModifyRebuilder` so the descriptor stays consistent for out-of-scope inputs. |
-| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Emits a fresh s5fs image (1024-byte blocks, classic AT&T System V variant). Subdirectories are encoded from path separators in the input entry names; per-file size cap is 10 KB (10 direct zones). |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows; it is laid out anew only when its inodes are used up and it has nothing that would be lost. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Creates a System V volume with blocks of 1024 bytes. Folders come from the paths of the files. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Lays the volume out again. A file's bytes are addressed one block at a time by pointers in its inode and the indirect blocks below it, so a move is the copy plus those pointers — cheaper than reading every file out and writing a fresh volume, which is what the inherited default did for the one mode it offered. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files where the volume lies, builds the free list anew, and keeps the result only if every file reads as before. |
 | `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Enumerates the extents. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Performs the extract entry to memory operation. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Extracts files, folders, links (as files that hold their target) and devices (as empty files). Every whole file is written before damage is reported. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
-| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Performs the open entry operation. |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries from an existing s5fs image via the in-place modifier (zeroes file data blocks before returning them to the free list, matching the `Remove` wipe contract). Falls back to the rebuild path for any nested-path entry the in-place engine won't touch. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zero-fills every block no inode claims — which is where a removed file's bytes stay until something else takes them. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` |  |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks but those that hold the free list, what lies behind the end of files, and free inodes and names. Refused on damaged volumes. |
 
 #### `SysVInPlaceModifier`
 
-True in-place R/W facade for AT&T UNIX System V (s5fs) images — every API call here mutates the existing image at fixed byte offsets without rebuilding the file. The implementation sits on top of `SysVModifier`, which is the byte-level engine that walks the superblock's chained free-block group cache and the in-line free-inode cache.
+Adds, replaces and removes files of a System V volume where it lies.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Add` | `static void Add(Stream image, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces) a batch of flat-root files in place. Each input is routed through `AddFile` — the engine handles allocation, dirent insertion, and superblock cache maintenance per file, so a partial-failure mid-batch leaves the image in whatever state the failing call landed it in (the s5fs superblock is rewritten after every successful per-file mutation). |
-| `Add` | `static void Add(Stream image, string name, byte[] data)` | Adds (or replaces) a single flat-root file. Mirrors `AddFile`; provided here so callers can stick to the in-place facade rather than reaching for the lower-level engine. |
-| `ReadFreeStats` | `static ValueTuple<ushort, uint> ReadFreeStats(Stream image)` | Reads (`s_nfree`, `s_tfree`) from the superblock. Tests use this to verify the cache-spill and chain-refill bookkeeping after allocations and frees. |
-| `ReadInodeStats` | `static ValueTuple<ushort, ushort> ReadInodeStats(Stream image)` | Reads (`s_ninode`, `s_tinode`) from the superblock. Tests use this to verify inode-cache exhaustion and the re-scan refill path. |
-| `Remove` | `static bool Remove(Stream image, string name)` | Removes a flat-root file. Returns `true` if removed, `false` if no entry by that name exists. Directories and nested paths are silently skipped (returns `false`) — the descriptor routes those through the rebuild path. |
-| `Replace` | `static bool Replace(Stream image, string name, byte[] newData)` | Replaces an existing flat-root file's content. When the new payload fits in the same number of direct zones the existing inode and data blocks are rewritten at their original byte offsets (true in-place edit, no free-list traffic). Otherwise the call is equivalent to a `Remove` followed by `Add` — the inode and data blocks may land at different offsets but the on-disk image stays self-consistent. |
+| `Add` | `static void Add(Stream image, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds files, all or none. Folders in their paths are made as needed. |
+| `Add` | `static void Add(Stream image, string name, byte[] data)` | Adds a file, or takes the name away from the one that has it. Folders in the path are made as needed. |
+| `ReadFreeStats` | `static ValueTuple<ushort, uint> ReadFreeStats(Stream image)` | Entries of the free list in the superblock, and the number of free blocks. |
+| `ReadInodeStats` | `static ValueTuple<ushort, ushort> ReadInodeStats(Stream image)` | Free inodes that the superblock lists, and the number of all. |
+| `Remove` | `static bool Remove(Stream image, string name)` | Removes a file. Returns false if there is none or the name is that of a folder. |
+| `Replace` | `static bool Replace(Stream image, string name, byte[] newData)` | Gives a file other content. It keeps its inode, and with it its other names, owner and rights. |
 
 #### `SysVModifier`
 
-In-place AT&T System V (s5fs) image modifier — performs random-access I/O against an existing s5fs image emitted by `SysVWriter` (1024-byte blocks, magic `0xFD187E20`, type code 2, 64-byte inodes, 24-bit zone pointers, 16-byte dirents).
+Changes single files of a System V volume where it lies. An edit that fails leaves the volume as it was.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds (or replaces) a flat-root file. Throws `NotSupportedException` for paths that contain a directory component — callers should route those through the rebuild path. |
-| `ReadFreeStats` | `static ValueTuple<ushort, uint> ReadFreeStats(Stream image)` | Reads (s_nfree, total-free-blocks) from the image. Used by tests to verify cache-exhaustion bookkeeping. |
-| `ReadInodeStats` | `static ValueTuple<ushort, ushort> ReadInodeStats(Stream image)` | Reads (s_ninode, total-free-inodes) from the image. Used by tests to verify inode-cache exhaustion bookkeeping. |
-| `RemoveFile` | `static bool RemoveFile(Stream image, string name)` | Removes a flat-root file. Returns `true` if removed; `false` if the entry wasn't found. Nested paths and directories are silently skipped — those go through the rebuild path. |
+| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a file, or takes the name away from the one that has it. Folders in the path are made as needed. |
+| `ReadFreeStats` | `static ValueTuple<ushort, uint> ReadFreeStats(Stream image)` | Entries of the free list in the superblock, and the number of free blocks. |
+| `ReadInodeStats` | `static ValueTuple<ushort, ushort> ReadInodeStats(Stream image)` | Free inodes that the superblock lists, and the number of all. |
+| `RemoveFile` | `static bool RemoveFile(Stream image, string name)` | Removes a file. Returns false if there is none or the name is that of a folder. |
 
 #### `SysVReader`
 
-Reader for AT&T Bell Labs UNIX System V "s5fs" filesystem (1983, distinguished from BSD's UFS). On-disk layout (little-endian; documented in AT&T System V Interface Definition and in linux/fs/sysv/super.c): Block 0 bootstrap (ignored) Block 1 superblock (1024 bytes at file offset 0x400) Block 2.. inode list ("ilist") block N.. data blocks Superblock layout (offsets from block-start; we read the magic at +504 i.e. file offset 1024+504 = 0x5F8): u16 s_isize (0) size of ilist in blocks u32 s_fsize (2) total blocks in volume u16 s_nfree (6) number of free blocks in inline cache u32 s_free[50] (8) free-block cache (208 bytes) u16 s_ninode (216) number of free inodes in inline cache u16 s_inode[100] (218) free-inode cache u8 s_flock (418) u8 s_ilock (419) u8 s_fmod (420) u8 s_ronly (421) u32 s_time (422) timestamp ... u32 s_magic (504) magic number 0xFD187E20 for s5fs u32 s_type (508) block-size code: 1=512B, 2=1024B, 3=2048B Inode (64 bytes — System V uses 64-byte inodes, larger than Minix's 32): u16 di_mode (0) u16 di_nlink (2) u16 di_uid (4) u16 di_gid (6) u32 di_size (8) u8 di_addr[40] (12) thirteen 3-byte block addresses (10 direct, 1 indirect, 1 double-indirect, 1 triple-indirect) u32 di_atime (52) u32 di_mtime (56) u32 di_ctime (60) Directory entries are 16 bytes (ino:u16, name:14). Root inode is inode 2.
+Reads System V volumes. What is read, and how it is judged, is in `docs/SYSV-ON-DISK.md`.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `SysVReader` | `SysVReader(Stream stream)` | Initializes a new instance of `SysVReader`. |
-| `IndirectPointerBytes` | `const int IndirectPointerBytes` | Bytes a pointer occupies inside an indirect block. |
-| `InodePointerBytes` | `const int InodePointerBytes` | Bytes a pointer to a data block occupies inside an inode. |
-| `BlockSize` | `int BlockSize { get; }` | Gets or sets the block size. |
-| `Entries` | `IReadOnlyList<SysVEntry> Entries { get; }` | Gets the entries. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. `s_isize` is the number of the first data block, not how many blocks the inode list spans — reading it the other way put the boundary past the root directory and the first file, and everything below it was then reported as the volume's own. |
-| `IListBlocks` | `ushort IListBlocks { get; }` | Gets or sets the i list blocks. |
-| `Magic` | `uint Magic { get; }` | Gets or sets the magic. |
-| `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `EnumerateLayout` | `IEnumerable<ValueTuple<long, long, long, string>> EnumerateLayout()` | Where on disk everything the volume holds actually sits: each file's data blocks under its name, and every directory block and indirect block as structure, with the byte offset of the pointer that names each run. |
-| `Extract` | `byte[] Extract(SysVEntry entry)` | Decodes the supplied input. |
+| `SysVReader` | `SysVReader(Stream stream)` |  |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block. |
+| `Damage` | `string Damage { get; }` | The first thing that is wrong with the volume, or null. |
+| `Entries` | `IReadOnlyList<SysVEntry> Entries { get; }` | Every name on the volume, a folder before what it holds. |
+| `IListBlocks` | `ushort IListBlocks { get; }` | Number of the first block for files, behind the inode table. |
+| `Magic` | `uint Magic { get; }` | The magic number of the format. |
+| `Dispose` | `void Dispose()` |  |
+| `Extract` | `byte[] Extract(SysVEntry entry)` | Reads a file, or the target of a link. |
 
 #### `SysVWriter`
 
-Builds minimal AT&T UNIX System V "s5fs" filesystem images (the classic 1983 layout — distinguished from BSD UFS and from Linux's "Coherent" / "Xenix" SysV variants by magic `0xFD187E20` and type code 2 = 1024-byte blocks).
+Writes a new System V volume with blocks of 1024 bytes, laid out as in `docs/SYSV-ON-DISK.md`.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `SysVWriter` | `SysVWriter(Stream output, bool leaveOpen = false)` | Initializes a new instance of `SysVWriter`. |
-| `DeduplicateWithLinks` | `bool DeduplicateWithLinks { get; set; }` | Store one copy of files whose bytes are identical and give the rest a second name for it. |
-| `MakeSparse` | `bool MakeSparse { get; set; }` | Leave a block unallocated where the file holds nothing but zeros. |
-| `AddFile` | `void AddFile(string path, byte[] data)` | Registers a file to be written into the image. |
-| `Build` | `static byte[] Build(IEnumerable<ValueTuple<string, byte[]>> files)` | Convenience: builds the image to a byte array. |
-| `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `Finish` | `void Finish()` | Writes the complete s5fs image to `_output`. |
-| `SetVolumeLabel` | `void SetVolumeLabel(string label)` | Sets the 6-byte volume name written into the superblock `s_fname[6]` field (offset 440). ASCII, truncated to 6 bytes, space-padded. |
+| `SysVWriter` | `SysVWriter(Stream output, bool leaveOpen = false)` |  |
+| `DeduplicateWithLinks` | `bool DeduplicateWithLinks { get; set; }` | Whether files of the same content are stored once, under several names. |
+| `MakeSparse` | `bool MakeSparse { get; set; }` | Whether blocks of zeros are left out. A pointer of 0 stands for one. |
+| `AddFile` | `void AddFile(string path, byte[] data)` | Adds a file. The folders in its path are made as needed. |
+| `Build` | `static byte[] Build(IEnumerable<ValueTuple<string, byte[]>> files)` | A volume with the given files, in memory. |
+| `Dispose` | `void Dispose()` |  |
+| `Finish` | `void Finish()` | Writes the volume. |
+| `SetVolumeLabel` | `void SetVolumeLabel(string label)` | Sets the name of the volume: up to 6 ASCII characters. |
 
 ### Namespace `FileSystem.TFat`
 
@@ -21530,20 +21530,22 @@ Implements `IDisposable`.
 
 #### `XenixBlockMover`
 
-Moves a file's blocks inside a System V volume and repoints the pointers that name them.
+Moves blocks of files inside a Xenix volume and points to them anew. Folders and pointer blocks stay where they are.
 
 Implements `IFilesystemBlockMover`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `XenixBlockMover` | `XenixBlockMover()` |  |
-| `BlockSize` | `int BlockSize { get; }` | Block size in bytes, as the superblock's type code gives it. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: past the superblock and the inode list. |
-| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Each call repoints the run it is given and nothing else, so an owner scattered over several runs is simply several calls. |
-| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | A run may be held outside the volume while the rest of the layout moves, which is what lets a full volume be rearranged at all. |
-| `Init` | `void Init(Stream image)` | Reads the geometry and where file data may start. |
-| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` | Performs the move extent operation. |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` |  |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` |  |
+| `Finish` | `void Finish(Stream image)` | Builds the list of free blocks anew, once every move is done. |
+| `Init` | `void Init(Stream image)` | Reads which pointer names which block. |
+| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `XenixEntry`
 
@@ -21559,15 +21561,15 @@ Directory entry from a Microsoft/SCO Xenix filesystem.
 
 #### `XenixExtentMap`
 
-Reports where a System V volume's bytes are: its structures, each file's blocks under its name, and what nothing holds.
+Reports where the bytes of a Xenix volume are: its structures, folders, pointer blocks and the blocks that hold the free list as reserved, the blocks of each file under its first name, and what is free. Each run of a file is an extent of its own, in the order of the file.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the value. |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the extents; none if the volume cannot be read. |
 
 #### `XenixFormatDescriptor`
 
-Descriptor for Microsoft/SCO Xenix System V filesystem images. Carries the genuine Xenix superblock magic 0x2B5544 at s_magic (struct offset 0x3F8 → file offset 2040), the value the Linux sysv driver matches. Reads existing Xenix images and emits fresh WORM images via `XenixWriter`. References: `https://github.com/torvalds/linux/tree/v6.6/fs/sysv` — Linux sysv driver matching the Xenix magic (v6.6 LTS tree; removed from later kernels)SCO "XENIX System V" development and operations documentation (vendor manuals)`https://en.wikipedia.org/wiki/Xenix` — Wikipedia article
+Descriptor for Microsoft/SCO Xenix System V filesystem images. Magic `0x002B5544` at byte 2040 of the volume. Reads, creates and edits volumes with blocks of 1024 bytes. The layout and its evidence are in `docs/SYSV-ON-DISK.md`. References: `https://github.com/torvalds/linux/tree/v6.6/fs/sysv` — Linux sysv driver matching the Xenix magic (v6.6 LTS tree; removed from later kernels)SCO "XENIX System V" development and operations documentation (vendor manuals)`https://en.wikipedia.org/wiki/Xenix` — Wikipedia article
 
 Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ILayoutOptimizable`, `IWipeEmpty`.
 
@@ -21587,61 +21589,59 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
 | `ReclaimSupport` | `LayoutReclaim ReclaimSupport { get; }` | A block pointer of zero names no block, so a run of zeros need not be allocated; and the inode counts the names pointing at it, so identical files can share one copy under several of them. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by leaf name) files inside an existing Xenix V image via `XenixModifier` — O(touched bytes) random-access I/O using the s5fs s_free / s_inode caches (refilled from a full scan on first mutation, since the WORM writer leaves the caches zeroed). Files are flattened to their leaf names (single-level root scope); name length is truncated to 14 ASCII bytes per the on-disk dirent budget. |
-| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | WORM-emits a fresh Xenix V image to `output` containing the supplied `inputs`. Directory components in input archive names become real intermediate directory inodes. Names are truncated to 14 ASCII bytes per the on-disk dir-entry budget; each file is stored through the inode's 10 direct zone slots (max 10 KB with the 1 KB block size we emit). Failing those constraints throws `InvalidOperationException` with the offending path. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows; it is laid out anew only when its inodes are used up and it has nothing that would be lost. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Creates a Xenix volume with blocks of 1024 bytes. Folders come from the paths of the files. |
 | `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Lays the volume out again. A file's bytes are addressed one block at a time by pointers in its inode and the indirect blocks below it, so a move is the copy plus those pointers — cheaper than reading every file out and writing a fresh volume, which is what the inherited default did for the one mode it offered. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files where the volume lies, builds the free list anew, and keeps the result only if every file reads as before. |
 | `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Enumerates the extents. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Performs the extract entry to memory operation. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Extracts files, folders, links (as files that hold their target) and devices (as empty files). Every whole file is written before damage is reported. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
-| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Performs the open entry operation. |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. |
 | `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries from an existing Xenix V image. Names are matched against their on-disk (leaf, 14-char-truncated) form so callers can pass either the leaf or the original nested path supplied to `Add`. |
-| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Zero-fills every block no inode claims — which is where a removed file's bytes stay until something else takes them. |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` |  |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks but those that hold the free list, what lies behind the end of files, and free inodes and names. Refused on damaged volumes. |
 
 #### `XenixModifier`
 
-In-place modifier for Microsoft / SCO Xenix V (s5fs-compatible) filesystem images emitted by `XenixWriter`. Performs Add / Remove with O(touched bytes) random-access I/O against the existing image — only the superblock, the affected inode slots, the root directory's first zone, and the file's data zones are read or written. s5fs free-list caches. The on-disk superblock carries an inode free-list cache (`s_ninode` + `s_inode[NICINOD]`) and a data-zone free-list cache (`s_nfree` + `s_free[NICFREE]`). On `AddFile` we pop from the cache (refilling from a full inode-table scan when empty); on `RemoveFile` we push back into it. The zone list is checked against the inodes before every edit and rebuilt where the two disagree, as `fsck -s` does: the WORM writer leaves it empty, and a list that names a file's zone would have the next file written over that one.Scope. Files are addressed through the inode's 10 direct zone slots only — same budget as the WORM writer. Files larger than `10 * blockSize` bytes are rejected with `NotSupportedException` (indirect blocks are out of scope here the same way they are for WORM). Additions extend the image past its current length when new zones are needed. Inode allocation reuses unused slots inside the existing inode table — when the table is exhausted the operation throws cleanly; growing the inode table would require shifting every data zone and is left to a full rebuild.Root-only. The modifier wires new dir-ents into the root directory (inode 2). Nested paths flatten to their leaf names (matching the flat-root scope of the IArchiveModifiable contract for s5fs-style writers).
+Changes single files of a Xenix volume where it lies. An edit that fails leaves the volume as it was.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a regular file under the root directory of an existing Xenix V image with name `name` and body `data`. Throws `NotSupportedException` for files larger than `10 * 1024` bytes (only direct zones are addressed), and throws `IOException` if the inode table or root directory has no remaining slot. |
-| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes the named regular file from the root directory of an existing Xenix V image. Returns `false` if no such entry exists; refuses to remove directories. |
+| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a file, or takes the name away from the one that has it. Folders in the path are made as needed. |
+| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes a file. Returns false if there is none. |
 
 #### `XenixReader`
 
-Reader for Microsoft / SCO Xenix System V file system (1980-1989, Microsoft's licensed UNIX). Xenix is a System V variant with two superblock structures ("Xenix-4 V" and "Xenix-5 V"); we target the more common Xenix V (3/V) layout. On-disk layout (little-endian, 1024-byte blocks by default — adjustable via s_type at sb+508): Block 0 bootstrap Block 1 superblock @ file offset 1024 Block 2.. inode table (64-byte inodes, 10 direct + 1+2+3 indirect ptrs stored as 3-byte addresses) data blocks follow Superblock field of interest: u32 s_magic (sb+504) 0xFD187E20 (same magic as s5fs — distinguished from SysV/Coherent by extension) u32 s_type (sb+508) 1=512B/2=1024B/3=2048B blocks Root inode = 2. Directory entry: u16 inode + 14-char name. Spec source: SCO XENIX System V Programmer's Reference (1989) Appendix C; Linux kernel fs/sysv/super.c which historically mounted Xenix volumes via the sysv driver.
+Reads Xenix volumes. What is read, and how it is judged, is in `docs/SYSV-ON-DISK.md`.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `XenixReader` | `XenixReader(Stream stream)` | Initializes a new instance of `XenixReader`. |
-| `IndirectPointerBytes` | `const int IndirectPointerBytes` | Bytes a pointer occupies inside an indirect block. |
-| `InodePointerBytes` | `const int InodePointerBytes` | Bytes a pointer to a data block occupies inside an inode. |
-| `BlockSize` | `int BlockSize { get; }` | Gets or sets the block size. |
-| `Entries` | `IReadOnlyList<XenixEntry> Entries { get; }` | Gets the entries. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. `s_isize` is the number of the first data block, not how many blocks the inode list spans — reading it the other way put the boundary past the root directory and the first file, and everything below it was then reported as the volume's own. |
-| `Magic` | `uint Magic { get; }` | Gets or sets the magic. |
-| `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `EnumerateLayout` | `IEnumerable<ValueTuple<long, long, long, string>> EnumerateLayout()` | Where on disk everything the volume holds actually sits: each file's data blocks under its name, and every directory block and indirect block as structure, with the byte offset of the pointer that names each run. |
-| `Extract` | `byte[] Extract(XenixEntry entry)` | Decodes the supplied input. |
+| `XenixReader` | `XenixReader(Stream stream)` |  |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block. |
+| `Damage` | `string Damage { get; }` | The first thing that is wrong with the volume, or null. |
+| `Entries` | `IReadOnlyList<XenixEntry> Entries { get; }` | Every name on the volume, a folder before what it holds. |
+| `Magic` | `uint Magic { get; }` | The magic number of the format. |
+| `Dispose` | `void Dispose()` |  |
+| `Extract` | `byte[] Extract(XenixEntry entry)` | Reads a file, or the target of a link. |
 
 #### `XenixWriter`
 
-Builds minimal Microsoft/SCO Xenix System V filesystem images. Targets the "Xenix V" (s5fs-compatible) variant — the layout Linux's historical `sysv` driver mounted as `-t sysv -o xenix`: 1024-byte blocks, 64-byte inodes with 24-bit zone pointers, 16-byte directory entries (u16 inode + 14-char name), and the `0xFD187E20` superblock magic at block-relative offset 504.
+Writes a new Xenix volume with blocks of 1024 bytes, laid out as in `docs/SYSV-ON-DISK.md`.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `XenixWriter` | `XenixWriter(Stream output, bool leaveOpen = false)` | Initializes a new instance of `XenixWriter`. |
-| `DeduplicateWithLinks` | `bool DeduplicateWithLinks { get; set; }` | Store one copy of files whose bytes are identical and give the rest a second name for it. |
-| `MakeSparse` | `bool MakeSparse { get; set; }` | Leave a zone unallocated where the file holds nothing but zeros. |
-| `AddFile` | `void AddFile(string path, byte[] data)` | Registers a file to be embedded into the emitted image. |
-| `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `Finish` | `void Finish()` | Builds the directory/inode/data layout and writes the image. |
+| `XenixWriter` | `XenixWriter(Stream output, bool leaveOpen = false)` |  |
+| `DeduplicateWithLinks` | `bool DeduplicateWithLinks { get; set; }` | Whether files of the same content are stored once, under several names. |
+| `MakeSparse` | `bool MakeSparse { get; set; }` | Whether blocks of zeros are left out. A pointer of 0 stands for one. |
+| `AddFile` | `void AddFile(string path, byte[] data)` | Adds a file. The folders in its path are made as needed. |
+| `Dispose` | `void Dispose()` |  |
+| `Finish` | `void Finish()` | Writes the volume. |
 
 ### Namespace `FileSystem.Xfs`
 

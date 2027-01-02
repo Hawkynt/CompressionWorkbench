@@ -19,4 +19,5 @@ public sealed class SysVEntry {
   /// Gets a value indicating whether is directory.
   /// </summary>
   public bool IsDirectory { get; init; }
+  internal S5Node? Node { get; init; }
 }
