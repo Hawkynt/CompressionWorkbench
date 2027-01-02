@@ -215,7 +215,7 @@ public sealed class CpioFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     while (r.ReadNextHeader() is { } entry) {
       if (files != null && !MatchesFilter(entry.Name, files)) { r.SkipCurrentEntryData(); continue; }
       if (entry.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, entry.Name));
+        CreateEntryDirectory(outputDir, entry.Name);
         r.SkipCurrentEntryData();
         continue;
       }

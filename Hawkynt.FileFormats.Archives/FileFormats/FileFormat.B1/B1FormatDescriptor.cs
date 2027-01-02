@@ -43,7 +43,7 @@ public sealed class B1FormatDescriptor : IFormatDescriptor, IArchiveFormatOperat
     var r = new B1Reader(stream, password);
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.FileName, files)) continue;
-      if (e.IsDirectory) Directory.CreateDirectory(Path.Combine(outputDir, e.FileName));
+      if (e.IsDirectory) CreateEntryDirectory(outputDir, e.FileName);
       else WriteFile(outputDir, e.FileName, r.Extract(e));
     }
   }

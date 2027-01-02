@@ -1392,15 +1392,6 @@ public static class ArchiveOperations {
 
   // ── Helpers ────────────────────────────────────────────────────────
 
-  private static void WriteFile(string baseDir, string entryName, byte[] data) {
-    var safeName = entryName.Replace('\\', '/').TrimStart('/');
-    if (safeName.Contains("..")) safeName = Path.GetFileName(safeName);
-    var fullPath = Path.Combine(baseDir, safeName);
-    var dir = Path.GetDirectoryName(fullPath);
-    if (dir != null) Directory.CreateDirectory(dir);
-    File.WriteAllBytes(fullPath, data);
-  }
-
   private static bool MatchesFilter(string name, string[] filters)
     => filters.Any(f => name.Equals(f, StringComparison.OrdinalIgnoreCase) ||
                         name.EndsWith("/" + f, StringComparison.OrdinalIgnoreCase) ||
@@ -1475,20 +1466,18 @@ public static class ArchiveOperations {
     try {
       Directory.CreateDirectory(tempDir);
       Extract(archivePath, tempDir, password, [entryPath]);
-      // Look where the extractor actually wrote, which means repeating its
-      // sanitising rather than combining the raw entry name. A filesystem
+      // Look where the extractor actually wrote, which means asking for the
+      // same path rather than combining the raw entry name. A filesystem
       // descriptor names its entries from the volume root ("/HELLO.TXT"), and
       // Path.Combine throws the base directory away the moment its second
       // argument is rooted — the lookup then probed "/HELLO.TXT" on the host
       // and reported the entry as empty instead of missing.
-      var relative = entryPath.Replace('\\', '/').TrimStart('/');
-      if (relative.Contains("..")) relative = Path.GetFileName(relative);
-      var file = Path.Combine(tempDir, relative.Replace('/', Path.DirectorySeparatorChar));
+      var file = Compression.Registry.FormatHelpers.EntryPath(tempDir, entryPath);
       if (File.Exists(file)) return File.ReadAllBytes(file);
 
       // Descriptors are free to place an entry under a path of their own
       // making; the leaf name is the last thing still shared with the request.
-      var leaf = Path.GetFileName(relative);
+      var leaf = file == tempDir ? "" : Path.GetFileName(file);
       var fallback = leaf.Length == 0
         ? null
         : Directory.EnumerateFiles(tempDir, "*", SearchOption.AllDirectories)

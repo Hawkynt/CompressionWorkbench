@@ -217,7 +217,7 @@ public sealed class ZipFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     var r = new ZipReader(stream, password: password);
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.FileName, files)) continue;
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, e.FileName)); continue; }
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, e.FileName); continue; }
 
       // Stored entries stream straight to disk; an entry past the array limit
       // cannot be materialised at all. Compressed ones still go through the

@@ -156,10 +156,7 @@ public sealed class FlaFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
       using var archive = new ZipReader(source);
       foreach (var entry in archive.Entries) {
         if (files != null && files.Length > 0 && !MatchesFilter(entry.FileName, files)) continue;
-        var safeName = entry.FileName.Replace('\\', '/').Trim('/');
-        if (safeName.Contains("..", StringComparison.Ordinal)) safeName = Path.GetFileName(safeName);
-        if (safeName.Length == 0) continue;
-        var path = Path.Combine(outputDir, safeName.Replace('/', Path.DirectorySeparatorChar));
+        var path = EntryPath(outputDir, entry.FileName);
         if (entry.IsDirectory) {
           // Folder entries (Flash writes 'LIBRARY/' even for an empty library) become folders.
           Directory.CreateDirectory(path);

@@ -162,7 +162,7 @@ public sealed class RpmFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     var cpioReader = new FileFormat.Cpio.CpioReader(payload, leaveOpen: true);
     foreach (var (entry, data) in cpioReader.ReadAll()) {
       if (files != null && !MatchesFilter(entry.Name, files)) continue;
-      if (entry.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, entry.Name)); continue; }
+      if (entry.IsDirectory) { CreateEntryDirectory(outputDir, entry.Name); continue; }
       WriteFile(outputDir, entry.Name, data);
     }
   }

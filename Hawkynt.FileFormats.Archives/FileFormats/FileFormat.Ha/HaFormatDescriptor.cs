@@ -74,7 +74,7 @@ public sealed class HaFormatDescriptor : IFormatDescriptor, IArchiveFormatOperat
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.FileName, files)) continue;
       if (e.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, e.FileName));
+        CreateEntryDirectory(outputDir, e.FileName);
         continue;
       }
       if (e.IsSpecial) {

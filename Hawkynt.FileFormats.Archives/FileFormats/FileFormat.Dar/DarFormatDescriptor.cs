@@ -326,12 +326,12 @@ public sealed class DarFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
         continue;
       switch (entry.Kind) {
         case DarEntryKind.Directory:
-          Directory.CreateDirectory(SafeDirectory(outputDir, entry.Path));
+          CreateEntryDirectory(outputDir, entry.Path);
           continue;
         case DarEntryKind.File or DarEntryKind.Door when entry.HasData: {
           using (var target = CreateEntryFile(outputDir, entry.Path))
             archive.CopyData(entry, target);
-          ApplyMetadata(Path.Combine(outputDir, entry.Path.Replace('/', Path.DirectorySeparatorChar)), entry);
+          ApplyMetadata(EntryPath(outputDir, entry.Path), entry);
           continue;
         }
         case DarEntryKind.File when entry.Status == DarSavedStatus.Delta:
@@ -340,13 +340,6 @@ public sealed class DarFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
           continue; // no data in this archive, or not a regular file
       }
     }
-  }
-
-  private static string SafeDirectory(string outputDir, string path) {
-    var safe = path.Replace('\\', '/').TrimStart('/');
-    if (safe.Contains(".."))
-      safe = Path.GetFileName(safe);
-    return Path.Combine(outputDir, safe);
   }
 
   private static void ApplyMetadata(string path, DarEntry entry) {

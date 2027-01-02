@@ -52,7 +52,7 @@ public sealed class UnityPackageFormatDescriptor : IFormatDescriptor, IArchiveFo
   public void Extract(Stream stream, string outputDir, string? password, string[]? files) {
     foreach (var a in UnityPackage.Read(stream)) {
       if (files == null || MatchesFilter(a.Path, files)) {
-        if (a.Asset == null) Directory.CreateDirectory(Path.Combine(outputDir, a.Path));
+        if (a.Asset == null) CreateEntryDirectory(outputDir, a.Path);
         else WriteFile(outputDir, a.Path, a.Asset);
       }
       if (a.Meta != null && (files == null || MatchesFilter(a.Path + MetaSuffix, files)))

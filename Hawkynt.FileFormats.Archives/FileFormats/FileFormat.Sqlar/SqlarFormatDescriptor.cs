@@ -99,7 +99,7 @@ public sealed class SqlarFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
     foreach (var e in entries) {
       if (files != null && files.Length > 0 && !MatchesFilter(e.Name, files)) continue;
       if (e.IsDirectory) {
-        Directory.CreateDirectory(SafeJoin(outputDir, e.Name));
+        CreateEntryDirectory(outputDir, e.Name);
         continue;
       }
       WriteFile(outputDir, e.Name, e.Content());
@@ -171,12 +171,4 @@ public sealed class SqlarFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   }
 
   private static string Normalize(string name) => name.Replace('\\', '/').Trim('/');
-
-  private static string SafeJoin(string root, string name) {
-    var full = Path.GetFullPath(Path.Combine(root, name));
-    var rootFull = Path.GetFullPath(root);
-    if (!full.StartsWith(rootFull, StringComparison.Ordinal))
-      throw new InvalidDataException($"sqlar: '{name}' escapes the output directory.");
-    return full;
-  }
 }

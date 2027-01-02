@@ -72,7 +72,7 @@ public sealed class McmFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
       if (files != null && !MatchesFilter(file.Name, files))
         continue;
       if (file.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, file.Name));
+        CreateEntryDirectory(outputDir, file.Name);
         continue;
       }
       WriteFile(outputDir, file.Name, contents[i]);

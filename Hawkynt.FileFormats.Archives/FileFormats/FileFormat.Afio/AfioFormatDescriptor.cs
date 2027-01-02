@@ -123,7 +123,7 @@ public sealed class AfioFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     foreach (var m in members) {
       if (files != null && files.Length > 0 && !MatchesFilter(m.Name, files)) continue;
       if (m.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, m.Name.Replace('\\', '/').TrimStart('/')));
+        CreateEntryDirectory(outputDir, m.Name);
         continue;
       }
       WriteFile(outputDir, m.Name, Materialize(m));

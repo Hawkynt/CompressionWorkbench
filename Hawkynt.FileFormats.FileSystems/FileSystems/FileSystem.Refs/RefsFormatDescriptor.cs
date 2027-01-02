@@ -258,7 +258,7 @@ public sealed class RefsFormatDescriptor :
         foreach (var record in records) {
           if (!MatchesRequested(record.Path, files)) continue;
           if (record.IsDirectory) {
-            Directory.CreateDirectory(Path.Combine(outputDir, record.Path.Replace('/', Path.DirectorySeparatorChar)));
+            CreateEntryDirectory(outputDir, record.Path);
             continue;
           }
           // A stream layout the namespace reader does not decode surfaces as "resident" without
@@ -436,9 +436,7 @@ public sealed class RefsFormatDescriptor :
     }
 
     if (MatchesRequested("FULL.refs", files)) {
-      var outPath = Path.Combine(outputDir, "FULL.refs");
-      Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
-      using var output = File.Create(outPath);
+      using var output = CreateEntryFile(outputDir, "FULL.refs");
       if (stream.CanSeek) stream.Position = 0;
       stream.CopyTo(output);
     }

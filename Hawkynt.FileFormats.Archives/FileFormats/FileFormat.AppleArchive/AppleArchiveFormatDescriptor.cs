@@ -52,7 +52,7 @@ public sealed class AppleArchiveFormatDescriptor : IFormatDescriptor, IArchiveFo
     foreach (var e in r.Entries) {
       if (e.Path.Length == 0) continue;
       if (files != null && !MatchesFilter(e.Path, files)) continue;
-      if (e.IsDirectory) Directory.CreateDirectory(Path.Combine(outputDir, e.Path));
+      if (e.IsDirectory) CreateEntryDirectory(outputDir, e.Path);
       else if (e.Type == 'F') WriteFile(outputDir, e.Path, r.Extract(e));
     }
   }

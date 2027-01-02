@@ -50,7 +50,7 @@ public sealed class LfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     var r = new LfsReader(stream);
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.Path, files)) continue;
-      if (e.IsDirectory) Directory.CreateDirectory(Path.Combine(outputDir, e.Path.Replace('/', Path.DirectorySeparatorChar)));
+      if (e.IsDirectory) CreateEntryDirectory(outputDir, e.Path);
       else if (e.IsFile) WriteFile(outputDir, e.Path, r.Extract(e));
     }
   }

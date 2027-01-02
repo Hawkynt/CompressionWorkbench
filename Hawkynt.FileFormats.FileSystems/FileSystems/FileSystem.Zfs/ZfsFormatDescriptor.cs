@@ -110,7 +110,7 @@ public sealed class ZfsFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
       foreach (var e in reader.Entries) {
         if (files is { Length: > 0 } && !MatchesFilter(e.Name, files)) continue;
         if (e.IsDirectory) {
-          Directory.CreateDirectory(Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar)));
+          CreateEntryDirectory(outputDir, e.Name);
           continue;
         }
         using var output = CreateEntryFile(outputDir, e.Name);

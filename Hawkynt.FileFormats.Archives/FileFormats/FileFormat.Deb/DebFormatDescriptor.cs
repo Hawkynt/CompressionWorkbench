@@ -129,7 +129,7 @@ public sealed class DebFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     var r = new DebReader(stream);
     foreach (var e in r.ReadDataEntries()) {
       if (files != null && !MatchesFilter(e.Path, files)) continue;
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, e.Path)); continue; }
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, e.Path); continue; }
       WriteFile(outputDir, e.Path, e.Data);
     }
   }

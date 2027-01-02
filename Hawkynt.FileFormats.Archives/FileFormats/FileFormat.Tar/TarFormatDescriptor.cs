@@ -256,7 +256,7 @@ public sealed class TarFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     var r = new TarReader(stream);
     while (r.GetNextEntry() is { } e) {
       if (files != null && !MatchesFilter(e.Name, files)) { r.Skip(); continue; }
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, e.Name)); r.Skip(); continue; }
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, e.Name); r.Skip(); continue; }
       // Stream the entry straight to disk: an entry past the array limit cannot
       // be materialised, and there is no reason to buffer the smaller ones either.
       string written;

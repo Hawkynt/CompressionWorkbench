@@ -147,13 +147,7 @@ public sealed class LeveldbFormatDescriptor : IFormatDescriptor, IArchiveFormatO
 
   // Copies a byte range from the stream directly into a target file using a bounded 64 KB buffer.
   private static void StreamCopyRange(Stream stream, string outputDir, string entryName, long offset, long length) {
-    var safeName = entryName.Replace('\\', '/').TrimStart('/');
-    if (safeName.Contains("..")) safeName = Path.GetFileName(safeName);
-    var fullPath = Path.Combine(outputDir, safeName);
-    var dir = Path.GetDirectoryName(fullPath);
-    if (dir != null) Directory.CreateDirectory(dir);
-
-    using var outStream = File.Create(fullPath);
+    using var outStream = CreateEntryFile(outputDir, entryName);
     if (length <= 0) return;
 
     stream.Seek(offset, SeekOrigin.Begin);

@@ -185,12 +185,8 @@ public static class BitRockContentScanner {
         if (accept != null && !accept(entry.Name))
           continue;
 
-        var full = SafeJoin(rootDir, entry.Name);
-        var dir = Path.GetDirectoryName(full);
-        if (dir != null)
-          Directory.CreateDirectory(dir);
         using (var es = tar.GetEntryStream())
-        using (var outFs = File.Create(full))
+        using (var outFs = Compression.Registry.FormatHelpers.CreateEntryFile(rootDir, entry.Name))
           es.CopyTo(outFs, 1 << 20);
         ++files;
         bytes += entry.Size;
@@ -246,13 +242,6 @@ public static class BitRockContentScanner {
       }
       return false;
     }
-  }
-
-  private static string SafeJoin(string root, string name) {
-    var safe = name.Replace('\\', '/').TrimStart('/');
-    if (safe.Contains(".."))
-      safe = string.Join('/', safe.Split('/').Where(s => s != ".."));
-    return Path.Combine(root, safe);
   }
 }
 

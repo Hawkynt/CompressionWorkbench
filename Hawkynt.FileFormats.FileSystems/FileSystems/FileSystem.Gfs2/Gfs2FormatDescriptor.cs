@@ -183,9 +183,7 @@ public sealed class Gfs2FormatDescriptor
         foreach (var e in r.Entries) {
           if (e.IsDirectory) continue;
           if (files != null && files.Length > 0 && !MatchesFilter(e.Name, files)) continue;
-          var target = Path.Combine(outputDir, e.Name.Replace('/', Path.DirectorySeparatorChar));
-          Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-          using var output = File.Create(target);
+          using var output = CreateEntryFile(outputDir, e.Name);
           r.ExtractTo(e, output);
         }
         return;

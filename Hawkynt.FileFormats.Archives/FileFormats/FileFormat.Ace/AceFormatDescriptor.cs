@@ -120,7 +120,7 @@ public sealed class AceFormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     foreach (var e in r.Entries) {
       if (files != null && !MatchesFilter(e.FileName, files)) continue;
       if (e.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, e.FileName));
+        CreateEntryDirectory(outputDir, e.FileName);
         continue;
       }
       WriteFile(outputDir, e.FileName, r.ExtractEntry(e));

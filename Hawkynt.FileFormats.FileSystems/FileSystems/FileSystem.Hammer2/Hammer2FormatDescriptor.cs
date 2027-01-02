@@ -444,9 +444,7 @@ public sealed class Hammer2FormatDescriptor : IFormatDescriptor, IArchiveFormatO
       foreach (var file in reader.EnumerateFiles()) {
         ++extracted;
         if (files is { Length: > 0 } && !MatchesFilter(file.Path, files)) continue;
-        var target = Path.Combine(outputDir, file.Path.Replace('/', Path.DirectorySeparatorChar));
-        Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-        using var output = File.Create(target);
+        using var output = CreateEntryFile(outputDir, file.Path);
         reader.ExtractTo(file, output);
       }
     } catch {

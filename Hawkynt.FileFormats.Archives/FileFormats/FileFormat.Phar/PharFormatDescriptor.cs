@@ -49,7 +49,7 @@ public sealed class PharFormatDescriptor : IFormatDescriptor, IArchiveFormatOper
     foreach (var e in r.Entries) {
       var name = e.IsDirectory ? e.Name.TrimEnd('/') : e.Name;
       if (files != null && !MatchesFilter(name, files)) continue;
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, name)); continue; }
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, name); continue; }
       WriteFile(outputDir, name, r.Extract(e));
     }
   }

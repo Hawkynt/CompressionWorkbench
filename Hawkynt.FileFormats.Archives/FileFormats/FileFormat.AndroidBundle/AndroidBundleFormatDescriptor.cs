@@ -174,7 +174,7 @@ public sealed class AndroidBundleFormatDescriptor : IFormatDescriptor, IArchiveF
     foreach (var e in r.Entries) {
       var rewritten = RewriteName(e.FileName);
       if (files != null && !MatchesFilter(rewritten, files)) continue;
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, rewritten)); continue; }
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, rewritten); continue; }
       var data = r.ExtractEntry(e);
       WriteFile(outputDir, rewritten, data);
       if (e.FileName.Equals("BundleConfig.pb", StringComparison.OrdinalIgnoreCase))

@@ -80,7 +80,7 @@ public sealed class VentiFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
     foreach (var (path, e, tree) in Walk(stream)) {
       if (files != null && !MatchesFilter(path, files)) continue;
       if (e == null || e.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, path.Replace('/', Path.DirectorySeparatorChar)));
+        CreateEntryDirectory(outputDir, path);
         continue;
       }
       WriteFile(outputDir, path, tree!.Extract(e));

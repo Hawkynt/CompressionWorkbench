@@ -195,7 +195,7 @@ public sealed class Cb7FormatDescriptor : IFormatDescriptor, IArchiveFormatOpera
     for (var i = 0; i < r.Entries.Count; ++i) {
       var e = r.Entries[i];
       if (files != null && !MatchesFilter(e.Name, files)) continue;
-      if (e.IsDirectory) { Directory.CreateDirectory(Path.Combine(outputDir, e.Name)); continue; }
+      if (e.IsDirectory) { CreateEntryDirectory(outputDir, e.Name); continue; }
       WriteFile(outputDir, e.Name, r.Extract(i));
     }
   }

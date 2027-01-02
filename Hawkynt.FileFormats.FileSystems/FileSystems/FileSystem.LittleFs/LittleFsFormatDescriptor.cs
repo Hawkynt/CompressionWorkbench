@@ -158,9 +158,7 @@ public sealed class LittleFsFormatDescriptor : IFormatDescriptor, IArchiveFormat
         foreach (var f in reader.Files) {
           if (files != null && files.Length > 0 && !MatchesFilter(f.Path, files))
             continue;
-          var target = Path.Combine(outputDir, f.Path.Replace('/', Path.DirectorySeparatorChar));
-          Directory.CreateDirectory(Path.GetDirectoryName(target) ?? outputDir);
-          using var output = File.Create(target);
+          using var output = CreateEntryFile(outputDir, f.Path);
           reader.ReadFileTo(f, output);
         }
         return;

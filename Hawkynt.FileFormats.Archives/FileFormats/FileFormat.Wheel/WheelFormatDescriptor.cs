@@ -120,7 +120,7 @@ public sealed class WheelFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
       if (files != null && files.Length > 0 && !MatchesFilter(e.FileName, files))
         continue;
       if (e.IsDirectory) {
-        Directory.CreateDirectory(Path.Combine(outputDir, e.FileName));
+        CreateEntryDirectory(outputDir, e.FileName);
         continue;
       }
       WriteFile(outputDir, e.FileName, zip.ExtractEntry(e));

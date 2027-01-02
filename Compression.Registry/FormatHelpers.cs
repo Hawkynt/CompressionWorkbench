@@ -44,7 +44,8 @@ public static class FormatHelpers {
   /// instead of materialising it, which an entry larger than a byte[] requires.
   /// </summary>
   public static FileStream CreateEntryFile(string baseDir, string entryName) {
-    var fullPath = SafeEntryPath(baseDir, entryName);
+    var fullPath = EntryPath(baseDir, entryName);
+    if (fullPath == baseDir) fullPath = Path.Combine(baseDir, "_");
     var dir = Path.GetDirectoryName(fullPath);
     if (dir != null) Directory.CreateDirectory(dir);
     return File.Create(fullPath);
@@ -56,17 +57,22 @@ public static class FormatHelpers {
   /// folder of an archive then survives extraction.
   /// </summary>
   public static string CreateEntryDirectory(string baseDir, string entryName) {
-    var fullPath = SafeEntryPath(baseDir, entryName.Replace('\\', '/').TrimEnd('/'));
+    var fullPath = EntryPath(baseDir, entryName);
     Directory.CreateDirectory(fullPath);
     return fullPath;
   }
 
-  private static string SafeEntryPath(string baseDir, string entryName) {
-    var safeName = entryName.Replace('\\', '/').TrimStart('/');
-    if (safeName.Contains("..")) safeName = Path.GetFileName(safeName);
-    safeName = string.Join('/', safeName.Split('/').Select(static s => HostFileName(s, OperatingSystem.IsWindows())));
-    return Path.Combine(baseDir, safeName);
-  }
+  /// <summary>
+  /// The host path of the entry <paramref name="entryName"/>, always at or below
+  /// <paramref name="baseDir"/>: a path component that is empty, <c>.</c> or <c>..</c> is left
+  /// out, every other one is kept under its host name. Two dots inside a name
+  /// (<c>refer..c</c>) are part of it. A name without any other component gives
+  /// <paramref name="baseDir"/> itself. An extractor asks here instead of combining the name itself.
+  /// </summary>
+  public static string EntryPath(string baseDir, string entryName)
+    => Path.Combine([baseDir, .. entryName.Replace('\\', '/').Split('/')
+      .Where(static s => s is not ("" or "." or ".."))
+      .Select(static s => HostFileName(s, OperatingSystem.IsWindows()))]);
 
   private static readonly HashSet<string> WindowsDeviceNames = new(StringComparer.OrdinalIgnoreCase) {
     "CON", "PRN", "AUX", "NUL",
