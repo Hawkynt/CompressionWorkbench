@@ -4,21 +4,23 @@ using System.Security.Cryptography;
 using System.Text;
 using Compression.Lib;
 using Compression.Registry;
+using FileSystem.Coherent;
 using FileSystem.SysV;
+using FileSystem.UnixV7;
 using FileSystem.Xenix;
 
 namespace Compression.Tests.SysV;
 
 /// <summary>
-/// Volumes of System V and Xenix, whole, damaged and changed, against what the Linux kernel read
+/// Volumes of System V, Xenix, Coherent and UNIX V7, whole, damaged and changed, against what the Linux kernel read
 /// from them; see <c>ReferenceVectors/README.md</c>.
 /// </summary>
 [TestFixture]
 public sealed class S5ReferenceImageTests {
-  private static readonly string[] Volumes = ["sysv-r4", "sysv-r4-2k", "sysv-r4-be", "sysv-r2", "xenix"];
+  private static readonly string[] Volumes = ["sysv-r4", "sysv-r4-2k", "sysv-r4-be", "sysv-r2", "xenix", "coherent", "v7", "v7-le"];
 
-  /// <summary>Volumes this library wrote, two of them with the superblock of an earlier version.</summary>
-  private static readonly string[] OwnVolumes = ["sysv-r4-512", "sysv-earlier", "xenix-earlier"];
+  /// <summary>Volumes this library wrote, three of them with the superblock of an earlier version.</summary>
+  private static readonly string[] OwnVolumes = ["sysv-r4-512", "sysv-earlier", "xenix-earlier", "coherent-earlier"];
 
   private static readonly string[] AllVolumes = [.. Volumes, .. OwnVolumes];
 
@@ -85,7 +87,7 @@ public sealed class S5ReferenceImageTests {
   // ── volumes with the superblock of an earlier version ──────────────────
 
   [Test]
-  public void AnyChangeToAnEarlierVolume_GivesItARealSuperblock([Values("sysv-earlier", "xenix-earlier")] string name, [Values("add", "wipe")] string change) {
+  public void AnyChangeToAnEarlierVolume_GivesItARealSuperblock([Values("sysv-earlier", "xenix-earlier", "coherent-earlier")] string name, [Values("add", "wipe")] string change) {
     var format = Format(Image(name));
     using var image = Stream(Image(name));
     Assert.That(IsListExact(image.ToArray()), Is.False);
@@ -262,7 +264,7 @@ public sealed class S5ReferenceImageTests {
   }
 
   [Test]
-  public void ADamagedVolume_IsNotChanged([Values("sysv-r4", "sysv-r4-be", "xenix")] string name) {
+  public void ADamagedVolume_IsNotChanged([Values("sysv-r4", "sysv-r4-be", "xenix", "coherent", "v7")] string name) {
     var before = Image(name);
     before[RunsOf(before, "pieces.bin")[3].Pointer] ^= 1;
     var format = Format(before);
@@ -276,7 +278,7 @@ public sealed class S5ReferenceImageTests {
   }
 
   [Test]
-  public void ShrinkingAVolumeOfAnotherMaker_PassesItOnAsItIs([Values("sysv-r4", "sysv-r4-be", "xenix")] string name) {
+  public void ShrinkingAVolumeOfAnotherMaker_PassesItOnAsItIs([Values("sysv-r4", "sysv-r4-be", "xenix", "coherent", "v7")] string name) {
     var before = Image(name);
     using var output = new MemoryStream();
 
@@ -287,7 +289,7 @@ public sealed class S5ReferenceImageTests {
 
   // ── volumes of this library ────────────────────────────────────────────
 
-  private static readonly IArchiveFormatOperations[] Formats = [new SysVFormatDescriptor(), new XenixFormatDescriptor()];
+  private static readonly IArchiveFormatOperations[] Formats = [new SysVFormatDescriptor(), new XenixFormatDescriptor(), new CoherentFormatDescriptor(), new UnixV7FormatDescriptor()];
 
   private static MemoryStream Create(IArchiveFormatOperations format, params (string Name, byte[] Data)[] files) {
     var image = new MemoryStream();
@@ -336,6 +338,54 @@ public sealed class S5ReferenceImageTests {
     });
   }
 
+  /// <summary>The same for the systems of the PDP-11, whose 32-bit numbers have the high half first.</summary>
+  [Test]
+  public void ANewVolume_HasTheSuperblockOfItsPdpSystem([Values] bool coherent) {
+    using var image = Create(Formats[coherent ? 2 : 3], ("a.bin", new byte[6000]));
+    var bytes = image.ToArray();
+    ushort U16(int offset) => BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(512 + offset));
+    uint U32(int offset) => (uint)U16(offset) << 16 | U16(offset + 2);
+    var (inodes, time, total) = coherent ? (264, 470, 474) : (208, 414, 418);
+    var blocks = bytes.Length / 512;
+    // What is taken: boot block, superblock, the inodes, the root folder, twelve blocks of the file and one of pointers.
+    var free = blocks - U16(0) - 14;
+
+    Assert.Multiple(() => {
+      Assert.That(bytes.AsSpan(0, 512).ContainsAnyExcept((byte)0), Is.False, "the boot block is empty");
+      Assert.That(U32(2), Is.EqualTo(blocks), "blocks");
+      Assert.That(U32(time), Is.EqualTo(DateTimeOffset.UtcNow.ToUnixTimeSeconds()).Within(600), "time");
+      Assert.That(U32(total), Is.EqualTo(free), "free blocks");
+      Assert.That(U16(total + 4), Is.EqualTo((U16(0) - 2) * 8 - 3), "free inodes");
+      // V7 starts with none listed, and the system searches the table.
+      Assert.That(U16(inodes), Is.EqualTo(coherent ? U16(total + 4) : 0), "listed inodes");
+      Assert.That(IsListExact(bytes));
+      if (coherent) Assert.That(Encoding.ASCII.GetString(bytes, 512 + 484, 12), Is.EqualTo("nonamenopack"));
+    });
+  }
+
+  /// <summary>Pointer blocks hold four bytes per number in the order of a PDP-11: 128, not 170 of three bytes.</summary>
+  [Test]
+  public void APointerBlock_HoldsNumbersOfFourBytes([Values("coherent", "v7")] string name) {
+    var image = Image(name);
+    var run = RunsOf(image, "noise.bin").First(r => r.PointerSize == 4);
+    var number = image.AsSpan((int)run.Pointer, 4);
+
+    Assert.That((uint)BinaryPrimitives.ReadUInt16LittleEndian(number) << 16 | BinaryPrimitives.ReadUInt16LittleEndian(number[2..]), Is.EqualTo(run.Block));
+  }
+
+  /// <summary>Volumes of Coherent have their superblock in block 1 only, and seldom the names mkfs gives.</summary>
+  [Test]
+  public void ACoherentVolumeWithNamesOfItsOwn_IsRead() {
+    var image = Image("coherent");
+    "disk1 v4.2\0\0"u8.CopyTo(image.AsSpan(996));
+    image.AsSpan(0, 512).Fill(0xEB);
+    var format = Formats[2];
+
+    format.Extract(new MemoryStream(image), this.Target, null, null);
+
+    AssertTree(this.Target, "coherent");
+  }
+
   [TestCaseSource(nameof(Formats))]
   public void NamesAndFolders_AreKept(IArchiveFormatOperations format) {
     using var image = Create(format, ("a/größe.txt", [1]), ("b/größe.txt", [2]), ("b/fourteen-bytes", [3]));
@@ -363,11 +413,17 @@ public sealed class S5ReferenceImageTests {
 
   // ── helpers ────────────────────────────────────────────────────────────
 
-  private static bool IsXenix(byte[] image) => image.AsSpan(2040, 4).SequenceEqual(new byte[] { 0x44, 0x55, 0x2B, 0 });
+  /// <summary>System V and Xenix have a magic number and Coherent has names. V7 has nothing of the kind, so it is what is left.</summary>
+  private static S5Family FamilyOf(byte[] image) {
+    var start = image.AsSpan(0, 20 * 1024);
+    if (start.Slice(2040, 4).SequenceEqual(new byte[] { 0x44, 0x55, 0x2B, 0 })) return S5Family.Xenix;
+    if (start.IndexOf(new byte[] { 0x20, 0x7E, 0x18, 0xFD }) >= 0 || start.IndexOf(new byte[] { 0xFD, 0x18, 0x7E, 0x20 }) >= 0) return S5Family.SystemV;
+    return start.Slice(996, 12).SequenceEqual("nonamenopack"u8) ? S5Family.Coherent : S5Family.V7;
+  }
 
-  private static IArchiveFormatOperations Format(byte[] image) => Formats[IsXenix(image) ? 1 : 0];
+  private static IArchiveFormatOperations Format(byte[] image) => Formats[(int)FamilyOf(image)];
 
-  private static S5Tree Tree(byte[] image) => new(new MemoryStream(image), IsXenix(image));
+  private static S5Tree Tree(byte[] image) => new(new MemoryStream(image), FamilyOf(image));
 
   /// <summary>Whether the free list and the totals name just what nothing else has.</summary>
   private static bool IsListExact(byte[] image) {
@@ -462,7 +518,7 @@ public sealed class S5ReferenceImageTests {
   }
 
   private ArchiveTestResult Verdict(byte[] image) {
-    var path = Path.Combine(this._folder, IsXenix(image) ? "image.xnx" : "image.s5");
+    var path = Path.Combine(this._folder, "image" + ((IFormatDescriptor)Format(image)).DefaultExtension);
     File.WriteAllBytes(path, image);
     return ArchiveOperations.TestDetailed(path, null);
   }

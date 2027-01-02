@@ -11,7 +11,7 @@ namespace FileSystem.SysV;
 /// <remarks>
 /// While blocks move, the free list does not fit the files. <see cref="Finish"/> builds it anew.
 /// </remarks>
-internal sealed class S5Mover(bool xenix) : IFilesystemBlockMover {
+internal sealed class S5Mover(S5Family family) : IFilesystemBlockMover {
   private readonly record struct Owner(long Pointer, int PointerSize, string File);
 
   private readonly Dictionary<long, Owner> _owners = [];
@@ -26,7 +26,7 @@ internal sealed class S5Mover(bool xenix) : IFilesystemBlockMover {
   /// <exception cref="NotSupportedException">The volume is damaged.</exception>
   public void Init(Stream image) {
     ArgumentNullException.ThrowIfNull(image);
-    using var tree = new S5Tree(image, xenix);
+    using var tree = new S5Tree(image, family);
     S5Editor.RequireChangeable(tree);
     this._geometry = tree.Geometry;
     this._owners.Clear();
@@ -47,10 +47,14 @@ internal sealed class S5Mover(bool xenix) : IFilesystemBlockMover {
   public void Finish(Stream image) {
     var g = this._geometry!;
     if (!g.IsLegacy) {
+      // One entry that is no block for files: an empty list is a right one on some systems.
+      var list = new byte[g.Fields.Free - g.Fields.FreeCount + 4];
+      g.Write16(list, 1);
+      g.Write32(list.AsSpan(^4..), 1);
       image.Position = g.Start + g.Fields.At + g.Fields.FreeCount;
-      image.Write([0, 0]);
+      image.Write(list);
     }
-    S5Editor.Edit(image, xenix, _ => true);
+    S5Editor.Edit(image, family, _ => true);
   }
 
   public void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false) {

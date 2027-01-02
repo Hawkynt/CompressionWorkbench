@@ -106,7 +106,7 @@ public class CoherentWormTests {
 
   // Boundary: file straddles into double-indirect zones.
   // direct: 10 * 512 = 5120 bytes
-  // single-indirect: 170 * 512 = 87,040 bytes → total cap 92,160 bytes
+  // single-indirect: 128 * 512 = 65,536 bytes → total cap 70,656 bytes
   // So 100,000 bytes spills into double-indirect.
   [Test, Category("Boundary")]
   public void Writer_HandlesDoubleIndirectSpill() {
@@ -151,28 +151,25 @@ public class CoherentWormTests {
     Assert.That(Encoding.ASCII.GetString(fooBytes), Is.EqualTo("foo content"));
   }
 
-  // The coh_super_block volume strings must be at the offsets the Linux sysv
-  // detect_coherent() reads: s_fname @0x1E4, s_fpack @0x1EA, in the copy at
-  // file offset 512 (and the duplicate at offset 0).
+  // The names of the volume and its pack are in the superblock at 512, where
+  // Coherent and the Linux driver look for them; the boot block holds no copy.
   [Test, Category("HappyPath")]
   public void Writer_PlacesSuperblockStringsAtExpectedOffsets() {
     var img = CreateImage(("hi", "hi"u8.ToArray()));
     Assert.That(img.Length, Is.GreaterThan(512 + 0x1F0));
-    foreach (var b in new[] { 0, 512 }) {
-      Assert.That(Encoding.ASCII.GetString(img.AsSpan(b + 0x1E4, 6).ToArray()), Is.EqualTo("noname"));
-      Assert.That(Encoding.ASCII.GetString(img.AsSpan(b + 0x1EA, 6).ToArray()), Is.EqualTo("nopack"));
-    }
+    Assert.That(Encoding.ASCII.GetString(img, 512 + 484, 12), Is.EqualTo("nonamenopack"));
+    Assert.That(img.AsSpan(0, 512).ContainsAnyExcept((byte)0), Is.False, "the boot block is empty");
   }
 
-  // Superblock s_isize / s_fsize sanity (coh_super_block at file offset 0;
+  // Superblock s_isize / s_fsize sanity (at file offset 512;
   // s_isize is the first data zone, LE u16; s_fsize is PDP-32).
   [Test, Category("HappyPath")]
   public void Writer_SuperblockFieldsAreSane() {
     var payload = new byte[2048];
     var img = CreateImage(("p", payload));
 
-    var isize = BinaryPrimitives.ReadUInt16LittleEndian(img.AsSpan(0, 2));
-    var fsize = ReadPdp32(img.AsSpan(2, 4));
+    var isize = BinaryPrimitives.ReadUInt16LittleEndian(img.AsSpan(512, 2));
+    var fsize = ReadPdp32(img.AsSpan(514, 4));
     Assert.That(isize, Is.GreaterThanOrEqualTo(3), "first data zone is past the two superblock blocks + inode list");
     Assert.That(fsize, Is.GreaterThan(isize), "fsize covers the inode list + at least one data block");
     Assert.That(fsize * 512L, Is.EqualTo(img.Length), "fsize should describe the whole image");
@@ -202,6 +199,9 @@ public class CoherentWormTests {
       var probe = RunWsl($"modinfo sysv 2>/dev/null | head -1; ls /lib/modules/$(uname -r)/kernel/fs/sysv/ 2>/dev/null");
       if (string.IsNullOrWhiteSpace(probe.StdOut) && string.IsNullOrWhiteSpace(probe.StdErr))
         Assert.Ignore("WSL kernel does not ship the sysv filesystem driver.");
+
+      // The driver finds the superblock in block 1, and then reads the one in block 0.
+      using (var disk = File.Open(tmpHost, FileMode.Open)) disk.Write(img, 512, 512);
 
       // Try mounting; allow up to two passes (with and without explicit -t sysv).
       var mountPoint = $"/tmp/coh-mnt-{Guid.NewGuid():N}";

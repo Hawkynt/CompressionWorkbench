@@ -25,7 +25,7 @@ public sealed class SysVReader : IDisposable {
   /// <exception cref="InvalidDataException">There is no volume, or nothing of it can be read.</exception>
   public SysVReader(Stream stream) {
     ArgumentNullException.ThrowIfNull(stream);
-    this._tree = new S5Tree(stream, xenix: false);
+    this._tree = new S5Tree(stream, S5Family.SystemV);
     this.Entries = [.. this._tree.Entries.Select(e => new SysVEntry {
       Name = e.Path,
       Size = this._tree.LengthOf(e.Node),

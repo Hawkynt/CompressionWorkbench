@@ -9221,20 +9221,22 @@ Writes CHFS images as NetBSD's `makefs -t chfs` lays them out (docs/CHFS-ON-DISK
 
 #### `CoherentBlockMover`
 
-Moves a file's blocks inside a Coherent volume and rewrites the three bytes that named each of them.
+Moves blocks of files inside a Coherent volume and points to them anew. Folders and pointer blocks stay where they are.
 
 Implements `IFilesystemBlockMover`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `CoherentBlockMover` | `CoherentBlockMover()` |  |
-| `BlockSize` | `int BlockSize { get; }` | A block, which is what a zone address counts in. |
-| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy: past the superblock and the inode table. |
-| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` | Each call rewrites the pointer naming the block it is given, so a file spread over the volume is simply several calls. |
-| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` | A block may be held outside the volume while the rest of the layout moves, which is what lets a full volume be rearranged at all. |
-| `Init` | `void Init(Stream image)` | Reads the inodes once and notes which three bytes name each block. |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` |  |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` |  |
+| `Finish` | `void Finish(Stream image)` | Builds the list of free blocks anew, once every move is done. |
+| `Init` | `void Init(Stream image)` | Reads which pointer names which block. |
 | `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
 | `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `CoherentEntry`
 
@@ -9250,17 +9252,17 @@ Directory entry from a Coherent FS image.
 
 #### `CoherentExtentMap`
 
-Describes where a Coherent volume keeps its bytes: the superblock, the inode table, each file's data blocks, and the indirect blocks that name them.
+Reports where the bytes of a Coherent volume are: its structures, folders, pointer blocks and the blocks that hold the free list as reserved, the blocks of each file under its first name, and what is free. Each run of a file is an extent of its own, in the order of the file.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the value. |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the extents; none if the volume cannot be read. |
 
 #### `CoherentFormatDescriptor`
 
-Descriptor for Mark Williams Coherent OS file system. Coherent carries no numeric magic — it is recognised by the coh_super_block s_fname/s_fpack volume strings ("noname"/"nopack"), which is exactly how the Linux sysv driver's detect_coherent() identifies it. References: `https://github.com/torvalds/linux/tree/v6.8/fs/sysv` — Linux sysv driver (incl. `detect_coherent()`); pinned at v6.8, the last release before its removalMark Williams Company "COHERENT" manual — original vendor documentation of the filesystem`https://en.wikipedia.org/wiki/Coherent_(operating_system)` — Wikipedia overview
+R/W descriptor for volumes of Coherent, the UNIX-like system of Mark Williams Company. It has no magic number: its usual names are what it is found by, and any other volume is read when the format is asked for. References: `https://github.com/torvalds/linux/tree/v6.8/fs/sysv` — Linux sysv driver; it looks for the names in the superblock, but then reads the boot block in its placeMark Williams Company, "COHERENT Manual" — `filsys.h`, `ino.h`, `mkfs``https://en.wikipedia.org/wiki/Coherent_(operating_system)` — overview
 
-Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `IWipeEmpty`.
+Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ILayoutOptimizable`, `IWipeEmpty`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
@@ -9276,64 +9278,74 @@ Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperati
 | `Id` | `string Id { get; }` | Gets the id. |
 | `MagicSignatures` | `IReadOnlyList<MagicSignature> MagicSignatures { get; }` | Gets the magic signatures. |
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` | Gets the methods. |
+| `ReclaimSupport` | `LayoutReclaim ReclaimSupport { get; }` | A block pointer of zero names no block, so a run of zeros need not be allocated; and the inode counts the names pointing at it, so identical files can share one copy under several of them. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` | Gets the tar compression format id. |
-| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by leaf name) files inside an existing Coherent image via true in-place V7-style inode + zone mutation. Routes through `CoherentInPlaceModifier` — no rebuild fall-back: if the inode table is exhausted (the WORM writer sizes it tight to the originally-committed files) the operation surfaces `IOException`. |
-| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | WORM emission: builds a fresh Coherent filesystem image from the supplied inputs. Directories are flattened (Coherent dirents only support a single-component 14-byte name) and the resulting image self-round-trips via `CoherentReader`. |
-| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Lays the volume out again by moving what is out of place. A block is named once — by a zone slot in the inode, or by an entry in an indirect block — so a move is the copy plus three bytes. |
-| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Where the volume keeps its bytes: the superblock and the inode table, each file's blocks under its name, and the indirect blocks that name them. |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows; it is laid out anew only when its inodes are used up and it has nothing that would be lost. |
+| `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` | Creates a Coherent volume with blocks of 512 bytes. Folders come from the paths of the files. |
+| `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files where the volume lies, builds the free list anew, and keeps the result only if every file reads as before. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Enumerates the extents. |
 | `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Performs the extract entry to memory operation. |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Decodes the supplied input. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Extracts files, folders, links (as files that hold their target) and devices (as empty files). Every whole file is written before damage is reported. |
 | `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
-| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Performs the open entry operation. |
-| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes the named entries from an existing Coherent image. Wipes all data zones AND indirect pointer blocks, then clears the inode slot and the dirent — no forensic recovery of the removed content is possible. |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. |
+| `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` |  |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks but those that hold the free list, what lies behind the end of files, and free inodes and names. Refused on damaged volumes. |
 
 #### `CoherentInPlaceModifier`
 
-True in-place R/W modifier for Mark Williams Coherent OS filesystem images. V7-derived s5fs layout: 512-byte blocks, 64-byte inodes (10 direct + 1/2/3 indirect 3-byte zone pointers), 16-byte directory entries (u16 inode + 14-byte NUL-padded name), superblock at file offset 1024 with magic `0xFD18` at offset 504. In-place semantic. All three public operations mutate the image stream at fixed byte offsets — no full rebuild, no temporary buffer of the whole image: Add — scan the inode table for free slots (mode == 0), scan the data area [`2 + s_isize`, `s_fsize`) for unreferenced zones, write the new inode + indirect blocks + data blocks at those exact offsets, append a 16-byte dirent into the root directory. The underlying stream is extended (and `s_fsize` bumped) only when free zones are exhausted.Replace — locate the entry's inode by leaf name. If the new payload fits inside the inode's existing on-disk zones, rewrite the data zones byte-for-byte at their current block offsets and patch `i_size`. Untouched zones (other files, the inode list, the superblock, the root directory) remain byte-identical. If the new payload no longer fits in the existing zones the operation falls back to Remove + Add.Remove — zero the 16-byte dirent slot in the root directory, zero every zone the inode reaches (direct + single-indirect pointer block + its data blocks + double-indirect pointer block + per-row indirect blocks + their data blocks + triple-indirect chain), zero the 64-byte inode slot. Both the freed zones and the dirent are wiped so no forensic recovery of the removed entry's content or name is possible.Honest scope. Subdirectory mutation is not supported — Add and Remove operate on the root directory only. Replace honours the same root-only convention. Multi-component names are flattened to their leaf before lookup (matching the way `CoherentWriter` emits them and the way the format's 14-byte dirents enforce). The inode table is sized by the WORM writer to the originally-committed files, so adding more files than the table can hold raises `IOException` — callers that want unbounded growth must rebuild the image.The heavy lifting (free-inode scan with SB-overlap exclusion, free-zone reachability scan, tier-aware zone allocation across direct + single-indirect + double-indirect, dirent slot reuse, indirect-pointer block wiping) lives in `CoherentModifier`; this class is the public canonical-signature surface that the descriptor delegates to.
+Adds, replaces and removes files of a Coherent volume where it lies.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `Add` | `static void Add(Stream image, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds the given files to the root directory of `image` using V7-style in-place inode + zone allocation. Each input's leaf name (last path component, truncated to 14 bytes) is used as the on-disk dirent name; an existing entry with the same leaf is replaced. |
-| `Remove` | `static bool Remove(Stream image, string name)` | Removes the named root-level entry from `image`. Wipes every reachable zone (data + indirect pointer blocks) and the inode slot, then clears the 16-byte dirent so the slot is reusable by a subsequent Add. Returns false when the name is not present or refers to a directory; true on success. |
-| `Replace` | `static bool Replace(Stream image, string name, byte[] newData)` | Replaces the contents of the named root-level entry with `newData`. When the new payload fits inside the entry's existing direct/indirect zone footprint the rewrite happens at the original block offsets — all other on-disk bytes (other inodes, other files' data, the superblock, the root directory dirent layout) remain byte-identical. Falls back to Remove + Add when the existing zones can no longer hold the new payload, or when the entry does not yet exist. Returns true when the rewrite happened in place, false on the realloc fall-back path. |
+| `Add` | `static void Add(Stream image, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds files, all or none. Folders in their paths are made as needed. |
+| `Add` | `static void Add(Stream image, string name, byte[] data)` | Adds a file, or takes the name away from the one that has it. Folders in the path are made as needed. |
+| `Remove` | `static bool Remove(Stream image, string name)` | Removes a file. Returns false if there is none or the name is that of a folder. |
+| `Replace` | `static bool Replace(Stream image, string name, byte[] newData)` | Gives a file other content. It keeps its inode, and with it its other names, owner and rights. One that is not there is added. |
 
 #### `CoherentModifier`
 
-In-place Coherent FS modifier — random-access Add/Remove against a Coherent image emitted by `CoherentWriter` (or anything else with the same V7-flavoured layout: 512-byte blocks, 64-byte inodes, 24-bit zone pointers, magic 0xFD18 at file offset 1528). Free space discovery. Coherent's V7-style on-disk free-list uses a chained free-block list seeded from `s_free[]/s_nfree` in the superblock and a free-inode cache `s_inode[]/s_ninode`. The `CoherentWriter` intentionally leaves both caches at zero (a fresh image has no free chain yet — the data area is exactly sized to the committed files). The modifier therefore allocates by: Inodes: scanning the inode table for slots whose mode is zero.Zones: building the set of zones reachable from the inode table (direct + single/double/triple indirect pointer blocks themselves and their data zones) and treating any zone in [dataStart, fsize) that is not reachable as free. If none free, the image is grown by extending the underlying stream and bumping `s_fsize`. This matches what V7 `fsck` would reconstruct after a crash that trashed the free-list caches: walk every inode, mark referenced zones, rebuild the free list from the gaps.Tier selection on Add. The same tier rules the writer uses are applied: ≤10 data blocks → direct; ≤10+170 → single-indirect; bigger → double-indirect. Triple-indirect is not emitted (the writer never does either; ~14.5 MB per file is the practical ceiling).Wiping on Remove. The freed data zones AND any freed indirect/double-indirect pointer blocks are zeroed before the inode is cleared. The dirent slot is cleared (inode set to zero, name bytes zeroed) so no forensic recovery of the removed entry's name is possible either. Trailing slack inside the file's last block is wiped via the data-block zeroing.
+Changes single files of a Coherent volume where it lies. An edit that fails leaves the volume as it was.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a file at root level. Replaces any existing entry with the same (truncated) leaf name. Allocates inode + zones in place; grows the underlying stream if free zones are exhausted. |
-| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes a file by name from the root directory. Frees all referenced zones (direct + indirect pointer blocks + their data blocks), zeros the inode slot, clears the dirent. Returns false if the entry is not found or refers to a directory. |
+| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a file, or takes the name away from the one that has it. Folders in the path are made as needed. |
+| `RemoveFile` | `static bool RemoveFile(Stream image, string name, bool wipeData = true)` | Removes a file. Returns false if there is none or the name is that of a folder. |
 
 #### `CoherentReader`
 
-Reader for Mark Williams Coherent OS file system (1983-1995). Coherent is a commercial UNIX V7/System V clone with a near-identical s5fs-style layout but a distinct 16-bit magic (0xFD18 at superblock+504) and 14-character directory entries like Minix v1's 14-name variant. Block size is 512 by default (sometimes 1024). Inode size is 64 bytes with 13 block pointers (10 direct + 1/2/3 indirect) stored as 3-byte addresses. Root inode = 2. Spec source: Mark Williams Company "The Coherent Operating System Reference Manual" (1992); Coherent kernel header /usr/include/sys/filsys.h.
+Reads Coherent volumes. What is read, and how it is judged, is in `docs/SYSV-ON-DISK.md`.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `CoherentReader` | `CoherentReader(Stream stream)` | Initializes a new instance of `CoherentReader`. |
-| `BlockSize` | `int BlockSize { get; }` | Gets or sets the block size. |
-| `Entries` | `IReadOnlyList<CoherentEntry> Entries { get; }` | Gets the entries. |
-| `Valid` | `bool Valid { get; }` | True once a valid coh_super_block (s_fname/s_fpack volume strings) was found. |
-| `VolumeName` | `string VolumeName { get; }` | Volume name from the superblock s_fname field (e.g. "noname"). |
-| `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `Extract` | `byte[] Extract(CoherentEntry entry)` | Decodes the supplied input. |
+| `CoherentReader` | `CoherentReader(Stream stream)` |  |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block. |
+| `Damage` | `string Damage { get; }` | The first thing that is wrong with the volume, or null. |
+| `Entries` | `IReadOnlyList<CoherentEntry> Entries { get; }` | Every name on the volume, a folder before what it holds. |
+| `Valid` | `bool Valid { get; }` | Always true: an image without a volume is refused when it is opened. |
+| `VolumeName` | `string VolumeName { get; }` | The name of the volume in its superblock. Where nobody gave one it is `noname` or `xxxxx`. |
+| `Dispose` | `void Dispose()` |  |
+| `Extract` | `byte[] Extract(CoherentEntry entry)` | Reads a file, or the target of a link. |
 
 #### `CoherentWriter`
 
-Builds minimal Mark Williams Coherent OS filesystem images compatible with `CoherentReader`. WORM emission: produces a fresh image; existing content is overwritten. Layout (BlockSize = 512, matches the reader's hard-coded assumptions): The writer fills in V7-flavoured superblock fields (s_isize, s_fsize, s_nfree/s_free free-block cache, s_ninode/s_inode free-inode cache, s_time, magic 0xFD18) so an external Coherent-aware reader can mount the image (the in-tree reader only checks the magic). Files use direct zone pointers (up to 10 per inode, 5120 bytes with 512-byte blocks). Larger files use one single-indirect zone (extra 512/3 ≈ 170 zones = 87,040 bytes). Larger still falls back to the double-indirect zone slot for up to ~14.5 MB per file. The directory hierarchy is flat: every input is added under the root inode using its leaf filename (Coherent dir entries are 16 bytes total, 14 bytes for the name, so longer names are truncated).
+Writes a new Coherent volume with blocks of 512 bytes, laid out as in `docs/SYSV-ON-DISK.md`.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `CoherentWriter` | `CoherentWriter(Stream output, bool leaveOpen = false)` | Initializes a new instance of `CoherentWriter`. |
-| `AddFile` | `void AddFile(string name, byte[] data)` | Registers a file to be written into the image. |
-| `Dispose` | `void Dispose()` | Releases resources held by this instance. |
-| `Finish` | `void Finish()` | Builds and writes the Coherent filesystem image. Layout is sized dynamically to the registered files; a 16 KB image holds a handful of small files and is enough for self-round-trip tests. |
+| `CoherentWriter` | `CoherentWriter(Stream output, bool leaveOpen = false)` |  |
+| `DeduplicateWithLinks` | `bool DeduplicateWithLinks { get; set; }` | Whether files of the same content are stored once, under several names. |
+| `MakeSparse` | `bool MakeSparse { get; set; }` | Whether blocks of zeros are left out. A pointer of 0 stands for one. |
+| `AddFile` | `void AddFile(string path, byte[] data)` | Adds a file. The folders in its path are made as needed. |
+| `Build` | `static byte[] Build(IEnumerable<ValueTuple<string, byte[]>> files)` | A volume with the given files, in memory. |
+| `Dispose` | `void Dispose()` |  |
+| `Finish` | `void Finish()` | Writes the volume. |
 
 ### Namespace `FileSystem.CpcDsk`
 
@@ -20956,17 +20968,36 @@ Writes Sixth Edition UNIX volumes the V6 kernel mounts and V6 `icheck`/`dcheck` 
 
 ### Namespace `FileSystem.UnixV7`
 
-[`UnixV7Entry`](#unixv7entry) · [`UnixV7FormatDescriptor`](#unixv7formatdescriptor) · [`UnixV7Reader`](#unixv7reader) · [`UnixV7Writer`](#unixv7writer)
+[`UnixV7BlockMover`](#unixv7blockmover) · [`UnixV7Entry`](#unixv7entry) · [`UnixV7ExtentMap`](#unixv7extentmap) · [`UnixV7FormatDescriptor`](#unixv7formatdescriptor) · [`UnixV7Modifier`](#unixv7modifier) · [`UnixV7Reader`](#unixv7reader) · [`UnixV7Writer`](#unixv7writer)
+
+#### `UnixV7BlockMover`
+
+Moves blocks of files inside a V7 volume and points to them anew. Folders and pointer blocks stay where they are.
+
+Implements `IFilesystemBlockMover`.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `UnixV7BlockMover` | `UnixV7BlockMover()` |  |
+| `BlockSize` | `int BlockSize { get; }` | Bytes of a block. |
+| `FirstDataByte` | `long FirstDataByte { get; }` | First byte a file may occupy. |
+| `RepointsRunsIndependently` | `bool RepointsRunsIndependently { get; }` |  |
+| `SupportsHeldRuns` | `bool SupportsHeldRuns { get; }` |  |
+| `Finish` | `void Finish(Stream image)` | Builds the list of free blocks anew, once every move is done. |
+| `Init` | `void Init(Stream image)` | Reads which pointer names which block. |
+| `MoveExtent` | `void MoveExtent(Stream image, long srcOffset, long dstOffset, long length, bool zeroSource = false)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length)` |  |
+| `UpdateAllocationAfterMove` | `void UpdateAllocationAfterMove(Stream image, string fileName, long oldOffset, long newOffset, long length, bool releaseOldSpace)` |  |
 
 #### `UnixV7Entry`
 
-One file or directory of a V7 volume.
+One file, directory or device of a V7 volume.
 
 Implements `IEquatable<UnixV7Entry>`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
-| `UnixV7Entry` | `UnixV7Entry(string Name, long Size, bool IsDirectory, DateTime? LastModified, int Inode, ushort Mode)` | One file or directory of a V7 volume. |
+| `UnixV7Entry` | `UnixV7Entry(string Name, long Size, bool IsDirectory, DateTime? LastModified, int Inode, ushort Mode)` | One file, directory or device of a V7 volume. |
 | `Inode` | `int Inode { get; init; }` |  |
 | `IsDirectory` | `bool IsDirectory { get; init; }` |  |
 | `LastModified` | `DateTime? LastModified { get; init; }` |  |
@@ -20974,11 +21005,19 @@ Implements `IEquatable<UnixV7Entry>`.
 | `Name` | `string Name { get; init; }` |  |
 | `Size` | `long Size { get; init; }` |  |
 
+#### `UnixV7ExtentMap`
+
+Reports where the bytes of a V7 volume are: its structures, folders, pointer blocks and the blocks that hold the free list as reserved, the blocks of each file under its first name, and what is free. Each run of a file is an extent of its own, in the order of the file.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `Enumerate` | `static IEnumerable<DefragBlockInfo> Enumerate(Stream image)` | Enumerates the extents; none if the volume cannot be read. |
+
 #### `UnixV7FormatDescriptor`
 
-Seventh Edition UNIX file system (PDP-11, 1979): read, and created fresh (WORM). The volume has no magic number, so it is never claimed by content sniffing: it is found by its `.v7` extension or selected by id. Regular files and directories are listed; device nodes carry no data and are skipped. References:V7 `sys/h/filsys.h`, `ino.h`, `dir.h`, `fblk.h` and `cmd/mkfs.c` (The Unix Heritage Society archive)Linux `fs/sysv` (`v7` file-system type) — the oracle the writer is checked against`https://en.wikipedia.org/wiki/Version_7_Unix`
+Seventh Edition UNIX file system (PDP-11, 1979): read, create and edit in place. The volume has no magic number, so it is never claimed by content sniffing: it is found by its `.v7` extension or selected by id. Devices are listed as empty files. Volumes of the port to the 8086, which is little-endian, are read and edited too. The layout and its evidence are in `docs/SYSV-ON-DISK.md`. References:V7 `sys/h/filsys.h`, `ino.h`, `dir.h`, `fblk.h` and `cmd/mkfs.c` (The Unix Heritage Society archive)Linux `fs/sysv` (`v7` file-system type) — the oracle the writer is checked against`https://en.wikipedia.org/wiki/Version_7_Unix`
 
-Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveWriteConstraints`, `IFormatDescriptor`.
+Implements `IArchiveCreatable`, `IArchiveDefragmentable`, `IArchiveFormatOperations`, `IArchiveModifiable`, `IArchivePurgeable`, `IArchiveShrinkable`, `IArchiveWriteConstraints`, `IFilesystemExtentMap`, `IFormatDescriptor`, `ILayoutOptimizable`, `IWipeEmpty`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
@@ -20997,24 +21036,45 @@ Implements `IArchiveCreatable`, `IArchiveFormatOperations`, `IArchiveWriteConstr
 | `MaxTotalArchiveSize` | `long? MaxTotalArchiveSize { get; }` |  |
 | `Methods` | `IReadOnlyList<FormatMethodInfo> Methods { get; }` |  |
 | `MinTotalArchiveSize` | `long? MinTotalArchiveSize { get; }` |  |
+| `ReclaimSupport` | `LayoutReclaim ReclaimSupport { get; }` | A block pointer of zero names no block, so a run of zeros need not be allocated; and the inode counts the names pointing at it, so identical files can share one copy under several of them. |
 | `TarCompressionFormatId` | `string TarCompressionFormatId { get; }` |  |
+| `Add` | `void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs)` | Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows; it is laid out anew only when its inodes are used up and it has nothing that would be lost. |
 | `CanAccept` | `bool CanAccept(ArchiveInputInfo input, out string reason)` |  |
 | `Create` | `void Create(Stream output, IReadOnlyList<ArchiveInputInfo> inputs, FormatCreateOptions options)` |  |
-| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` |  |
-| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` |  |
+| `Defragment` | `void Defragment(Stream archive)` | Performs the defragment operation. |
+| `Defragment` | `void Defragment(Stream archive, DefragOptions options)` | Moves the blocks of files where the volume lies, builds the free list anew, and keeps the result only if every file reads as before. |
+| `EnumerateExtents` | `IEnumerable<DefragBlockInfo> EnumerateExtents(Stream image)` | Enumerates the extents. |
+| `ExtractEntryToMemory` | `byte[] ExtractEntryToMemory(Stream archive, string entryName, string password)` | Performs the extract entry to memory operation. |
+| `Extract` | `void Extract(Stream stream, string outputDir, string password, string[] files)` | Extracts files, folders, links (as files that hold their target) and devices (as empty files). Every whole file is written before damage is reported. |
+| `List` | `List<ArchiveEntryInfo> List(Stream stream, string password)` | Lists the entries in the supplied container. |
+| `OpenEntry` | `Stream OpenEntry(Stream archive, string entryName, string password)` | Opens a file as a stream that ends where the file does. It is empty if there is no such file. |
+| `RebuildStreaming` | `void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)` |  |
+| `Remove` | `void Remove(Stream archive, string[] entryNames)` | Removes names where the volume lies. A file goes with its last name, a folder with all it holds. |
+| `Shrink` | `void Shrink(Stream input, Stream output)` |  |
+| `WipeUnusedSpace` | `long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)` | Clears free blocks but those that hold the free list, what lies behind the end of files, and free inodes and names. Refused on damaged volumes. |
+
+#### `UnixV7Modifier`
+
+Changes single files of a V7 volume where it lies. An edit that fails leaves the volume as it was.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `AddFile` | `static void AddFile(Stream image, string name, byte[] data)` | Adds a file, or takes the name away from the one that has it. Folders in the path are made as needed. |
+| `RemoveFile` | `static bool RemoveFile(Stream image, string name)` | Removes a file. Returns false if there is none or the name is that of a folder. |
 
 #### `UnixV7Reader`
 
-Reads Seventh Edition UNIX volumes. The superblock carries no magic number, so a volume is recognised the way Linux' `v7` driver recognises it: the free-list and inode caches within their bounds, an i-list inside the volume, and inode 2 a directory whose size is a whole number of entries.
+Reads Seventh Edition UNIX volumes. There is no magic number, so a volume is recognised the way Linux' `v7` driver recognises it: by a superblock and a root directory that make sense. What is read, and how it is judged, is in `docs/SYSV-ON-DISK.md`.
 
 Implements `IDisposable`.
 
 | Member | Signature | Summary |
 | --- | --- | --- |
 | `UnixV7Reader` | `UnixV7Reader(Stream stream, bool leaveOpen = true)` |  |
-| `Entries` | `IReadOnlyList<UnixV7Entry> Entries { get; }` | Gets the files and directories, in directory order. |
+| `Damage` | `string Damage { get; }` | The first thing that is wrong with the volume, or null. |
+| `Entries` | `IReadOnlyList<UnixV7Entry> Entries { get; }` | Gets every name on the volume, a directory before what it holds. |
 | `FirstDataBlock` | `int FirstDataBlock { get; }` | First data block (`s_isize`). |
-| `FreeBlocks` | `int FreeBlocks { get; }` | Free blocks the superblock reports (`s_tfree`). |
+| `FreeBlocks` | `int FreeBlocks { get; }` | Blocks that no file, directory or pointer block has. What the superblock says about them is not kept up by V7. |
 | `VolumeBlocks` | `int VolumeBlocks { get; }` | Size of the volume in blocks (`s_fsize`). |
 | `Dispose` | `void Dispose()` |  |
 | `Extract` | `byte[] Extract(UnixV7Entry entry)` | Returns the contents of `entry`. |
@@ -21030,7 +21090,7 @@ Lays out a fresh V7 volume the way V7 `mkfs` does: boot block, superblock, i-lis
 | `AddDirectory` | `void AddDirectory(string path, DateTime? modified = null)` |  |
 | `AddFile` | `void AddFile(string path, byte[] data, DateTime? modified = null)` |  |
 | `Build` | `byte[] Build()` |  |
-| `Reject` | `static string Reject(string component)` | Validates a path component: 1–14 bytes, no NUL or slash, Latin-1. |
+| `Reject` | `static string Reject(string component)` | Validates a path component: 1–14 bytes in UTF-8, no NUL or slash. |
 
 ### Namespace `FileSystem.Vdfs`
 

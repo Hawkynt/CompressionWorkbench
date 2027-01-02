@@ -45,7 +45,7 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   /// <summary>
   /// Gets the extensions.
   /// </summary>
-  public IReadOnlyList<string> Extensions => [".xnx", ".xenix"];
+  public IReadOnlyList<string> Extensions => [".xnx", ".family"];
   /// <summary>
   /// Gets the compound extensions.
   /// </summary>
@@ -77,14 +77,14 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   /// <summary>
   /// Lists the entries in the supplied container.
   /// </summary>
-  public List<ArchiveEntryInfo> List(Stream stream, string? password) => S5Operations.List(stream, xenix: true);
+  public List<ArchiveEntryInfo> List(Stream stream, string? password) => S5Operations.List(stream, S5Family.Xenix);
 
   /// <summary>
   /// Extracts files, folders, links (as files that hold their target) and devices (as empty files).
   /// Every whole file is written before damage is reported.
   /// </summary>
   public void Extract(Stream stream, string outputDir, string? password, string[]? files)
-    => S5Operations.Extract(stream, xenix: true, outputDir, files);
+    => S5Operations.Extract(stream, S5Family.Xenix, outputDir, files);
 
   /// <summary>
   /// Opens a file as a stream that ends where the file does. It is empty if there is no such file.
@@ -92,7 +92,7 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   public Stream OpenEntry(Stream archive, string entryName, string? password) {
     ArgumentNullException.ThrowIfNull(archive);
     ArgumentNullException.ThrowIfNull(entryName);
-    return S5Operations.OpenEntry(archive, xenix: true, entryName);
+    return S5Operations.OpenEntry(archive, S5Family.Xenix, entryName);
   }
 
   /// <summary>
@@ -120,12 +120,12 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   /// Adds (or replaces by name) files where the volume lies, whoever made it. A full volume grows;
   /// it is laid out anew only when its inodes are used up and it has nothing that would be lost.
   /// </summary>
-  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) => S5Operations.Add(archive, xenix: true, inputs);
+  public void Add(Stream archive, IReadOnlyList<ArchiveInputInfo> inputs) => S5Operations.Add(archive, S5Family.Xenix, inputs);
 
   /// <summary>
   /// Removes names where the volume lies. A file goes with its last name, a folder with all it holds.
   /// </summary>
-  public void Remove(Stream archive, string[] entryNames) => S5Operations.Remove(archive, xenix: true, entryNames);
+  public void Remove(Stream archive, string[] entryNames) => S5Operations.Remove(archive, S5Family.Xenix, entryNames);
 
   /// <summary>
   /// Performs the defragment operation.
@@ -137,10 +137,10 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   /// Moves the blocks of files where the volume lies, builds the free list anew, and keeps the
   /// result only if every file reads as before.
   /// </summary>
-  public void Defragment(Stream archive, DefragOptions options) => S5Operations.Defragment(archive, xenix: true, options);
+  public void Defragment(Stream archive, DefragOptions options) => S5Operations.Defragment(archive, S5Family.Xenix, options);
 
   /// <inheritdoc />
-  public void Shrink(Stream input, Stream output) => S5Operations.Shrink(this, xenix: true, input, output);
+  public void Shrink(Stream input, Stream output) => S5Operations.Shrink(this, S5Family.Xenix, input, output);
 
   /// <summary>
   /// A block pointer of zero names no block, so a run of zeros need not be
@@ -151,7 +151,7 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
 
   /// <inheritdoc />
   public void RebuildStreaming(Stream source, Stream target, LayoutRebuildOptions options)
-    => S5Operations.Rebuild(source, target, xenix: true, options);
+    => S5Operations.Rebuild(source, target, S5Family.Xenix, options);
 
   /// <summary>
   /// Enumerates the extents.
@@ -163,5 +163,5 @@ public sealed class XenixFormatDescriptor : IFormatDescriptor, IArchiveFormatOpe
   /// free inodes and names. Refused on damaged volumes.
   /// </summary>
   public long WipeUnusedSpace(Stream image, bool wipeClusterTips = true, bool wipeDeletedEntries = true)
-    => S5Operations.Wipe(image, xenix: true, wipeClusterTips, wipeDeletedEntries);
+    => S5Operations.Wipe(image, S5Family.Xenix, wipeClusterTips, wipeDeletedEntries);
 }

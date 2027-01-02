@@ -8,11 +8,10 @@ namespace Compression.Tests.Coherent;
 [TestFixture]
 public class CoherentTests {
 
-  // Minimal Coherent image in the genuine on-disk format the Linux sysv driver
-  // mounts: 512-byte blocks, PDP-11 middle-endian, no numeric magic. The
-  // coh_super_block (recognised by s_fname="noname"/s_fpack="nopack") sits at
-  // file offset 0 with a duplicate at 512; the inode table starts at block 2
-  // (offset 1024).
+  // Minimal volume as earlier versions of this library wrote it: a second copy of
+  // the superblock in the boot block, and neither a size, a time nor a free list.
+  // 512-byte blocks, 32-bit numbers in the order of a PDP-11, no magic number;
+  // the inode table starts at block 2 (offset 1024).
   //   Block 0 + 1  coh_super_block (s_isize, s_fsize, s_fname, s_fpack)
   //   Block 2      inode table — inode 2 = root, inode 3 = file
   //   Block 4      root directory zone
@@ -75,8 +74,7 @@ public class CoherentTests {
     var d = new FileSystem.Coherent.CoherentFormatDescriptor();
     Assert.That(d.Id, Is.EqualTo("Coherent"));
     Assert.That(d.Extensions, Does.Contain(".coh"));
-    Assert.That(d.MagicSignatures, Has.Count.EqualTo(1));
-    Assert.That(d.MagicSignatures[0].Offset, Is.EqualTo(484));
+    Assert.That(d.MagicSignatures.Select(m => m.Offset), Is.EqualTo(new[] { 996, 996 }), "the names in the superblock at 512");
     Assert.That(d, Is.InstanceOf<IArchiveCreatable>());
     Assert.That(d.Capabilities.HasFlag(FormatCapabilities.CanCreate), Is.True);
   }
@@ -111,7 +109,7 @@ public class CoherentTests {
   [Test, Category("Sad")]
   public void Reader_RejectsCorruptedImage() {
     var img = BuildMinimalCoherent();
-    img[484] ^= 0xFF; // corrupt the s_fname recognition string
+    img[1024 + 64 + 1] ^= 0xC0; // the root is no folder any more
     using var ms = new MemoryStream(img);
     Assert.Throws<InvalidDataException>(() => new FileSystem.Coherent.CoherentReader(ms));
   }

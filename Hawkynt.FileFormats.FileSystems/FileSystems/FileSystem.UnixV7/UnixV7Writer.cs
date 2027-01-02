@@ -29,13 +29,13 @@ public sealed class UnixV7Writer {
   /// <summary>Timestamp written where an input carries none.</summary>
   public DateTime Now { get; init; } = DateTime.UtcNow;
 
-  /// <summary>Validates a path component: 1–14 bytes, no NUL or slash, Latin-1.</summary>
+  /// <summary>Validates a path component: 1–14 bytes in UTF-8, no NUL or slash.</summary>
   public static string? Reject(string component) {
     if (component.Length == 0) return "empty path component";
     if (component is "." or "..") return "'.' and '..' are reserved";
-    if (component.Length > MaxNameLength) return $"'{component}' is longer than {MaxNameLength} characters";
+    if (Encoding.UTF8.GetByteCount(component) > MaxNameLength) return $"'{component}' is longer than {MaxNameLength} bytes";
     foreach (var c in component)
-      if (c == '\0' || c > 0xFF) return $"'{component}' holds a character V7 names cannot store";
+      if (c == '\0') return $"'{component}' holds a character V7 names cannot store";
     return null;
   }
 
@@ -155,7 +155,7 @@ public sealed class UnixV7Writer {
     var bytes = new byte[entries.Count * DirectEntrySize];
     for (var i = 0; i < entries.Count; ++i) {
       BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(i * DirectEntrySize), (ushort)entries[i].Ino);
-      Encoding.Latin1.GetBytes(entries[i].Name, bytes.AsSpan(i * DirectEntrySize + 2, MaxNameLength));
+      Encoding.UTF8.GetBytes(entries[i].Name, bytes.AsSpan(i * DirectEntrySize + 2, MaxNameLength));
     }
     return bytes;
   }

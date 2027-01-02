@@ -28,6 +28,8 @@ internal sealed class S5Superblock {
     var created = new S5Superblock(image, geometry, new byte[geometry.Fields.Length], now);
     geometry.Write16(created._bytes, checked((ushort)geometry.FirstDataBlock));
     label.CopyTo(created._bytes.AsSpan(geometry.Fields.Label));
+    if (geometry.Layout == S5Layout.Coherent) (created._bytes[480], created._bytes[482]) = (1, 1); // no interleaving
+    if (geometry.Fields.Magic == 0) return created;
     geometry.Write32(created._bytes.AsSpan(geometry.Fields.Magic), geometry.Layout == S5Layout.Xenix ? S5Geometry.XenixMagic : S5Geometry.SystemVMagic);
     geometry.Write32(created._bytes.AsSpan(geometry.Fields.Magic + 4), geometry.BlockSize switch { 512 => 1u, 1024 => 2, _ => 3 });
     if (geometry.Layout == S5Layout.Xenix) created._bytes[644] = (byte)CleanXenix;
@@ -47,7 +49,7 @@ internal sealed class S5Superblock {
   /// <summary>Numbers of free inodes that are in the superblock.</summary>
   public ushort FreeInodeListLength => this.InodeCount;
 
-  public uint FreeBlocks { get => this._geometry.Read32(this.At(this._fields.FreeBlocks)); private set => this._geometry.Write32(this.At(this._fields.FreeBlocks), value); }
+  public uint FreeBlocks { get => this._geometry.Read32(this.At(this._fields.FreeBlocks)); set => this._geometry.Write32(this.At(this._fields.FreeBlocks), value); }
   public ushort FreeInodes { get => this._geometry.Read16(this.At(this._fields.FreeInodes)); set => this._geometry.Write16(this.At(this._fields.FreeInodes), value); }
 
   private Span<byte> FreeList => this._bytes.AsSpan(this._fields.Free, this._fields.FreeSlots * 4);
@@ -75,10 +77,16 @@ internal sealed class S5Superblock {
 
   /// <summary>Gives a block back.</summary>
   public void Give(uint block) {
-    if (this.FreeCount == this._fields.FreeSlots) {
+    // On Coherent the list ends with a part that is empty, on all others with a block 0.
+    var endsEmpty = this._geometry.Layout == S5Layout.Coherent;
+    if (this.FreeCount == 0 && !endsEmpty) {
+      this.FreeList[..4].Clear();
+      this.FreeCount = 1;
+    }
+    if (this.FreeCount == this._fields.FreeSlots || this.FreeCount == 0) {
       var chunk = new byte[this._geometry.BlockSize];
       this.At(this._fields.FreeCount)[..2].CopyTo(chunk);
-      this.FreeList.CopyTo(chunk.AsSpan(this._fields.ChunkNumbers));
+      this.FreeList[..(this.FreeCount * 4)].CopyTo(chunk.AsSpan(this._fields.ChunkNumbers));
       this._image.Position = this._geometry.OffsetOf(block);
       this._image.Write(chunk);
       this.FreeCount = 0;
@@ -91,7 +99,7 @@ internal sealed class S5Superblock {
   /// <summary>Starts the list anew from what is free, so that the lowest block is the next to be taken.</summary>
   public void Rebuild(Func<uint, bool> isFree) {
     this.FreeList.Clear();
-    this.FreeCount = 1;
+    this.FreeCount = (ushort)(this._geometry.Layout == S5Layout.Coherent ? 0 : 1);
     this.FreeBlocks = 0;
     for (var block = this._geometry.BlockCount - 1; block >= this._geometry.FirstDataBlock; --block)
       if (isFree((uint)block)) this.Give((uint)block);
@@ -111,7 +119,7 @@ internal sealed class S5Superblock {
 
   /// <summary>Writes the superblock. One that says the volume was unmounted still says so.</summary>
   public void Write() {
-    if (this._geometry.Layout != S5Layout.Xenix && this._geometry.Read32(this.At(500)) == S5Geometry.CleanState(this._geometry.Layout, this.Time))
+    if (this._geometry.Family == S5Family.SystemV && this._geometry.Read32(this.At(500)) == S5Geometry.CleanState(this._geometry.Layout, this.Time))
       this._geometry.Write32(this.At(500), S5Geometry.CleanState(this._geometry.Layout, this._now));
     this.Time = this._now;
     this._geometry.Write32(this.At(this._fields.Size), (uint)this._geometry.BlockCount);

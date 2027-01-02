@@ -157,8 +157,8 @@ undeclared create refusal fails.
   cards expose their bank count). The remaining 14 —
   Bfs, Coherent, CramFs, DragonFs, G64, Hpfs, MinixFs, Msa, Qnx4, Qnx6, Vdfs, Xenix,
   Yaffs2, ZxScl — are intentionally schema-less for concrete reasons, not laziness:
-  - **Coherent** — `s_fname`/`s_fpack` are the format's *detection signature*
-    (`"noname"/"nopack"`); a custom value would break recognition.
+  - **Coherent** — `s_fname`/`s_fpack` are the format's only *detection signature*
+    (`"noname"/"nopack"`); a volume with other names is read, but only when the format is named.
   - **MinixFs** — no volume label; block size is standard-fixed at 1024 (mainstream
     `mkfs.minix`), and non-1024 minix v3 is frequently unmountable.
   - **Hpfs** — HPFS stores no volume label as a simple field; it'd be a structural feature.
@@ -307,7 +307,8 @@ owners and times stay. Before, every edit wrote the superblock in a layout no ot
 `wipe-empty` cleared the blocks that hold the list of free blocks, so that the free space was lost. Volumes
 of earlier versions get a right superblock with the next change. A volume whose link counts, folders, blocks
 and free list contradict each other is not changed; a free list that only misses blocks or cannot be followed
-is built anew. The layout, its sources and the volumes it was measured on are in
+is built anew. Coherent and UNIX V7 volumes are handled the same way, V7 in either byte order; before, no
+original Coherent volume was read at all and V7 volumes could not be changed. The layout, its sources and the volumes it was measured on are in
 [SYSV-ON-DISK.md](SYSV-ON-DISK.md).
 
 ### R/W realisation per format
@@ -333,7 +334,7 @@ is built anew. The layout, its sources and the volumes it was measured on are in
   1, 2 and 4 KiB; Linux reads the result, writes to it and deletes from it
   (`Compression.Tests/ReiserFs/ReferenceVectors/generate-in-vm.sh`).
 - **In place, verified through the kernel driver on volumes Linux filled and on original diskettes**:
-  System V and Xenix — files added, replaced and removed at any path, blocks moved; Linux reads the result
+  System V, Xenix, Coherent and UNIX V7 — files added, replaced and removed at any path, blocks moved; Linux reads the result
   and, where its driver does not damage the kind itself, writes to it
   (`Compression.Tests/SysV/ReferenceVectors/generate-in-vm.sh`).
 - **In place, verified against our own writer's output only** (not yet against the real tools'

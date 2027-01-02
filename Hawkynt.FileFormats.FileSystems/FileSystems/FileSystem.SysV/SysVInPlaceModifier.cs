@@ -9,7 +9,7 @@ public static class SysVInPlaceModifier {
   public static void Add(Stream image, IReadOnlyList<ArchiveInputInfo> inputs) {
     ArgumentNullException.ThrowIfNull(inputs);
     var files = FormatHelpers.FilesOnly(inputs).ToList();
-    S5Editor.Edit(image, xenix: false, editor => files.TrueForAll(f => editor.Add(f.Name, f.Data)), grows: true);
+    S5Editor.Edit(image, S5Family.SystemV, editor => files.TrueForAll(f => editor.Add(f.Name, f.Data)), grows: true);
   }
 
   /// <inheritdoc cref="SysVModifier.AddFile"/>
@@ -20,7 +20,7 @@ public static class SysVInPlaceModifier {
   public static bool Replace(Stream image, string name, byte[] newData) {
     ArgumentNullException.ThrowIfNull(name);
     ArgumentNullException.ThrowIfNull(newData);
-    return S5Editor.Edit(image, xenix: false, editor => editor.Replace(name, newData), grows: true);
+    return S5Editor.Edit(image, S5Family.SystemV, editor => editor.Replace(name, newData), grows: true);
   }
 
   /// <inheritdoc cref="SysVModifier.RemoveFile"/>
