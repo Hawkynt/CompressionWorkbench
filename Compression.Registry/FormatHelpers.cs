@@ -161,7 +161,7 @@ public static class FormatHelpers {
     const int LongestExtension = 32;
     var dot = host.LastIndexOf('.');
     var extension = dot > 0 && HostLength(host.AsSpan(dot), windows) <= LongestExtension ? host[dot..] : "";
-    var tail = "~" + System.Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(name.AsSpan())).AsSpan(0, 6)) + extension;
+    var tail = "~" + System.Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(name.AsSpan())).AsSpan(0, 6)).ToLowerInvariant() + extension;
     var room = LongestHostName - HostLength(tail, windows);
     var end = 0;
     foreach (var rune in host.EnumerateRunes()) {
